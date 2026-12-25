@@ -728,17 +728,6 @@ const GLOW: [(f32, f32); 6] = [
     (2.0, 0.48),
     (0.0, 0.635),
 ];
-/// Body rows at the mockup gradient's stops (fractions of the eye box incl. 4 px margin): white .30
-/// at the top → .07 at 38 % → 0 at 62 %, then black from 70 % to the bottom. `None` = the edge itself.
-const BODY_F: [Option<f32>; 7] = [
-    None,
-    Some(0.19),
-    Some(0.38),
-    Some(0.62),
-    Some(0.70),
-    Some(0.85),
-    None,
-];
 /// Columns across one eye, as the mockup's `eyeShape` (N = 40).
 const COLS: usize = 40;
 
@@ -834,15 +823,15 @@ fn eye_raw(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> (f
 
 const MIN_T: f32 = 9.0;
 
-/// Thickness left by the lids where they (not the rounded box's own ends) make a column thin; `None`
-/// where the box itself narrows to its rounded end.
-fn lid_thickness(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> Option<f32> {
-    // Check whether the box itself is tall enough at this column using the circular-corner cut
-    // (square = 0.0) so superellipse ends (where cut reaches h/2 at |xn| = 1) still report lid
-    // coverage smoothly to `visible_span` instead of flipping to `None` (`f32::MAX`).
-    let cut = box_cut(xn, w, h, rad, 0.0);
+/// Thinnest column that still counts as open when a lid covers the ends of an eye.
+const OPEN_T: f32 = MIN_T * 1.5;
+
+/// Thickness left by the lids. Where the rounded box is itself thinner than `OPEN_T`, the difference is
+/// credited, so only a lid closes a column and the answer changes gradually with the height of the eye.
+fn lid_thickness(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> f32 {
+    let own = h - 2.0 * box_cut(xn, w, h, rad, 0.0);
     let (tp, bt) = eye_raw(xn, cy, w, h, rad, o, mir);
-    (h - 2.0 * cut >= MIN_T).then_some(bt - tp)
+    bt - tp + (OPEN_T - own).max(0.0)
 }
 
 fn eye_floor(xn: f32, tp: f32, bt: f32, o: &Lids, min_t: f32) -> (f32, f32) {
@@ -944,21 +933,20 @@ fn visible_span(thick: impl Fn(f32) -> f32) -> (f32, f32) {
         .fold((0.0, f32::MIN), |a, b| if b.1 > a.1 { b } else { a });
     // blend from the full width (a closing eye becomes the floor line, as in the mockup) to the visible
     // span as the middle opens, so blinks never switch the width abruptly
-    let open = clamp((peak.1 - MIN_T * 1.5) / MIN_T, 0.0, 1.0);
+    let open = clamp((peak.1 - OPEN_T) / MIN_T, 0.0, 1.0);
     if open <= 0.0 {
         return (-1.0, 1.0);
     }
     // stop where the lid still leaves a comfortable band: at the very edge the floor would lift the top
     // by a few px into a spike at the corner
-    let keep = MIN_T * 1.5;
     let bound = |end: f32| {
-        if thick(end) >= keep {
+        if thick(end) >= OPEN_T - 1e-3 {
             return end;
         }
         let (mut open, mut shut) = (peak.0, end);
         for _ in 0..14 {
             let m = (open + shut) / 2.0;
-            if thick(m) >= keep {
+            if thick(m) >= OPEN_T - 1e-3 {
                 open = m;
             } else {
                 shut = m;
@@ -1181,10 +1169,9 @@ fn round_raised_ends(poly: &mut [(f32, f32)], r: f32) {
 }
 
 /// One eye (glow, body and gradient) as a single vertex-coloured triangle list, following the
-/// mockup `eyeShape`: `COLS + 1` uniform columns give a polygon whose corners are rounded by
-/// quadratic curves through the edge midpoints; the 6 px stroke and the glow rings are offsets of
-/// that curve along its outward normal (round joins, like the stroke's `lineJoin` and the blur), and
-/// the body is filled top-to-bottom with the gradient stops as vertex colours. Reuses `mesh`'s buffers.
+/// mockup `eyeShape`: `COLS + 1` columns give a polygon whose corners are rounded by quadratic curves
+/// through the edge midpoints. The 6 px stroke, the glow and the shaded body are painted from the
+/// distance to that curve (`EyeMesh::fill`). Reuses `mesh`'s buffers.
 #[allow(clippy::too_many_arguments)]
 fn eye_mesh(
     mesh: &mut EyeMesh,
@@ -1210,7 +1197,7 @@ fn eye_mesh(
     mesh.poly.clear();
     // while a lid half covers the eye, the covered end columns would keep a thin floor band that climbs
     // the rounded corner (a spike above each corner); sample only the visible span instead
-    let (xl, xr) = visible_span(|xn| lid_thickness(xn, cy, w, h, rad, o, mir).unwrap_or(f32::MAX));
+    let (xl, xr) = visible_span(|xn| lid_thickness(xn, cy, w, h, rad, o, mir));
     // A smile's arch and the superellipse's steep sides turn vertical at both ends: crowd the
     // columns near ±1 (`-cos(pi*i/COLS)`) so the curve stays smooth with zero flat chamfer.
     let round = ease(o.lid_b / 0.4) * (1.0 - o.wink) * (1.0 - o.closure);
@@ -1309,84 +1296,31 @@ fn eye_mesh(
             0.25 * m0.1 + 0.5 * p1.1 + 0.25 * m1.1,
         ));
     }
-    // outward segment normals (the loop runs clockwise on a y-down screen: (t.y, −t.x) is outward)
-    let m = mesh.outline.len();
-    mesh.seg.clear();
-    let mut last = (0.0, -1.0);
-    for k in 0..m {
-        let p = mesh.outline.get(k).copied().unwrap_or_default();
-        let q = mesh.outline.get((k + 1) % m).copied().unwrap_or_default();
-        let (tx, ty) = (q.0 - p.0, q.1 - p.1);
-        let len = (tx * tx + ty * ty).sqrt();
-        if len > 0.05 {
-            last = (ty / len, -tx / len);
-        }
-        mesh.seg.push(last);
-    }
-    // the stroke edge: each sample moved out by the stroke half-width along its averaged normal
-    let stroke = o.grow;
-    mesh.edge.clear();
-    mesh.joins.clear();
-    for k in 0..m {
-        let p = mesh.outline.get(k).copied().unwrap_or_default();
-        let n_in = mesh.seg.get((k + m - 1) % m).copied().unwrap_or(last);
-        let n_out = mesh.seg.get(k).copied().unwrap_or(last);
-        let (ax, ay) = (n_in.0 + n_out.0, n_in.1 + n_out.1);
-        let len = (ax * ax + ay * ay).sqrt();
-        let avg = if len > 1e-3 {
-            (ax / len, ay / len)
-        } else {
-            n_out
-        };
-        mesh.edge.push((p.0 + avg.0 * stroke, p.1 + avg.1 * stroke));
-        // round join for the glow: normals swept from the incoming to the outgoing segment
-        let turn = atan2(
-            n_in.0 * n_out.1 - n_in.1 * n_out.0,
-            n_in.0 * n_out.0 + n_in.1 * n_out.1,
-        );
-        // round joins only on convex turns: at a concave crease (a lid meeting the rounded corner) the
-        // sweep folds back across the body and the glow rings fan into spikes, so use the averaged normal
-        if turn < 0.0 {
-            mesh.joins.push((k, avg));
-            continue;
-        }
-        let steps = ((turn.abs() / (PI / 10.0)).ceil() as usize).min(10);
-        for st in 0..=steps {
-            let an = if steps == 0 {
-                0.0
-            } else {
-                turn * st as f32 / steps as f32
-            };
-            let (c, s) = (cos(an), sin(an));
-            mesh.joins
-                .push((k, (n_in.0 * c - n_in.1 * s, n_in.0 * s + n_in.1 * c)));
-        }
-    }
     // The top and bottom extrema move to different columns as the curve forms.
     // Keep their midpoint fixed on this eye, including when the gaze is off-centre.
-    let offset = if o.closure > 0.0 {
+    if o.closure > 0.0 {
         let (top, bottom) = mesh
-            .edge
+            .outline
             .iter()
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &(_, y)| {
                 (lo.min(y), hi.max(y))
             });
-        lid_mid - (top + bottom) * 0.5
-    } else {
-        0.0
-    };
-    let rotate = |(x, y)| rotate((x, y + offset));
+        for p in &mut mesh.outline {
+            p.1 += lid_mid - (top + bottom) * 0.5;
+        }
+    }
     // Measure each opaque stroke edge after gaze, lids and rotation. Collapse
     // the glow with the body without letting it influence the visible midpoint.
     let blink_transform = if o.openness < 1.0 {
         let (top, bottom) = mesh
-            .edge
+            .outline
             .iter()
             .map(|&p| rotate(p).y)
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), y| {
                 (lo.min(y), hi.max(y))
             });
-        let min_height = (MIN_T + 2.0 * stroke) * pen.s;
+        let (top, bottom) = (top - o.grow * pen.s, bottom + o.grow * pen.s);
+        let min_height = (MIN_T + 2.0 * o.grow) * pen.s;
         let scale = lerp((min_height / (bottom - top)).min(1.0), 1.0, o.openness);
         Some(((top + bottom) * 0.5, scale))
     } else {
@@ -1399,16 +1333,6 @@ fn eye_mesh(
         }
         point
     };
-    mesh.points.clear();
-    mesh.colors.clear();
-    let quad = |mesh: &mut EyeMesh, q: [((f32, f32), u32); 4]| {
-        let [tl, bl, tr, br] = q;
-        for (p, c) in [tl, bl, tr, tr, bl, br] {
-            mesh.points.push(rotate(p));
-            mesh.colors.push(c);
-        }
-    };
-    // glow band, outer ring → stroke edge
     let lower = |y: f32| clamp((y - cy) / (h * 0.40), 0.0, 1.0);
     // Fade the white core and lemon halo in with the rig colour (R - B = 186 at #FFEA45).
     let strength = clamp((eye[0] - eye[2]) / 186.0, 0.0, 1.0);
@@ -1417,49 +1341,15 @@ fn eye_mesh(
         EyeTone::High => [eye[0], eye[1] + 12.0 * strength, eye[2] - 10.0 * strength],
         _ => eye,
     };
-    let glow = GLOW.map(|(_, coverage)| rgba(rim, alpha * coverage));
-    let j = mesh.joins.len();
-    for r in 0..GLOW.len() - 1 {
-        let (d0, d1) = (
-            GLOW.get(r).map_or(0.0, |g| g.0),
-            GLOW.get(r + 1).map_or(0.0, |g| g.0),
-        );
-        for k in 0..j {
-            let ring = |k: usize, d: f32| {
-                let (i, nv) = mesh.joins.get(k % j).copied().unwrap_or_default();
-                let p = mesh.edge.get(i).copied().unwrap_or_default();
-                // a star's concave notches fold normal offsets over each other (overlapping glow reads as
-                // speckle); the star is star-shaped about its centre, so offset it radially instead
-                let nv = if o.star > 0.01 {
-                    let (rx, ry) = (p.0 - cx, p.1 - cy);
-                    let rl = (rx * rx + ry * ry).sqrt().max(1e-3);
-                    let (bx, by) = (lerp(nv.0, rx / rl, o.star), lerp(nv.1, ry / rl, o.star));
-                    let bl = (bx * bx + by * by).sqrt().max(1e-3);
-                    (bx / bl, by / bl)
-                } else {
-                    nv
-                };
-                (p.0 + nv.0 * d, p.1 + nv.1 * d)
-            };
-            let vertex = |k, d, r: usize| {
-                let p = ring(k, d);
-                let colour = if tone == EyeTone::Warm {
-                    rgba(mix(eye, LOWER_ORANGE, 0.25 * lower(p.1)), alpha * GLOW[r].1)
-                } else {
-                    glow[r]
-                };
-                (p, colour)
-            };
-            let q = [
-                vertex(k, d0, r),
-                vertex(k, d1, r + 1),
-                vertex(k + 1, d0, r),
-                vertex(k + 1, d1, r + 1),
-            ];
-            quad(mesh, q);
-        }
-    }
-    // body: stroke-edge samples paired top/bottom, filled at the gradient stops
+    let glow = |y: f32, outside: f32| {
+        let hue = if tone == EyeTone::Warm {
+            mix(eye, LOWER_ORANGE, 0.25 * lower(y))
+        } else {
+            rim
+        };
+        rgba(hue, alpha * glow_coverage(outside))
+    };
+    // body: shaded by height
     let (g0, gh) = (cy - h / 2.0 - 4.0, h + 8.0);
     let body = |(x, y): (f32, f32)| {
         let (white, black) = shade((y - g0) / gh);
@@ -1473,83 +1363,223 @@ fn eye_mesh(
         }
         rgba(panel_body(lit, tone, lower(y), (y - g0) / gh), alpha)
     };
-    let edge = std::mem::take(&mut mesh.edge);
-    let pair = |a: usize| {
-        let e = |k: usize| edge.get(k % m).copied().unwrap_or_default();
-        (e(a), e(m.saturating_sub(1 + a)))
-    };
-    let rows = |(top, bottom): ((f32, f32), (f32, f32))| {
-        BODY_F.map(|f| {
-            let y = match f {
-                Some(f) => clamp(g0 + gh * f, top.1.min(bottom.1), top.1.max(bottom.1)),
-                None => top.1,
-            };
-            let k = if (bottom.1 - top.1).abs() > 1e-3 {
-                (y - top.1) / (bottom.1 - top.1)
-            } else {
-                0.0
-            };
-            (lerp(top.0, bottom.0, k), y)
+    mesh.fill((cx, cy), o.grow, rotate, glow, body);
+}
+
+/// Glow coverage at a distance outside the stroke edge.
+fn glow_coverage(outside: f32) -> f32 {
+    GLOW.windows(2)
+        .find(|w| outside >= w[1].0)
+        .map_or(GLOW[GLOW.len() - 1].1, |w| {
+            let k = (outside - w[1].0) / (w[0].0 - w[1].0);
+            lerp(w[1].1, w[0].1, k.min(1.0))
         })
-    };
-    if o.star > 0.01 {
-        // top/bottom columns cross inside a star's arms (overlapping quads double the alpha); fill it as
-        // rings around the centre instead, shaded by height like the columns
-        const RINGS: [f32; 5] = [0.0, 0.35, 0.6, 0.8, 1.0];
-        let at = |k: usize, f: f32| {
-            let e = edge.get(k % m).copied().unwrap_or_default();
-            (lerp(cx, e.0, f), lerp(cy, e.1, f))
-        };
-        for k in 0..m {
-            for f in RINGS.windows(2) {
-                if let [f0, f1] = f {
-                    let (a0, a1, b0, b1) = (at(k, *f0), at(k, *f1), at(k + 1, *f0), at(k + 1, *f1));
-                    quad(
-                        mesh,
-                        [
-                            (a0, body(a0)),
-                            (a1, body(a1)),
-                            (b0, body(b0)),
-                            (b1, body(b1)),
-                        ],
-                    );
-                }
-            }
-        }
-        mesh.edge = edge;
-        return;
+}
+
+/// Squared distance to the segment `a`–`b`.
+fn segment_distance2(a: (f32, f32), b: (f32, f32)) -> impl Fn((f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let scale = 1.0 / (dx * dx + dy * dy).max(1e-12);
+    move |p| {
+        let (px, py) = (p.0 - a.0, p.1 - a.1);
+        let t = ((px * dx + py * dy) * scale).max(0.0).min(1.0);
+        let (ex, ey) = (px - dx * t, py - dy * t);
+        ex * ex + ey * ey
     }
-    for a in 0..(m / 2).saturating_sub(1) {
-        let (mut ra, mut rb) = (rows(pair(a)), rows(pair(a + 1)));
-        if let (Some(la), Some(lb)) = (ra.last_mut(), rb.last_mut()) {
-            *la = pair(a).1;
-            *lb = pair(a + 1).1;
-        }
-        for (u, v) in ra.windows(2).zip(rb.windows(2)) {
-            if let ([a0, a1], [b0, b1]) = (u, v) {
-                let q = [
-                    (*a0, body(*a0)),
-                    (*a1, body(*a1)),
-                    (*b0, body(*b0)),
-                    (*b1, body(*b1)),
-                ];
-                quad(mesh, q);
-            }
-        }
-    }
-    mesh.edge = edge;
 }
 
 #[derive(Default)]
 struct EyeMesh {
     poly: Vec<(f32, f32)>,
     outline: Vec<(f32, f32)>,
-    seg: Vec<(f32, f32)>,
-    edge: Vec<(f32, f32)>,
-    /// Glow ring vertices: (outline sample, outward normal of its round join).
-    joins: Vec<(usize, (f32, f32))>,
+    nodes: Vec<Node>,
     points: Vec<Point>,
     colors: Vec<u32>,
+}
+
+/// Spacing of the grid that carries the distance to the eye's outline (logical px).
+const CELL: f32 = 3.0;
+
+#[derive(Clone, Copy)]
+struct Node {
+    /// Distance outside the stroke edge, negative inside it.
+    outside: f32,
+    /// Nearest outline segment.
+    near: usize,
+    /// Change of the winding number on the way to this node from its left neighbour.
+    winding: i32,
+    at: Point,
+    color: u32,
+}
+
+impl EyeMesh {
+    /// Fills the body and its glow from the distance to `outline`, cut along the line `stroke` px outside
+    /// it. Distance is single-valued and continuous for any outline, however its samples bunch up, turn
+    /// or cross, so the glow has no direction that could flip and no band that could fold.
+    fn fill(
+        &mut self,
+        (cx, cy): (f32, f32),
+        stroke: f32,
+        place: impl Fn((f32, f32)) -> Point,
+        glow: impl Fn(f32, f32) -> u32,
+        body: impl Fn((f32, f32)) -> u32,
+    ) {
+        let Self {
+            outline,
+            nodes,
+            points,
+            colors,
+            ..
+        } = self;
+        points.clear();
+        colors.clear();
+        // Room for the largest eye from the start, so no later frame allocates.
+        nodes.reserve(4096);
+        points.reserve(24576);
+        colors.reserve(24576);
+        let m = outline.len();
+        let reach = stroke + GLOW[0].0;
+        let far = reach + 1.5 * CELL;
+        // The grid is anchored to the eye's centre, so it travels with the eye and never crawls over it.
+        let (mut left, mut up, mut right, mut down) = (1.0_f32, 1.0_f32, 1.0_f32, 1.0_f32);
+        for &(x, y) in outline.iter() {
+            (left, right) = (left.max(cx - x), right.max(x - cx));
+            (up, down) = (up.max(cy - y), down.max(y - cy));
+        }
+        let count = |side: f32| ((side + reach) / CELL).ceil() as usize;
+        let (left, up) = (count(left), count(up));
+        let (cols, rows) = (left + count(right) + 1, up + count(down) + 1);
+        let (x0, y0) = (cx - left as f32 * CELL, cy - up as f32 * CELL);
+        let xy = |c: usize, r: usize| (x0 + c as f32 * CELL, y0 + r as f32 * CELL);
+        nodes.clear();
+        nodes.resize(
+            cols * rows,
+            Node {
+                outside: far * far,
+                near: 0,
+                winding: 0,
+                at: Point { x: 0.0, y: 0.0 },
+                color: 0,
+            },
+        );
+        let ends = |k: usize| (outline[k % m], outline[(k + 1) % m]);
+        for k in 0..m {
+            let (a, b) = ends(k);
+            let span = |lo: f32, hi: f32, origin: f32, len: usize| {
+                let first = ((lo - far - origin) / CELL).ceil().max(0.0) as usize;
+                let last = ((hi + far - origin) / CELL).floor().max(0.0) as usize;
+                first..(last + 1).min(len)
+            };
+            let distance2 = segment_distance2(a, b);
+            let near = span(a.0.min(b.0), a.0.max(b.0), x0, cols);
+            for r in span(a.1.min(b.1), a.1.max(b.1), y0, rows) {
+                let (_, y) = xy(0, r);
+                let row = &mut nodes[r * cols..(r + 1) * cols];
+                for (node, c) in row[near.clone()].iter_mut().zip(near.clone()) {
+                    let d2 = distance2(xy(c, r));
+                    if d2 < node.outside {
+                        (node.outside, node.near) = (d2, k);
+                    }
+                }
+                if (a.1 <= y) != (b.1 <= y) {
+                    let x = lerp(a.0, b.0, (y - a.1) / (b.1 - a.1));
+                    let c = ((x - x0) / CELL).floor().max(-1.0) as isize + 1;
+                    if (c as usize) < cols {
+                        nodes[r * cols + c as usize].winding += if a.1 <= y { 1 } else { -1 };
+                    }
+                }
+            }
+        }
+        for r in 0..rows {
+            let mut winding = 0;
+            for c in 0..cols {
+                let p = xy(c, r);
+                let node = &mut nodes[r * cols + c];
+                winding += node.winding;
+                let distance = node.outside.sqrt();
+                node.outside = if winding == 0 { distance } else { -distance } - stroke;
+                // Out of reach of every cell that is painted.
+                if node.outside > GLOW[0].0 + 1.5 * CELL {
+                    continue;
+                }
+                node.at = place(p);
+                node.color = if node.outside < 0.0 {
+                    body(p)
+                } else {
+                    glow(p.1, node.outside)
+                };
+            }
+        }
+        let nodes = &*nodes;
+        // Where a grid line between nodes on either side meets the stroke edge. The straight guess is
+        // corrected with the true distance, always from the same end, so neighbouring triangles agree.
+        let cross = |a: usize, b: usize| {
+            let (a, b) = (a.min(b), a.max(b));
+            let (p, q) = (xy(a % cols, a / cols), xy(b % cols, b / cols));
+            let (na, nb) = (&nodes[a], &nodes[b]);
+            let (mut lo, mut hi) = ((0.0, na.outside), (1.0, nb.outside));
+            let at = |t: f32| (lerp(p.0, q.0, t), lerp(p.1, q.1, t));
+            let guess = |lo: (f32, f32), hi: (f32, f32)| lerp(lo.0, hi.0, lo.1 / (lo.1 - hi.1));
+            for _ in 0..if stroke > 1.0 { 2 } else { 0 } {
+                let t = guess(lo, hi);
+                let d2 = [na.near, nb.near]
+                    .into_iter()
+                    .flat_map(|near| [near + m - 1, near, near + 1])
+                    .map(|k| {
+                        let (a, b) = ends(k);
+                        segment_distance2(a, b)(at(t))
+                    })
+                    .fold(f32::MAX, f32::min);
+                let mid = (t, d2.sqrt() - stroke);
+                if (mid.1 < 0.0) == (lo.1 < 0.0) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let p = at(guess(lo, hi));
+            (place(p), glow(p.1, 0.0), body(p))
+        };
+        let mut triangle = |corners: [(Point, u32); 3]| {
+            for (point, color) in corners {
+                points.push(point);
+                colors.push(color);
+            }
+        };
+        for r in 0..rows - 1 {
+            for c in 0..cols - 1 {
+                let k = r * cols + c;
+                let cell = [k, k + 1, k + cols + 1, k + cols];
+                if cell.iter().all(|&k| nodes[k].outside >= GLOW[0].0) {
+                    continue;
+                }
+                // Diagonals mirror about the centre, so both halves of an eye are cut alike.
+                let [a, b, c, d] = if (c < left) == (r < up) {
+                    cell
+                } else {
+                    [k + 1, k + cols + 1, k + cols, k]
+                };
+                for tri in [[a, b, c], [a, c, d]] {
+                    let inside = tri.map(|k| nodes[k].outside < 0.0);
+                    let whole = |k: usize| (nodes[k].at, nodes[k].color);
+                    let Some(odd) = (0..3).find(|&i| {
+                        inside[i] != inside[(i + 1) % 3] && inside[i] != inside[(i + 2) % 3]
+                    }) else {
+                        triangle(tri.map(whole));
+                        continue;
+                    };
+                    let (tip, u, v) = (tri[odd], tri[(odd + 1) % 3], tri[(odd + 2) % 3]);
+                    let (pu, pv) = (cross(tip, u), cross(tip, v));
+                    let side =
+                        |p: (Point, u32, u32), body: bool| (p.0, if body { p.2 } else { p.1 });
+                    let (near, rest) = (inside[odd], !inside[odd]);
+                    triangle([whole(tip), side(pu, near), side(pv, near)]);
+                    triangle([side(pu, rest), whole(u), whole(v)]);
+                    triangle([side(pu, rest), whole(v), side(pv, rest)]);
+                }
+            }
+        }
+    }
 }
 
 /// Distance is measured inward from either edge, so the two hazards share one pose.
@@ -4561,18 +4591,30 @@ mod lid_b_curve_tests {
         ("full_1.00", 66.0, 78.0, 1.00, 0.0),
     ];
 
-    /// The painted stroke edge of one eye centred on (0, 0): top left → right, bottom right → left.
+    /// The outline of one eye centred on (0, 0), before its stroke: top left → right, bottom right → left.
     fn outline(w: f32, h: f32, o: &Lids) -> Vec<(f32, f32)> {
         outline_with(w, h, 31.0, o)
     }
 
     fn outline_with(w: f32, h: f32, rad: f32, o: &Lids) -> Vec<(f32, f32)> {
-        use super::{eye_mesh, EyeMesh, EyeTone, Pen};
         let mut raster = crate::raster::Raster::new(1, 1);
-        let pen = Pen {
-            draw: &mut raster,
-            ox: 0.0,
-            oy: 0.0,
+        draw(&mut raster, 0.0, w, h, rad, o)
+    }
+
+    /// Paints one white eye at (`at`, `at`) and returns its outline around (0, 0).
+    fn draw(
+        raster: &mut crate::raster::Raster,
+        at: f32,
+        w: f32,
+        h: f32,
+        rad: f32,
+        o: &Lids,
+    ) -> Vec<(f32, f32)> {
+        use super::{eye_mesh, EyeMesh, EyeTone, Pen};
+        let mut pen = Pen {
+            draw: raster,
+            ox: at,
+            oy: at,
             s: 1.0,
             calls: 0,
         };
@@ -4585,11 +4627,104 @@ mod lid_b_curve_tests {
             1.0,
             0.0,
             (0.0, 0.0, 0.0),
-            [134.0, 242.0, 214.0],
+            [255.0; 3],
             1.0,
-            EyeTone::Mint,
+            EyeTone::Other,
         );
-        mesh.edge
+        pen.mesh(&mesh.points, &mesh.colors).expect("raster");
+        mesh.outline
+    }
+
+    /// Sweeps the values that shape an eye instead of a list of scenes, so a new expression is covered
+    /// before it exists. In the painted picture, brightness around the eye may depend on nothing but the
+    /// distance to its outline: a spike, wedge, step or gap in the glow breaks that.
+    #[test]
+    fn glow_depends_only_on_the_distance_to_the_eye() {
+        const HALF: usize = 74;
+        let coverage = |outside: f32| {
+            let g = super::GLOW;
+            let i = (0..g.len() - 1)
+                .find(|&i| outside >= g[i + 1].0)
+                .unwrap_or(0);
+            let k = (outside - g[i + 1].0) / (g[i].0 - g[i + 1].0);
+            (g[i + 1].1 + (g[i].1 - g[i + 1].1) * k).max(0.0)
+        };
+        let (mut shapes, mut broken) = (0, 0);
+        let mut worst = (0.0_f32, String::new());
+        for (w, h, rad) in [(66.0, 78.0, 31.0), (96.0, 56.0, 28.0), (68.0, 40.0, 31.0)] {
+            for case in 0..13 * 3 * 4 * 2 * 4 {
+                let of = |step: usize, len: usize| case / step % len;
+                let mut o =
+                    lids_with_lid_b([0.0, 0.3, 0.6, 1.0][of(39, 4)], of(1, 13) as f32 / 12.0);
+                o.tilt = [-0.3, 0.0, 0.3][of(13, 3)];
+                o.square = [0.0, 1.0][of(156, 2)];
+                (o.closure, o.squint_b, o.wink, o.star) = [
+                    (0.0, 0.0, 0.0, 0.0),
+                    (0.5, 0.0, 0.0, 0.0),
+                    (0.0, 0.2, 0.5, 0.0),
+                    (0.0, 0.0, 0.0, 0.6),
+                ][of(312, 4)];
+                o.grow = super::STROKE;
+                let mut raster = crate::raster::Raster::new(2 * HALF, 2 * HALF);
+                let outline = draw(&mut raster, HALF as f32, w, h, rad, &o);
+                shapes += 1;
+                let n = outline.len();
+                let mut fault = (0.0_f32, (0.0, 0.0));
+                // Every fourth pixel each way, shifted from shape to shape.
+                for i in 0..(HALF / 2).pow(2) {
+                    let x = i % (HALF / 2) * 4 + case % 4;
+                    let y = i / (HALF / 2) * 4 + case / 13 % 4;
+                    let p = (x as f32 + 0.5 - HALF as f32, y as f32 + 0.5 - HALF as f32);
+                    let away = (0..n)
+                        .map(|k| seg_dist(p, outline[k], outline[(k + 1) % n]))
+                        .fold(f32::MAX, f32::min);
+                    let shown = raster.px[y * 2 * HALF + x][0] / 255.0;
+                    // The body has its own shading: it only has to be bright right along the outline.
+                    let error = if away < super::STROKE - 1.0 {
+                        0.8 - shown
+                    } else if away > super::STROKE + 1.0 && !within(p, &outline) {
+                        (shown - coverage(away - super::STROKE)).abs()
+                    } else {
+                        0.0
+                    };
+                    if error > fault.0 {
+                        fault = (error, p);
+                    }
+                }
+                if fault.0 > 0.1 {
+                    broken += 1;
+                }
+                if fault.0 > worst.0 {
+                    let lids = (
+                        o.lid_t, o.tilt, o.lid_b, o.square, o.closure, o.squint_b, o.wink, o.star,
+                    );
+                    worst = (fault.0, format!("{w}x{h} {lids:?} at {:?}", fault.1));
+                }
+            }
+        }
+        assert!(broken == 0, "{broken} of {shapes} shapes, worst {worst:?}");
+    }
+
+    /// Points on the stroke's outer line, enough to measure how far it reaches.
+    fn stroked(outline: &[(f32, f32)]) -> Vec<(f32, f32)> {
+        let around = |i: i32| (i as f32 * std::f32::consts::PI / 32.0).sin_cos();
+        outline
+            .iter()
+            .flat_map(|p| (0..64).map(move |i| (p, around(i))))
+            .map(|(p, (s, c))| (p.0 + c * super::STROKE, p.1 + s * super::STROKE))
+            .collect()
+    }
+
+    fn within(p: (f32, f32), outline: &[(f32, f32)]) -> bool {
+        let n = outline.len();
+        let mut winding = 0;
+        for k in 0..n {
+            let (a, b) = (outline[k], outline[(k + 1) % n]);
+            if (a.1 <= p.1) != (b.1 <= p.1) && a.0 + (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) < p.0 {
+                winding += if a.1 <= p.1 { 1 } else { -1 };
+            }
+        }
+        winding != 0
     }
 
     #[test]
@@ -4670,8 +4805,9 @@ mod lid_b_curve_tests {
                 let (a, b, c) = (edge[(k + n - 1) % n], edge[k], edge[(k + 1) % n]);
                 let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
                 let turn = atan2(u.0 * v.1 - u.1 * v.0, u.0 * v.0 + u.1 * v.1) * 180.0 / PI;
-                assert!(turn.abs() < 34.0, "{name}: {turn:.1} deg at {b:?}");
+                assert!(turn.abs() < 40.0, "{name}: {turn:.1} deg at {b:?}");
             }
+            let edge = stroked(&edge);
             for side in [-1.0, 1.0] {
                 let end = edge.iter().map(|p| p.0 * side).fold(f32::MIN, f32::max);
                 // A disc of radius 7.5 is 12.7 px high 3.5 px before its end; a horn is thinner.
@@ -4706,8 +4842,7 @@ mod lid_b_curve_tests {
                     let (a, b, c) = (edge[(k + n - 1) % n], edge[k], edge[(k + 1) % n]);
                     let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
                     let turn = super::atan2(u.0 * v.1 - u.1 * v.0, u.0 * v.0 + u.1 * v.1);
-                    // A sharp crease makes the glow rings cross into a spike; gentle concave bow
-                    // (< 15 deg) is handled cleanly by the averaged normal in `eye_mesh`.
+                    // The lid may bow a little but leaves no crease.
                     assert!(
                         i == 45 || i > 85 || turn.to_degrees() > -15.0,
                         "{w}x{h} lid {i}%: {:.1} deg at {b:?}",
@@ -4778,9 +4913,9 @@ mod lid_b_curve_tests {
         let mut sleep = lids_with_lid_b(0.0, 1.0);
         sleep.bend = 1.0;
         sleep.grow = STROKE;
-        let edge = outline(66.0, 78.0, &sleep);
+        let edge = stroked(&outline(66.0, 78.0, &sleep));
         let end_x = edge.iter().map(|p| p.0.abs()).fold(0.0_f32, f32::max);
-        let tip_y = edge[..=super::COLS]
+        let tip_y = edge
             .iter()
             .filter(|p| p.0.abs() > 28.0)
             .map(|p| p.1)
@@ -4812,7 +4947,7 @@ mod lid_b_curve_tests {
     fn squeezed_eyes_grow_no_ears() {
         for (w, rad) in [(66.0, 31.0), (72.0, 36.0), (84.0, 42.0)] {
             // A lid over an almost shut eye leaves a soft bow of its own.
-            for (lid_t, bow) in [(0.0, 1.0), (0.12, 3.0), (0.3, 6.0)] {
+            for (lid_t, bow) in [(0.0, 1.0), (0.12, 3.0), (0.3, 8.0)] {
                 let mut last: Option<Vec<(f32, f32)>> = None;
                 for pct in (15..=100).rev() {
                     let h = 78.0 * pct as f32 / 100.0;
