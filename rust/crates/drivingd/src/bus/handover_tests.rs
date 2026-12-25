@@ -236,3 +236,24 @@ fn seed_curvature_requires_lat_inactive_and_live_valid_controls_state() {
         None
     );
 }
+
+#[test]
+fn signal_state_is_reported_only_for_a_new_plan() {
+    let mut message = capnp::message::Builder::new_default();
+    let mut root = message.init_root::<event::Builder>();
+    root.set_valid(true);
+    root.init_longitudinal_plan().set_x_state(3);
+    let plan = capnp::serialize::write_message_to_words(&message);
+    let mut state = State::new(TOPICS, Options::default()).unwrap();
+    let read = |state: &State| {
+        Inputs::read(state)
+            .unwrap()
+            .new_signal_state(state)
+            .unwrap()
+    };
+    assert_eq!(read(&state), None);
+    state.update(NOW, &[plan]).unwrap();
+    assert_eq!(read(&state), Some(3));
+    state.update(NOW + 0.05, &[]).unwrap();
+    assert_eq!(read(&state), None);
+}

@@ -4,7 +4,7 @@ use openpilot_cereal::{
     custom_capnp::carrot_man,
     log_capnp::{
         controls_state, device_state, driver_monitoring_state, event, frame_data, init_data,
-        live_calibration_data, live_delay_data, radar_state, selfdrive_state,
+        live_calibration_data, live_delay_data, longitudinal_plan, radar_state, selfdrive_state,
     },
 };
 use openpilot_messaging::state::State;
@@ -23,6 +23,7 @@ pub const TOPICS: &[&str] = &[
     "carrotMan",
     "radarState",
     "livePose",
+    "longitudinalPlan",
 ];
 pub const OUTPUTS: &[&str] = &["modelV2", "drivingModelData", "cameraOdometry"];
 
@@ -38,6 +39,7 @@ pub struct Inputs<'a> {
     pub delay: live_delay_data::Reader<'a>,
     pub navigation: carrot_man::Reader<'a>,
     pub radar: radar_state::Reader<'a>,
+    pub plan: longitudinal_plan::Reader<'a>,
 }
 
 macro_rules! topic {
@@ -63,7 +65,16 @@ impl<'a> Inputs<'a> {
             delay: topic!(state, "liveDelay", LiveDelay),
             navigation: topic!(state, "carrotMan", CarrotMan),
             radar: topic!(state, "radarState", RadarState),
+            plan: topic!(state, "longitudinalPlan", LongitudinalPlan),
         })
+    }
+
+    /// plannerd's `xState`, if a plan arrived with this update.
+    pub fn new_signal_state(&self, state: &State) -> Result<Option<i32>, Error> {
+        Ok(state
+            .topic("longitudinalPlan")?
+            .updated
+            .then(|| self.plan.get_x_state()))
     }
 
     pub fn egpu_may_join(&self, state: &State, now: f64) -> Result<bool, Error> {

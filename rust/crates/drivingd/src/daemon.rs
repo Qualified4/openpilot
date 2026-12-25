@@ -7,6 +7,7 @@ use openpilot_driving_modeld::{
     indicator, lane_marking, parameters,
     publication::{Output, Publication, Sources},
     state::State,
+    turn_gate::TurnGate,
     usb_selection, Error,
 };
 use openpilot_logging::{
@@ -153,6 +154,7 @@ pub fn run(
     )?;
     let mut calibration = DrivingCalibration::default();
     let mut drops = DropTracker::default();
+    let mut turn_gate = TurnGate::default();
     let fingerprint = car_params
         .get_root::<car_params::Reader>()?
         .get_car_fingerprint()?
@@ -270,7 +272,11 @@ pub fn run(
         }
         let (lateral, longitudinal) = state.action_times();
         let model_controls = openpilot_driving_modeld::usb_model::Controls {
-            desire: i32::from(publication.desire.desire),
+            desire: turn_gate.update(
+                sources.new_signal_state(&subscribers.state)?,
+                sources.car.get_gas_pressed(),
+                i32::from(publication.desire.desire),
+            ),
             is_rhd: sources.monitoring.get_is_r_h_d(),
             lateral_time: lateral,
             longitudinal_time: longitudinal,
