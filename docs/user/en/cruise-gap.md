@@ -218,6 +218,8 @@ On supported HDA1 vehicles, `LeadDecelGap1`–`LeadDecelGap4` set the assumed le
 
 Stored values are in hundredths of m/s². The removed `TFollowGap1`–`TFollowGap4` and `SpeedTFFactor` are discarded on startup. Cruise, traffic stops and the time-gap fallback use 1.10 / 1.30 / 1.45 / 1.60 s internally, plus existing driving-mode and deceleration adjustments.
 
+At level 1, the shortest gap, the car follows a lead that keeps speeding up and slowing down more smoothly instead of copying each swing. A single slowdown, firm braking and low-speed stops are answered as before. There is no separate setting.
+
 ### Target following-distance marker
 
 The bar on the driving path and its `25 m` label show the current following target. They include relative-speed/stopping-distance adjustments, response-dependent extra headroom, and permitted lane-change/cutout relief.

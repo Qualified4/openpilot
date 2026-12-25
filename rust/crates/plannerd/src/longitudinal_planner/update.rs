@@ -359,6 +359,7 @@ impl LongitudinalPlanner {
             ego_speed: car.v_ego,
             ego_accel: car.a_ego,
             following_time,
+            shortest_gap: input.carrot.personality.index() == 0,
             stop: carrot.config.stop_distance,
             dt: self.dt,
             plan,

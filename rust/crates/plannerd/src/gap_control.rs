@@ -192,6 +192,31 @@ pub struct Tuning {
     /// A lead inside the floor that is not slower than us takes the gap back at
     /// this share of the remaining room per forecast (cut-in).
     pub cutin_share: f64,
+    /// Comfort at the shortest gap setting: while the lead's speed keeps swinging, the request is
+    /// drawn to a share of the lead's acceleration instead of answering each swing in full. Weight,
+    /// and the time over which it leaves the curve (s).
+    pub sway: f64,
+    pub sway_time: f64,
+    /// Share of the lead's braking / speeding up that is followed meanwhile.
+    pub sway_brake: f64,
+    pub sway_speedup: f64,
+    /// Lead acceleration below this magnitude is not followed at all (m/s^2).
+    pub sway_quiet: f64,
+    /// Pull to the lead's speed (1/s) and to the target gap (1/s^2).
+    pub sway_speed: f64,
+    pub sway_gap: f64,
+    /// Swing of the lead's speed (m/s) from which this fades in, and the width of that fade.
+    pub sway_from: f64,
+    pub sway_width: f64,
+    /// How long one side of a swing is remembered (s).
+    pub sway_memory: f64,
+    /// Lead braking (m/s^2) by which a swing to one side alone no longer counts.
+    pub sway_ease: f64,
+    /// Lead braking (m/s^2) from which this fades out, and the width of that fade.
+    pub sway_firm: f64,
+    pub sway_firm_width: f64,
+    /// How much of it goes when the car is both nearer than the target gap and faster than the lead.
+    pub sway_close: f64,
 }
 
 impl Tuning {
@@ -292,6 +317,20 @@ impl Tuning {
         jerk_dead: 0.5,
         hard_extra: 1.,
         cutin_share: 0.25,
+        sway: 1800.,
+        sway_time: 0.6,
+        sway_brake: 0.85,
+        sway_speedup: 0.3,
+        sway_quiet: 0.2,
+        sway_speed: 0.135,
+        sway_gap: 0.025,
+        sway_from: 0.15,
+        sway_width: 0.06,
+        sway_memory: 20.,
+        sway_ease: 0.3,
+        sway_firm: 0.9,
+        sway_firm_width: 0.5,
+        sway_close: 0.8,
     };
 }
 
@@ -307,6 +346,8 @@ pub struct Input<'a> {
     pub ego_accel: f64,
     /// Steady following time at the ego speed for the gap setting and driving mode (s).
     pub following_time: f64,
+    /// The shortest gap setting is selected.
+    pub shortest_gap: bool,
     pub stop: f64,
     pub dt: f64,
     /// The MPC request without leads: cruise, curves, stop lines.
@@ -346,19 +387,38 @@ struct Belief {
     jerk: f64,
     /// Lead acceleration with its brake release lagged (`ease_lag`).
     eased: f64,
+    /// Lead speed over the last second, and how far the speed is from it (m/s, noise smoothed).
+    mean_speed: f64,
+    offset: f64,
+    /// How far it has lately been above and below; both leak away.
+    above: f64,
+    below: f64,
 }
 
 impl Belief {
-    fn observe(&mut self, lead: &Lead, ease_lag: f64, dt: f64) {
+    /// Swing of the lead's speed (m/s). One brake alone is not a swing; as long as the lead is not
+    /// braking, one side is enough.
+    fn swing(&self, t: &Tuning) -> f64 {
+        let one_side = self.offset.abs() * smoothstep(1. + self.previous_accel / t.sway_ease);
+        self.above.min(self.below).max(one_side)
+    }
+
+    fn observe(&mut self, lead: &Lead, t: &Tuning, ease_lag: f64, dt: f64) {
         let al = lead.a_lead_k;
         if self.track != Some(lead.radar_track_id) {
             *self = Self {
                 track: Some(lead.radar_track_id),
                 previous_accel: al,
                 eased: al,
+                mean_speed: lead.v_lead,
                 ..Self::default()
             };
         }
+        self.mean_speed += (lead.v_lead - self.mean_speed) * dt.min(1.);
+        self.offset += (lead.v_lead - self.mean_speed - self.offset) * (dt / 0.6).min(1.);
+        let kept = 1. - (dt / t.sway_memory).min(1.);
+        self.above = (self.above * kept).max(self.offset);
+        self.below = (self.below * kept).max(-self.offset);
         let w = smoothstep((-al - 0.2) / 0.4);
         self.braking += (w - (1. - w) * self.braking / 1.5) * dt;
         self.jerk += ((al - self.previous_accel) / dt.max(1e-3) - self.jerk) * (dt / 0.15).min(1.);
@@ -424,6 +484,48 @@ fn spare(lead: &Lead, speed: f64, target: f64, t: &Tuning) -> f64 {
         * (1. - smoothstep((speed - lead.v_lead) / t.spare_closing))
         * (1. - smoothstep(-lead.a_lead_k - t.spare_firm))
         * smoothstep((lead.v_lead - t.spare_lead) / 4.)
+}
+
+/// Weight and acceleration (m/s^2) the start of the curve is drawn to while the lead's speed swings.
+/// Nothing is left of it when the lead brakes firmly or ever harder, is (nearly) stopping, or is
+/// closer than the floor allows.
+fn sway(
+    lead: &Lead,
+    belief: &Belief,
+    lead_end: f64,
+    input: &Input<'_>,
+    target: f64,
+    t: &Tuning,
+) -> (f64, f64) {
+    if !input.shortest_gap || input.plan_stops {
+        return (0., 0.);
+    }
+    let v = input.ego_speed;
+    let al = lead.a_lead_k;
+    let surplus = lead.d_rel - target;
+    let opening = lead.v_lead - v;
+    let floor = input.stop + t.pad + floor_time(lead.v_lead, input.following_time.max(0.), t) * v;
+    let share = smoothstep((v.min(lead.v_lead) - 3.) / 5.)
+        * (1. - far_off(lead, v, t))
+        * smoothstep((lead_end - 3.) / 5.)
+        * smoothstep(lead.d_rel - floor)
+        * (1. - smoothstep((surplus - 4.) / 3.))
+        * smoothstep((belief.swing(t) - t.sway_from) / t.sway_width)
+        * (1. - smoothstep((-al - t.sway_firm) / t.sway_firm_width))
+        * (1. - smoothstep((-belief.jerk - 1.) / 1.5) * smoothstep((-al - 0.35) / 0.6))
+        * (1.
+            - t.sway_close
+                * smoothstep((-surplus - 0.2) / 1.)
+                * smoothstep((-opening - 0.1) / 0.5));
+    let follow = if al < 0. {
+        t.sway_brake
+    } else {
+        t.sway_speedup
+    };
+    let accel = t.sway_speed * opening
+        + t.sway_gap * surplus
+        + follow * al * smoothstep((al.abs() - t.sway_quiet) / 0.2);
+    (t.sway * share, accel)
 }
 
 /// 0 at rest, 1 from walking pace.
@@ -529,7 +631,7 @@ impl GapControl {
         let plan_stopped = std::mem::replace(&mut self.plan_stopped, input.plan_stops);
         for (belief, lead) in self.beliefs.iter_mut().zip(leads) {
             match lead {
-                Some(lead) => belief.observe(lead, t.ease_lag * far_off(lead, v, &t), dt),
+                Some(lead) => belief.observe(lead, &t, t.ease_lag * far_off(lead, v, &t), dt),
                 None => *belief = Belief::default(),
             }
         }
@@ -588,6 +690,19 @@ impl GapControl {
         curve::add_gram(&mut hq, &kv, &[t.opening; N]);
         curve::add_gram(&mut hq, &kg, &[t.centre; N]);
         let mut gq = [0.; N];
+        let (weight, drawn) = sway(
+            lead,
+            &self.beliefs[primary],
+            main.nominal_v[N - 1],
+            input,
+            target,
+            &t,
+        );
+        if weight > 0. {
+            let w = tg.map(|s| weight * (-s / t.sway_time).exp());
+            curve::add_gram(&mut hq, &ka, &w);
+            curve::add_transpose(&mut gq, &ka, &w.map(|w| w * (drawn - a0)));
+        }
         let speed_err: Vector = std::array::from_fn(|i| base_v[i] - main.nominal_v[i]);
         // The margins go as the car comes to rest: the brake eases off into the stop distance.
         let margin = smoothstep(v / t.margin_speed);

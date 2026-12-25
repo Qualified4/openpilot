@@ -19,6 +19,7 @@ fn input<'a>(leads: [&'a Lead; 2], v: f64, plan: f64) -> Input<'a> {
         ego_speed: v,
         ego_accel: 0.,
         following_time: crate::longitudinal_mpc::steady_following_time(0, v),
+        shortest_gap: true,
         stop: 3.5,
         dt: 0.05,
         plan,
@@ -991,4 +992,103 @@ fn a_stop_at_a_line_keeps_the_lamps_on_until_the_car_stands() {
             );
         }
     }
+}
+
+/// Behind a lead whose speed swings by 0.8 m/s every 12 s: how far the car's own speed swings, and
+/// every request on the way.
+fn behind_a_swinging_lead(sway: f64, shortest_gap: bool, floor_speed: f64) -> (f64, Vec<f64>) {
+    let mut gc = GapControl::with_tuning(Tuning {
+        sway,
+        ..Tuning::DEFAULT
+    });
+    gc.reset(0.);
+    let none = Lead::default();
+    let mean = floor_speed + 0.8;
+    let (mut gap, mut v, mut a) = (3.5 + 0.8 + mean, mean, 0.);
+    let (mut low, mut high) = (f64::INFINITY, 0_f64);
+    let mut requests = Vec::new();
+    let turn = std::f64::consts::TAU / 12.;
+    for k in 0..1600 {
+        let phase = turn * k as f64 * 0.05;
+        let l = lead(gap, mean + 0.8 * phase.sin(), 0.8 * turn * phase.cos());
+        let mut i = input([&l, &none], v, 1.);
+        i.ego_accel = a;
+        i.shortest_gap = shortest_gap;
+        let out = gc.update(&i).unwrap();
+        requests.push(out.accel);
+        a += (out.accel - a) * 0.05 / 0.3;
+        v = (v + a * 0.05).max(0.);
+        gap += (l.v_lead - v) * 0.05;
+        assert!(gap > 3.5, "{gap} m");
+        if k > 800 {
+            (low, high) = (low.min(v), high.max(v));
+        }
+    }
+    (high - low, requests)
+}
+
+#[test]
+fn a_swinging_lead_is_followed_with_less_swing() {
+    let full = Tuning::DEFAULT.sway;
+    let (with, _) = behind_a_swinging_lead(full, true, 16.);
+    let (without, _) = behind_a_swinging_lead(0., true, 16.);
+    assert!(with < 0.9 * without, "{with} m/s, {without} m/s without");
+    assert!(with < 1.6, "{with} m/s behind a lead that swings by 1.6");
+}
+
+#[test]
+fn the_swing_term_leaves_other_gaps_and_walking_pace_alone() {
+    let full = Tuning::DEFAULT.sway;
+    for (shortest, speed) in [(false, 16.), (true, 1.)] {
+        let (_, with) = behind_a_swinging_lead(full, shortest, speed);
+        let (_, without) = behind_a_swinging_lead(0., shortest, speed);
+        assert_eq!(with, without, "{speed} m/s");
+    }
+}
+
+#[test]
+fn the_swing_term_does_not_soften_a_firm_brake() {
+    // The lead has been swinging, so the term is in, and then brakes for real.
+    let run = |sway| {
+        let mut gc = GapControl::with_tuning(Tuning {
+            sway,
+            ..Tuning::DEFAULT
+        });
+        (gc.beliefs[0].above, gc.beliefs[0].below) = (1., 1.);
+        gc.beliefs[0].mean_speed = 16.;
+        gc.beliefs[0].track = Some(lead(20., 16., -2.).radar_track_id);
+        let l = lead(20., 16., -2.);
+        gc.update(&input([&l, &Lead::default()], 16., 1.))
+            .unwrap()
+            .accel
+    };
+    assert_eq!(run(Tuning::DEFAULT.sway), run(0.));
+}
+
+#[test]
+fn one_gentle_brake_is_not_a_swing() {
+    let run = |sway| {
+        let mut gc = GapControl::with_tuning(Tuning {
+            sway,
+            ..Tuning::DEFAULT
+        });
+        gc.reset(0.);
+        let none = Lead::default();
+        let (mut gap, mut v, mut a, mut v_lead) = (3.5 + 0.8 + 16., 16., 0., 16.);
+        let mut requests = Vec::new();
+        for k in 0..160 {
+            let braking = k >= 40;
+            let l = lead(gap, v_lead, if braking { -1.5 } else { 0. });
+            let mut i = input([&l, &none], v, 1.);
+            i.ego_accel = a;
+            let out = gc.update(&i).unwrap();
+            requests.push(out.accel);
+            a += (out.accel - a) * 0.05 / 0.3;
+            v += a * 0.05;
+            v_lead += l.a_lead_k * 0.05;
+            gap += (v_lead - v) * 0.05;
+        }
+        requests
+    };
+    assert_eq!(run(Tuning::DEFAULT.sway), run(0.));
 }
