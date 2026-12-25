@@ -1296,7 +1296,7 @@ mod tests {
                 0.0,
                 "a smile in a section at {i}"
             );
-            // the section's looks, not the far lead's wide-open stare (its lid is 0.08)
+            // the section's looks, not the far lead's wide-open stare
             assert!(tg.face[F::LidT as usize] >= 0.12 - 1e-6, "{i}");
         }
     }

@@ -36,6 +36,52 @@ fn frame(scene: Scene, signals: Signals, overlays: Overlays, t: f32) -> Output {
 }
 
 #[test]
+fn cruise_only_lowers_the_upper_lid_for_the_relaxed_style() {
+    let mut seen = [false; 4];
+    for slot in 0..64 {
+        let t = 6.5 * slot as f32;
+        let out = frame(Scene::Cruise, driving_signals(), Overlays::default(), t);
+        let face = targets(&out, &DAY).face;
+        let style = match (face[F::Ew as usize], face[F::LidB as usize]) {
+            (66.0, 0.0) => 0,
+            (60.0, 0.0) => 1,
+            (66.0, 0.1) => 2,
+            (78.0, 0.0) => 3,
+            pose => panic!("unexpected cruise pose {pose:?}"),
+        };
+        seen[style] = true;
+        assert_eq!(face[F::LidT as usize], if style == 2 { 0.22 } else { 0.0 });
+        let focus = Overlays { focus: true, ..Overlays::default() };
+        let focused = targets(&frame(Scene::Cruise, driving_signals(), focus, t), &DAY);
+        assert_eq!(focused.face[F::LidT as usize], 0.0);
+    }
+    assert_eq!(seen, [true; 4]);
+}
+
+#[test]
+fn ordinary_driving_keeps_eyes_open_at_night() {
+    for scene in [Scene::Cruise, Scene::Lead, Scene::Limit, Scene::Lane, Scene::BlinkOnly, Scene::BlinkTurn] {
+        let lead = scene == Scene::Lead;
+        let signals = Signals {
+            local_hour: Some(23),
+            lead,
+            lead_d: 12.0,
+            left_blinker: matches!(scene, Scene::Lane | Scene::BlinkOnly | Scene::BlinkTurn),
+            ..driving_signals()
+        };
+        let overlays = Overlays { focus: lead, ..Overlays::default() };
+        let mut rig = Rig::new();
+        for i in 0..=40 {
+            let t = i as f32 * 0.05;
+            let tg = targets(&frame(scene, signals, overlays, t), &DAY);
+            assert_eq!(tg.face[F::LidT as usize], 0.0, "{scene:?} at {t}");
+            rig.update(0.05, t, tg);
+        }
+        assert!(rig.v(F::LidT).abs() < 1e-4, "{scene:?}");
+    }
+}
+
+#[test]
 fn square_spring_transitions_smoothly_in_about_160ms() {
     let mut rig = Rig::new();
     let base = driving_signals();

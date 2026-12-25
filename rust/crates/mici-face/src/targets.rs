@@ -562,7 +562,6 @@ impl T {
     /// Hold an open gaze on the lead; its distance only changes gaze elevation.
     fn lead_look(&mut self, t: f32) {
         let near = clamp(self.get(F::Lead), 0.0, 1.0);
-        self.set(F::LidT, 0.08);
         self.set(F::Tilt, 0.0);
         self.set(F::Ew, 66.0 * 0.96);
         self.o.scan_gaze = true;
@@ -946,7 +945,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
         Scene::Limit => {
             x.on(p::LIMIT, 1.0);
-            x.set(F::LidT, 0.24);
             x.set(F::Tilt, -0.2);
             x.o.val = target;
             if t < 3.3 {
@@ -1112,13 +1110,11 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             let d = if s.left_blinker { -1.0 } else { 1.0 };
             x.on(p::CHEV, 1.0);
             x.o.chev_side = d as i8;
-            x.set(F::LidT, 0.1);
             x.o.slow_gaze = true;
             let p = wrap(t, 5.0);
             if p > 1.2 && p < 2.6 {
                 x.set(F::Gx, 18.0 * d);
                 x.set(F::Gy, 1.0);
-                x.set(F::LidT, 0.14);
             }
         }
         Scene::BlinkTurn => {
@@ -1135,7 +1131,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             }
             x.set(F::Gx, 20.0 * f32::from(lane_side(out)));
             x.set(F::Gy, 4.0);
-            x.set(F::LidT, 0.16);
         }
         Scene::DmLook => {
             x.set(
@@ -2258,6 +2253,7 @@ fn life_cue(x: &mut T, out: &Output) {
         idle,
         section,
         stopped: s.standstill,
+        upper_lid_open: x.get(F::LidT) == 0.0,
         focused: ov.focus && x.get(F::Lead) > 0.5,
         slow: x.o.slow,
         started: s.started,
@@ -2582,7 +2578,6 @@ fn cruise_glance(t: f32, rest_scale: f32, salt: f32) -> (f32, f32) {
 }
 
 fn cruise(x: &mut T, t: f32) {
-    x.set(F::LidT, 0.12);
     x.o.slow = true;
     let (gx, gy) = cruise_glance(t, 1.0, x.salt);
     x.set(F::Gx, gx);
@@ -2607,7 +2602,6 @@ fn cruise_eyes(x: &mut T, t: f32, focused: bool) {
             x.set(F::Ew, 60.0);
             x.set(F::Eh, 94.0);
             x.set(F::Er, 27.0);
-            x.set(F::LidT, 0.0);
         }
         2 => {
             if !focused {
@@ -2619,7 +2613,6 @@ fn cruise_eyes(x: &mut T, t: f32, focused: bool) {
             x.set(F::Ew, 78.0);
             x.set(F::Eh, 64.0);
             x.set(F::Er, 24.0);
-            x.set(F::LidT, 0.06);
         }
         _ => {}
     }

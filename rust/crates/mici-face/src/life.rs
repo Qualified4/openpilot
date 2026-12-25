@@ -23,6 +23,8 @@ pub struct LifeCue {
     /// Section control: never a smile.
     pub section: bool,
     pub stopped: bool,
+    /// Preserve a fully open driving pose in low light.
+    pub upper_lid_open: bool,
     pub focused: bool,
     pub slow: bool,
     pub started: bool,
@@ -53,6 +55,7 @@ impl Default for LifeCue {
             idle: false,
             section: false,
             stopped: false,
+            upper_lid_open: false,
             focused: false,
             slow: false,
             started: false,
@@ -895,7 +898,7 @@ impl Life {
         }
         if Self::morning(cue) {
             o.lid_t -= 0.03;
-        } else if Self::night(cue) {
+        } else if Self::night(cue) && (cue.stopped || !cue.upper_lid_open) {
             o.lid_t += 0.06;
         }
         if let Some(look) = self.seat_look {
