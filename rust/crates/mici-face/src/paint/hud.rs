@@ -527,9 +527,9 @@ fn d1_back(x: f32) -> f32 {
     1.0 + 2.6 * (x - 1.0).powi(3) + 1.6 * (x - 1.0).powi(2)
 }
 
-/// True during the middle hold/hop/flatten phase (`0.98..2.06s`) when only the pin is shown.
+/// True during the middle hold/hop/flatten phase (`0.98..2.11s`) when the pin/bar owns the centre.
 pub fn arrival_hides_eyes(age: f32) -> bool {
-    (0.98..2.06).contains(&age)
+    (0.98..2.11).contains(&age)
 }
 
 /// Computes the arrival eye pose for `paint.rs` (`eye_mesh`) so eyes flatten under the pin,
@@ -570,7 +570,7 @@ pub fn arrival_eye_pose(age: f32) -> ArrivalEyePose {
             h,
             alpha: (1.0 - g.powi(5)).max(0.0),
         }
-    } else if age < 2.06 {
+    } else if age < 2.11 {
         ArrivalEyePose {
             sep: 128.0,
             eye_y: 112.0,
@@ -697,14 +697,75 @@ fn arrival_pin_at(
     eye_col: Rgb,
     eye_tone: EyeTone,
 ) -> Result<(), Error> {
-    if !(age > 0.45 && age < 2.06) {
+    if !(age > 0.45 && age < 2.11) {
         return Ok(());
     }
     const PIN: Rgb = [255.0 / BLOOM, 206.0 / BLOOM, 112.0 / BLOOM];
+    const PIN_LIT: Rgb = [255.0, 206.0, 112.0];
     const ARC_STEPS: usize = 24;
     const BEZ_STEPS: usize = 16;
     const TIP_STEPS: usize = 8;
     const COUNT: usize = (ARC_STEPS + 1) + BEZ_STEPS + TIP_STEPS;
+
+    // Draw smooth vertex-alpha glow rings matching `eye_mesh`'s `GLOW` table (zero banding, zero alloc).
+    let draw_smooth_glow = |pen: &mut Pen<'_>,
+                            px: f32,
+                            profile: &[(f32, f32, f32, f32); COUNT],
+                            alpha: f32,
+                            color_at: &dyn Fn(f32) -> Rgb|
+     -> Result<(), Error> {
+        let mut pts = [Point::default(); (COUNT - 1) * 12];
+        let mut cols = [0u32; (COUNT - 1) * 12];
+        for r in 0..GLOW.len() - 1 {
+            let (d0, a0) = GLOW[r];
+            let (d1, a1) = GLOW[r + 1];
+            for i in 0..COUNT - 1 {
+                let (rx0, y0, nx0, ny0) = profile[i];
+                let (rx1, y1, nx1, ny1) = profile[i + 1];
+                let c0_out = rgba(color_at(y0 + d0 * ny0), alpha * a0);
+                let c0_in = rgba(color_at(y0 + d1 * ny0), alpha * a1);
+                let c1_out = rgba(color_at(y1 + d0 * ny1), alpha * a0);
+                let c1_in = rgba(color_at(y1 + d1 * ny1), alpha * a1);
+                let base = i * 12;
+                // Right half (CCW in screen coords)
+                let ro0 = pen.pt(px + (rx0 + d0 * nx0).max(0.0), y0 + d0 * ny0);
+                let ri0 = pen.pt(px + (rx0 + d1 * nx0).max(0.0), y0 + d1 * ny0);
+                let ro1 = pen.pt(px + (rx1 + d0 * nx1).max(0.0), y1 + d0 * ny1);
+                let ri1 = pen.pt(px + (rx1 + d1 * nx1).max(0.0), y1 + d1 * ny1);
+                pts[base] = ro0;
+                cols[base] = c0_out;
+                pts[base + 1] = ri0;
+                cols[base + 1] = c0_in;
+                pts[base + 2] = ro1;
+                cols[base + 2] = c1_out;
+                pts[base + 3] = ro1;
+                cols[base + 3] = c1_out;
+                pts[base + 4] = ri0;
+                cols[base + 4] = c0_in;
+                pts[base + 5] = ri1;
+                cols[base + 5] = c1_in;
+                // Left half (mirrored around px, reversed winding to stay CCW)
+                let lo0 = pen.pt(px - (rx0 + d0 * nx0).max(0.0), y0 + d0 * ny0);
+                let li0 = pen.pt(px - (rx0 + d1 * nx0).max(0.0), y0 + d1 * ny0);
+                let lo1 = pen.pt(px - (rx1 + d0 * nx1).max(0.0), y1 + d0 * ny1);
+                let li1 = pen.pt(px - (rx1 + d1 * nx1).max(0.0), y1 + d1 * ny1);
+                pts[base + 6] = lo0;
+                cols[base + 6] = c0_out;
+                pts[base + 7] = lo1;
+                cols[base + 7] = c1_out;
+                pts[base + 8] = li0;
+                cols[base + 8] = c0_in;
+                pts[base + 9] = lo1;
+                cols[base + 9] = c1_out;
+                pts[base + 10] = li1;
+                cols[base + 10] = c1_in;
+                pts[base + 11] = li0;
+                cols[base + 11] = c0_in;
+            }
+            pen.mesh(&pts, &cols)?;
+        }
+        Ok(())
+    };
 
     let sh = &PIN_SHAPE;
     // Right-edge outer contour from top (0, head_y - outer_r) down to bottom tip (0, 0).
@@ -797,30 +858,21 @@ fn arrival_pin_at(
             return Ok(());
         }
 
-        let mut draw_hull = |expand: f32, col: Rgb, a: f32| -> Result<(), Error> {
-            let mut strip = [Point::default(); COUNT * 2];
-            for (i, &(lx, ly, nx, ny)) in raw.iter().enumerate() {
-                let (ox, oy) = if expand > 0.0 {
-                    let gnx = nx / sx;
-                    let gny = ny / sy;
-                    let len = (gnx * gnx + gny * gny).sqrt().max(1e-4);
-                    (expand * gnx / len, expand * gny / len)
-                } else {
-                    (0.0, 0.0)
-                };
-                let rx = (lx * sx + ox).max(0.0);
-                let py = y + ly * sy + oy;
-                strip[2 * i] = pen.pt(px + rx, py);
-                strip[2 * i + 1] = pen.pt(px - rx, py);
-            }
-            pen.strip(&strip, col, a)
-        };
-
-        for (expand, a) in [(10.0, 0.06), (6.5, 0.13), (3.2, 0.24), (1.1, 0.42)] {
-            draw_hull(expand, PIN, alpha * a)?;
+        let mut profile = [(0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32); COUNT];
+        for (i, &(lx, ly, nx, ny)) in raw.iter().enumerate() {
+            let gnx = nx / sx;
+            let gny = ny / sy;
+            let len = (gnx * gnx + gny * gny).sqrt().max(1e-4);
+            profile[i] = ((lx * sx).max(0.0), y + ly * sy, gnx / len, gny / len);
         }
-        draw_hull(0.6, PIN, alpha * 0.55)?;
-        draw_hull(0.0, PIN, alpha)?;
+        draw_smooth_glow(pen, px, &profile, alpha, &|_| PIN_LIT)?;
+
+        let mut strip = [Point::default(); COUNT * 2];
+        for (i, &(rx, py, _, _)) in profile.iter().enumerate() {
+            strip[2 * i] = pen.pt(px + rx, py);
+            strip[2 * i + 1] = pen.pt(px - rx, py);
+        }
+        pen.strip(&strip, PIN, alpha)?;
 
         let hy = y + sh.head_y * sy;
         let hrx = sh.hole_r * sx;
@@ -828,11 +880,10 @@ fn arrival_pin_at(
         pen.ellipse(px, hy, hrx + 0.5, hry + 0.5, BLACK, alpha * 0.45)?;
         pen.ellipse(px, hy, hrx, hry, BLACK, alpha)
     } else {
-        // 1.94..2.06s: pin outer contour squashes into the flat bar with the exact eye_mesh
-        // top-to-bottom gradient (warm cream -> apricot, never greenish), and the hole closes.
-        const PIN_LIT: Rgb = [255.0, 206.0, 112.0];
-        let m = d1_out((age - 1.94) / 0.12);
-        // Flat bar matching the merged eye_mesh at t=2.06 (w=196, h=9, plus STROKE=3).
+        // 1.94..2.11s: pin outer contour squashes into the flat bar with the exact eye_mesh
+        // top-to-bottom gradient (warm cream -> apricot) and smooth GLOW, then holds through 2.10s.
+        let m = d1_out(clamp((age - 1.94) / 0.12, 0.0, 1.0));
+        // Flat bar matching the merged eye_mesh at t=2.06..2.10 (w=196, h=9, plus STROKE=3).
         let bar_half_w = 101.0;
         let bar_half_h = 7.5;
         let bar_r = bar_half_h;
@@ -866,50 +917,41 @@ fn arrival_pin_at(
         let h_eff = (y_bot - y_top - 2.0 * STROKE).max(9.0);
         let (g0, gh) = (cy - h_eff * 0.5 - 4.0, h_eff + 8.0);
 
-        let mut draw_bar = |expand: f32, a: f32, is_glow: bool| -> Result<(), Error> {
-            let mut pts = [Point::default(); (COUNT - 1) * 6];
-            let mut cols = [0u32; (COUNT - 1) * 6];
-            let row_info = |i: usize| -> (Point, Point, u32) {
-                let (rx, py, nx, ny) = morphed[i];
-                let x = (rx + expand * nx).max(0.0);
-                let y = py + expand * ny;
-                let height = clamp((y - g0) / gh, 0.0, 1.0);
-                let lower = clamp((y - cy) / (h_eff * 0.40), 0.0, 1.0);
-                let target = if is_glow {
-                    eye_glow_rgb(eye_col, eye_tone, lower)
-                } else {
-                    eye_body_rgb(eye_col, eye_tone, height, lower)
-                };
-                let c = rgba(mix(PIN_LIT, target, m), a);
-                (pen.pt(px + x, y), pen.pt(px - x, y), c)
-            };
-            let mut prev = row_info(0);
-            for i in 1..COUNT {
-                let next = row_info(i);
-                let base = (i - 1) * 6;
-                // CCW winding in screen coords (y down): prev_r, prev_l, next_r, next_r, prev_l, next_l
-                pts[base] = prev.0;
-                cols[base] = prev.2;
-                pts[base + 1] = prev.1;
-                cols[base + 1] = prev.2;
-                pts[base + 2] = next.0;
-                cols[base + 2] = next.2;
-                pts[base + 3] = next.0;
-                cols[base + 3] = next.2;
-                pts[base + 4] = prev.1;
-                cols[base + 4] = prev.2;
-                pts[base + 5] = next.1;
-                cols[base + 5] = next.2;
-                prev = next;
-            }
-            pen.mesh(&pts, &cols)
-        };
+        draw_smooth_glow(pen, px, &morphed, 1.0, &|y| {
+            let lower = clamp((y - cy) / (h_eff * 0.40), 0.0, 1.0);
+            mix(PIN_LIT, eye_glow_rgb(eye_col, eye_tone, lower), m)
+        })?;
 
-        for (expand, a) in [(10.0, 0.06), (6.5, 0.13), (3.2, 0.24), (1.1, 0.42)] {
-            draw_bar(expand, a, true)?;
+        let mut pts = [Point::default(); (COUNT - 1) * 6];
+        let mut cols = [0u32; (COUNT - 1) * 6];
+        let row_info = |i: usize| -> (Point, Point, u32) {
+            let (rx, py, _, _) = morphed[i];
+            let x = rx.max(0.0);
+            let height = clamp((py - g0) / gh, 0.0, 1.0);
+            let lower = clamp((py - cy) / (h_eff * 0.40), 0.0, 1.0);
+            let target = eye_body_rgb(eye_col, eye_tone, height, lower);
+            let c = rgba(mix(PIN_LIT, target, m), 1.0);
+            (pen.pt(px + x, py), pen.pt(px - x, py), c)
+        };
+        let mut prev = row_info(0);
+        for i in 1..COUNT {
+            let next = row_info(i);
+            let base = (i - 1) * 6;
+            pts[base] = prev.0;
+            cols[base] = prev.2;
+            pts[base + 1] = prev.1;
+            cols[base + 1] = prev.2;
+            pts[base + 2] = next.0;
+            cols[base + 2] = next.2;
+            pts[base + 3] = next.0;
+            cols[base + 3] = next.2;
+            pts[base + 4] = prev.1;
+            cols[base + 4] = prev.2;
+            pts[base + 5] = next.1;
+            cols[base + 5] = next.2;
+            prev = next;
         }
-        draw_bar(0.6, 0.55, false)?;
-        draw_bar(0.0, 1.0, false)?;
+        pen.mesh(&pts, &cols)?;
 
         let hole_k = 1.0 - clamp(m * 1.5, 0.0, 1.0);
         if hole_k > 0.02 {
