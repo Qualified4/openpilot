@@ -10,10 +10,14 @@
 //! the upper limit of the curve.
 
 pub mod curve;
+pub mod landing;
 
 use crate::lead::Lead;
 use curve::{Matrix, Vector, N, STEP};
-use openpilot_control_policy::math::{interp, smoothstep, STOP_ACCEL};
+use landing::Landing;
+use openpilot_control_policy::math::{
+    interp, smoothstep, uphill_gravity, StopHill, STEEP, STOP_ACCEL,
+};
 
 /// Cost weights and lead beliefs. Prototype values from DESIGN-V2 §3.2, changed for
 /// item 1186: stronger hard floor (`hard`, `hard_base`), landing weight, launch speed
@@ -117,6 +121,55 @@ pub struct Tuning {
     pub roll_speed: f64,
     pub roll_accel: f64,
     pub roll_room: f64,
+    /// Braking that keeps the lamps on may stop the car this much short (m) of the stop distance,
+    /// and is let go over the next `lamp_width`.
+    pub lamp_room: f64,
+    pub lamp_width: f64,
+    /// The brakes' share (m/s^2) that lights the lamps.
+    pub lamp_on: f64,
+    pub lamp_time: f64,
+    /// Below this share they go out.
+    pub lamp_off: f64,
+    /// Below this speed the car follows the landing curve, braking at `STOP_ACCEL` plus a gain times
+    /// speed. The press waits until that gain (1/s) is `late_gain`; it goes up to `late_gain_max`,
+    /// less below `late_ease` (m/s).
+    pub late_speed: f64,
+    pub late_gain: f64,
+    pub late_gain_max: f64,
+    pub late_ease: f64,
+    pub late_jerk: f64,
+    pub late_release: f64,
+    /// The curve does not press harder than this (m/s^2) on level road; the plan may.
+    pub late_accel: f64,
+    /// Response time of the car (s), and what a press takes on top to build.
+    pub late_delay: f64,
+    pub late_build: f64,
+    /// Distance (m) the car may use up beyond the stop distance before the curve deepens again, and
+    /// before the plan may brake harder.
+    pub late_slack: f64,
+    pub late_miss: f64,
+    /// The curve aims this much (m) past the stop distance, and more with the fourth power of the
+    /// slope's share (m/s^2), which leaves it less to ease.
+    pub late_aim: f64,
+    pub late_aim_slope: f64,
+    /// Time (s) over which a distance to a standing lead that grows is believed.
+    pub left_time: f64,
+    /// A distance that jumps away this much (m) for `left_step_time` (s) is another place to stop;
+    /// one that jumps this much nearer lets the plan brake harder at once.
+    pub left_step: f64,
+    pub left_step_time: f64,
+    /// So is the place of a lead that stood and has rolled on this much (m).
+    pub left_roll: f64,
+    /// Uphill share (m/s^2) from which lit lamps would stop the car short, and over which the
+    /// landing curve fades out for the plan's own stop.
+    pub steep_from: f64,
+    pub steep_width: f64,
+    /// Seconds before it stands from which a braking lead counts as standing.
+    pub lead_ahead: f64,
+    /// Below this speed a lit brake is eased along the curve.
+    pub ease_speed: f64,
+    /// Uphill it starts sooner: that much (m/s) more per m/s^2 of the slope's share.
+    pub ease_speed_slope: f64,
     /// Share of the way to that release (0..1) over which a hold lets go of its brake.
     pub grip_from: f64,
     pub grip_width: f64,
@@ -199,6 +252,33 @@ impl Tuning {
         roll_speed: 0.5,
         roll_accel: STOP_ACCEL,
         roll_room: 0.3,
+        lamp_room: 1.2,
+        lamp_width: 1.,
+        lamp_on: 0.6,
+        lamp_time: 0.3,
+        lamp_off: 0.32,
+        late_speed: 4.,
+        late_gain: 0.25,
+        late_gain_max: 0.6,
+        late_jerk: 1.5,
+        late_release: 0.95,
+        late_accel: 1.1,
+        late_delay: 0.35,
+        late_miss: 0.5,
+        late_aim: 0.35,
+        late_aim_slope: 2.,
+        left_time: 8.,
+        left_step: 0.8,
+        left_step_time: 0.3,
+        left_roll: 0.9,
+        steep_from: STEEP - 0.02,
+        steep_width: 0.06,
+        late_ease: 1.,
+        late_slack: 0.,
+        ease_speed: 6.,
+        ease_speed_slope: 4.,
+        lead_ahead: 4.,
+        late_build: 0.2,
         grip_from: 0.15,
         grip_width: 0.3,
         lead_dead_zone: 0.4,
@@ -235,6 +315,15 @@ pub struct Input<'a> {
     pub gas: bool,
     /// The plan itself asks for a stop this tick.
     pub plan_stops: bool,
+    /// Road pitch (rad), uphill positive.
+    pub pitch: f64,
+}
+
+impl Tuning {
+    /// 0 where the landing curve applies, 1 on a hill too steep for it.
+    fn steep(&self, uphill: f64) -> f64 {
+        smoothstep((uphill - self.steep_from) / self.steep_width)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -361,6 +450,10 @@ pub struct GapControl {
     hold: bool,
     /// A stop, the plan's or the hold's, has lasted since the car took it over at `roll_speed`.
     handed_over: bool,
+    landing: Landing,
+    /// Uphill share of the braking, smoothed.
+    uphill: f64,
+    hill: StopHill,
     /// The plan asked for a stop last tick.
     plan_stopped: bool,
     beliefs: [Belief; 2],
@@ -381,6 +474,9 @@ impl GapControl {
             jerk: [0.; N],
             hold: false,
             handed_over: false,
+            landing: Landing::default(),
+            uphill: 0.,
+            hill: StopHill::default(),
             plan_stopped: false,
             beliefs: [Belief::default(); 2],
             crash_count: 0,
@@ -393,6 +489,7 @@ impl GapControl {
         self.jerk = [0.; N];
         self.hold = false;
         self.handed_over = false;
+        self.landing = Landing::default();
         self.plan_stopped = false;
         self.beliefs = [Belief::default(); 2];
         self.crash_count = 0;
@@ -406,7 +503,12 @@ impl GapControl {
     }
 
     pub fn update(&mut self, input: &Input<'_>) -> Option<Output> {
-        let t = self.tuning;
+        let mut t = self.tuning;
+        // Uphill the slope does part of the braking; the brakes, and with them the lamps, need
+        // their own share on top.
+        self.uphill += (uphill_gravity(input.pitch) - self.uphill) * (input.dt / 0.5).clamp(0., 1.);
+        let level = 1. - t.steep(self.hill.update(self.uphill, input.ego_speed, input.dt));
+        t.roll_accel -= self.uphill * level;
         let v = input.ego_speed;
         let dt = input.dt;
         let finite = [
@@ -652,7 +754,8 @@ impl GapControl {
         let desired = stop + t.target_margin * margin + gap_time * v;
         let stopped_lead = lead.v_lead < 0.5;
         // A car already standing a little further back stays there; it does not creep up.
-        let close = lead.d_rel < desired + if v < 0.05 { 1.8 } else { 1. };
+        let settled = v < 0.05 || self.landing.settles();
+        let close = lead.d_rel < desired + if settled { 1.8 } else { 1. };
         let held = self.hold;
         // Well above the entry speed, so that a noisy wheel speed does not end it.
         let hold_speed = t.roll_speed + 0.2;
@@ -666,7 +769,7 @@ impl GapControl {
             v < hold_speed && lead.v_lead <= release && lead.d_rel < desired + 2.
         } else {
             let roll_out = v * v / (2. * -t.roll_accel) + t.roll_room;
-            let arrived = v < 0.05 || lead.d_rel - stop < roll_out;
+            let arrived = settled || lead.d_rel - stop < roll_out;
             let starts = v < t.roll_speed && arrived && a0 + j0 * dt <= 0.05;
             // The plan's own stop may end before the hold is due. The car already owns that stop,
             // so the hold takes it over at once instead of letting it be asked for twice. That
@@ -690,7 +793,9 @@ impl GapControl {
         let jerk = if self.hold {
             // Not slowing as asked (downhill, creep torque): keep tightening instead.
             let slack = smoothstep(input.ego_accel / -t.roll_accel + 1.) * (1. - standing);
-            let brake = t.roll_accel + slack * (-1.5 - t.roll_accel);
+            // At rest the car holds itself; the slope's share would only delay the start.
+            let rest = t.roll_accel + standing * (STOP_ACCEL - t.roll_accel);
+            let brake = rest + slack * (-1.5 - rest);
             let settle = ((brake - a0) / dt).clamp(-t.hold_jerk, up);
             // The brake may be gone, but a held car does not drive.
             (settle + shed * (rise - settle)).min((-a0).max(0.) / dt)
@@ -698,6 +803,37 @@ impl GapControl {
             let left = rise.min((-a0).max(0.) / dt);
             j0 + shed * (left - j0.max(0.)).max(0.)
         };
+        let there = level * self.landing.lead_stands(lead, v, dt, &t);
+        let nearest = leads
+            .iter()
+            .flatten()
+            .min_by(|a, b| a.d_rel.total_cmp(&b.d_rel))
+            .map_or(lead, |l| l);
+        // Where the nearer lead will stand.
+        let left = leads
+            .iter()
+            .flatten()
+            .map(|lead| {
+                lead.d_rel + lead.v_lead.max(0.).powi(2) / (2. * (-lead.a_lead_k).max(0.5)) - stop
+            })
+            .fold(f64::INFINITY, f64::min);
+        let jerk = self.landing.jerk(
+            &landing::Approach {
+                speed: v,
+                accel: a0,
+                left,
+                distance: nearest.d_rel,
+                moves: nearest.v_lead,
+                radar: nearest.radar,
+                there,
+                fixed: lead.v_lead < 0.5,
+                may_wait: lead.v_lead < 1.,
+                jerk,
+                rise,
+                dt,
+            },
+            &t,
+        );
         let next = a0 + jerk * dt;
         self.accel = next.max(t.min_accel).min(cap.max(a0 - 2. * dt));
 

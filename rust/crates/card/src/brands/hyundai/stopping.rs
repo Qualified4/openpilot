@@ -3,8 +3,10 @@ use openpilot_control_policy::math::{uphill_gravity, STOP_ACCEL};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 pub const DT: f64 = 0.02;
-/// The car lights its brake lamps 0.3-0.7 s after StopReq, so ask while it still rolls that long.
-pub const ENTRY_SPEED: f64 = 0.50;
+/// From 0.4 s after StopReq the car brakes harder by about 1 m/s² every second until it stands. Asked
+/// at 0.5-0.7 m/s it stops from -0.9 m/s² with a jolt of 1.3 (IMU, 147 logged stops), at 0.18 m/s
+/// from -0.3 with 0.5 (104 stops). The lamps have to be kept on by the request before.
+pub const ENTRY_SPEED: f64 = 0.18;
 /// The signal-stop object claims a standing obstacle: only once the car all but stands.
 pub const OBJECT_SPEED: f64 = 0.18;
 pub const FALLBACK_ENTRY_SPEED: f64 = 0.70;
@@ -140,7 +142,7 @@ impl CanfdStopping {
                 self.enter(StopPhase::Request, "entry_speed");
             } else if i.speed <= FALLBACK_ENTRY_SPEED {
                 // Progress-failure safety fallback: if persistent creep or speed-channel
-                // offset prevents reaching ENTRY_SPEED (0.50 m/s), fall back to the
+                // offset prevents reaching ENTRY_SPEED (0.18 m/s), fall back to the
                 // proven FALLBACK_ENTRY_SPEED (0.70 m/s) StopReq=1 handover in finite time.
                 self.low_speed_approach_time += DT;
                 if i.speed <= self.stall_ref_speed - APPROACH_PROGRESS_DELTA {

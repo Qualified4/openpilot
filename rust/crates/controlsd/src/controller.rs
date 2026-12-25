@@ -69,6 +69,7 @@ pub struct Controls {
     pub turn_speed: i32,
     pub calibration: [f64; 3],
     pub pose: Option<Pose>,
+    pub(crate) slope: crate::slope::Slope,
     pub physical_hold: crate::physical_hold::HoldReader,
 }
 impl Controls {
@@ -130,6 +131,7 @@ impl Controls {
             turn_speed,
             calibration: [0.; 3],
             pose: None,
+            slope: crate::slope::Slope::default(),
             physical_hold,
         })
     }

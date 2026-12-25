@@ -119,7 +119,7 @@ It is therefore not the actual moving following distance. Its direct effect is c
 
 When stopping behind a lead this value is the target. If the car arrives so late that meeting it would take more than about 0.9 m/s² of braking, it rolls in to as little as 60% of the setting and stops gently instead (2.1 m for 3.5 m, 2.4 m for 4.0 m). Braking to avoid a collision, for a lead that stops suddenly or cuts in, takes priority.
 
-Hyundai, Kia and Genesis cars that use the CAN-FD stopping control hand the stop to the car below about 0.5 m/s, and slow down at about 0.38 m/s² on level road until then. The car itself decides when its brake lamps light.
+Hyundai, Kia and Genesis cars that use the CAN-FD stopping control hand the stop to the car below about 0.2 m/s, and slow down at about 0.38 m/s² on level road until then. The car brakes harder by itself after that, so a late handover makes the final halt softer. Behind a lead that stops, the car starts braking late, presses once and eases to about 0.38 m/s² by the time it stands, so that the brake lamps stay on. It does the same at a signal with no lead ahead. Uphill it brakes harder by the share of the slope, which the car's own accelerometer measures, so the halt is firmer there. On hills steeper than about 4 degrees this would stop the car far short, so it is not used and the lamps may go out before the car stands. The car itself decides when its brake lamps light.
 
 When a lead at road speed slows down moderately and there is about a second or more of room beyond the target distance, the car first slows down lightly and uses that room. It brakes harder at once when the lead brakes hard or the room shrinks. There is no setting for this.
 
@@ -142,7 +142,7 @@ The description above concerns upstream control. The final CANFD request overrid
 This experimental sequence applies to Hyundai/Kia CANFD openpilot longitudinal control without a separate setting. Conventional CAN vehicles and stock ACC longitudinal control are unchanged.
 
 - `StoppingAccel` still affects the original stop-entry decision and upstream acceleration calculation. However, both aReqRaw and aReqValue are overridden to zero from the first StopReq frame, including soft hold.
-- Initial entry requires the maximum absolute speed input to be at or below 0.7 m/s. After entry, speed rebound, loss of deceleration, time and distance do not release StopReq or trigger retry.
+- Initial entry requires the maximum absolute speed input to be at or below 0.18 m/s, or 0.7 m/s when the car makes no progress for 1.5 s or stays below that speed for 4 s. After entry, speed rebound, loss of deceleration, time and distance do not release StopReq or trigger retry.
 - An increase in jerkUpper is blocked on the first StopReq frame; the ordinary value is allowed from the next frame. Decreases are immediate. InfoDisplay and byte7 remain zero, and the lower band remains the fixed experimental value 0.20.
 - Existing departure decisions, disengagement, pedal, CAN and gear interlocks remain. The brake-input exception requires an armed soft hold with every speed input at or below 0.10 m/s.
 

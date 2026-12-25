@@ -57,6 +57,8 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         .fresh_values(Channel::Pt, "IMU_01_10MS", 32, 150_000_000)?
     {
         ret.set_yaw_rate(float32(get(&imu, "IMU_YawRtVal")?.to_radians())?);
+        let accel = f64::from(ret.reborrow_as_reader().get_a_ego());
+        ret.set_slope_accel(float32(get(&imu, "IMU_LongAccelVal")? * 9.80665 - accel)?);
     }
     const STEERING: &str = "STEERING_SENSORS";
     let magnitude = pt(state, (STEERING, "STEERING_RATE"), now)?;

@@ -97,6 +97,7 @@ impl LongitudinalMpc {
                 {
                     traffic = traffic.min(distance + input.carrot.config.stop_distance);
                 }
+                self.line_left = traffic - geometry.stop;
                 let mut relief = [0.; 13];
                 if input.cutout_enabled && !input.reset {
                     if input.carrot.lane_change_gap.active {

@@ -102,9 +102,35 @@ pub fn smoothstep(value: f64) -> f64 {
 /// At -0.30 the car had dropped its brake lamp request by the end of 13 of 38 logged stops.
 pub const STOP_ACCEL: f64 = -0.38;
 
+/// Uphill share (m/s^2) from which braking that keeps the lamps on would stop the car short, so that
+/// the plan's own stop applies. The nose dips while braking, so this is a road of nearly 4 degrees.
+pub const STEEP: f64 = 0.66;
+
+/// Uphill share a stop is judged by: smoothed, and kept from 3 m/s down so that one stop does not
+/// change its mind.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StopHill(Option<f64>);
+
+impl StopHill {
+    pub fn update(&mut self, uphill: f64, speed: f64, dt: f64) -> f64 {
+        let last = self.0.unwrap_or(uphill);
+        let moves = speed > 3. || speed < 0.02;
+        let next = last
+            + if moves {
+                (uphill - last) * (dt / 3.).min(1.)
+            } else {
+                0.
+            };
+        self.0 = Some(next);
+        next
+    }
+}
+
 pub fn uphill_gravity(pitch_rad: f64) -> f64 {
-    if pitch_rad.is_finite() && pitch_rad > 0. {
-        0.80_f64.min(9.81 * pitch_rad.sin())
+    let pull = 9.81 * pitch_rad.sin();
+    if pull.is_finite() && pull > 0. {
+        // A little over the slope's share, as the pitch is not exact and the lamps need theirs.
+        (pull + pull.min(0.06)).min(0.80)
     } else {
         0.
     }

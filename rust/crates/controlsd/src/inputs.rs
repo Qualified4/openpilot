@@ -2,6 +2,8 @@
 pub struct CarState {
     pub speed: f64,
     pub accel: f64,
+    /// Gravity along the car (m/s^2, uphill positive) by its own IMU, 0 when not measured.
+    pub slope_accel: f64,
     pub steer_angle: f64,
     pub steer_rate: f64,
     pub steer_torque: f64,

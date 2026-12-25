@@ -24,6 +24,7 @@ fn input<'a>(leads: [&'a Lead; 2], v: f64, plan: f64) -> Input<'a> {
         plan,
         gas: false,
         plan_stops: false,
+        pitch: 0.,
     }
 }
 
@@ -249,12 +250,12 @@ fn drives_up_to_a_stopped_lead_without_crawling() {
         assert!(r.crawl < 2., "{} s below 0.5 m/s", r.crawl);
         assert!(r.weak < 0.5, "{} s of weak braking before rest", r.weak);
         assert!(r.hardest > hardest, "{}", r.hardest);
-        assert!((3.2..4.).contains(&r.gap), "stopped at {} m", r.gap);
+        assert!((3.1..4.).contains(&r.gap), "stopped at {} m", r.gap);
     }
     // Segment 19: 12 km/h with a stopped car still 41 m ahead closes the room first.
     let r = arrive(41., 3.4);
     assert!(r.fastest > 4., "{} m/s", r.fastest);
-    assert!((3.2..4.).contains(&r.gap), "stopped at {} m", r.gap);
+    assert!((3.1..4.).contains(&r.gap), "stopped at {} m", r.gap);
 }
 
 #[test]
@@ -635,7 +636,7 @@ fn late_arrival(near_stop: f64, gap: f64, speed: f64) -> (f64, f64) {
 #[test]
 fn a_late_stop_uses_the_allowance_instead_of_braking_hard() {
     let share = Tuning::DEFAULT.near_stop;
-    for (gap, speed, softer) in [(6.5, 3., 0.3), (4.2, 1.5, 0.1), (3.8, 1.5, 0.1)] {
+    for (gap, speed, softer) in [(6.5, 3., 0.3), (4.2, 1.5, 0.), (3.8, 1.5, 0.05)] {
         let (full, _) = late_arrival(1., gap, speed);
         let (hardest, rest) = late_arrival(share, gap, speed);
         assert!(hardest > full + softer, "{gap} m: {full} then {hardest}");
@@ -643,7 +644,7 @@ fn a_late_stop_uses_the_allowance_instead_of_braking_hard() {
     }
     // With room to stop gently the stop distance itself is still the target.
     let (_, rest) = late_arrival(share, 6.5, 1.5);
-    assert!(rest > 3.4, "{rest}");
+    assert!(rest > 3.1, "{rest}");
 }
 
 /// Requests behind a lead that brakes from 12.6 m/s with `lead_accel(t)`, 61 m ahead of 17.2 m/s.
@@ -791,5 +792,176 @@ fn a_plan_stop_that_ended_before_the_handover_is_not_revived_below_it() {
         i.ego_accel = -0.28;
         i.plan_stops = plan_stops;
         assert!(!gc.update(&i).unwrap().hold, "{v}");
+    }
+}
+
+/// Stop behind a lead from `gap` on a slope: the car follows the request with a lag and gravity is
+/// already in it, as `aEgo` is on the road. Returns the brakes' shares from the first time they
+/// light the lamps to rest, and the gap left. `measured` adds the radar's error to the distance.
+fn landing(
+    gap: f64,
+    v: f64,
+    lead_from: f64,
+    lead_accel: f64,
+    pitch: f64,
+    measured: impl Fn(f64) -> f64,
+) -> (Vec<f64>, f64) {
+    let mut gc = GapControl::default();
+    gc.reset(0.);
+    let none = Lead::default();
+    let (mut x_lead, mut v_lead, mut x, mut ve, mut a) = (gap, lead_from, 0., v, 0.);
+    let mut shares: Vec<f64> = vec![];
+    for k in 0..600 {
+        let al = if v_lead > 0. { lead_accel } else { 0. };
+        let l = lead(x_lead - x + measured(k as f64 * 0.05), v_lead, al);
+        let mut i = input([&l, &none], ve, 1.);
+        i.pitch = pitch;
+        i.ego_accel = a;
+        let out = gc.update(&i).unwrap();
+        a += (out.accel - a) * 0.05 / 0.3;
+        ve = (ve + a * 0.05).max(0.);
+        x += ve * 0.05;
+        v_lead = (v_lead + al * 0.05).max(0.);
+        x_lead += v_lead * 0.05;
+        let share = -out.accel - 9.81 * pitch.sin();
+        if share >= 0.6 || !shares.is_empty() {
+            shares.push(share);
+        }
+        if ve <= 0. {
+            return (shares, x_lead - x);
+        }
+    }
+    panic!("the car never stopped, {ve} m/s");
+}
+
+#[test]
+fn braking_keeps_the_lamps_on_until_the_car_stands() {
+    for pitch in [-0.0175, 0., 0.0175, 0.035, 0.052] {
+        for (gap, v, lead_v, lead_a) in [(40., 10., 0., 0.), (9., 2., 0., 0.), (12., 5.6, 5.6, -1.)]
+        {
+            let (shares, left) = landing(gap, v, lead_v, lead_a, pitch, |_| 0.);
+            let least = shares.iter().fold(f64::INFINITY, |m, s| m.min(*s));
+            assert!(least > 0.35, "pitch {pitch} from {v}: share {least}");
+            assert!(
+                (2.8..5.).contains(&left),
+                "pitch {pitch} from {v}: {left} m"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_standing_stop_eases_to_the_lamp_floor() {
+    let (shares, _) = landing(9., 2., 0., 0., 0., |_| 0.);
+    let last = *shares.last().unwrap();
+    assert!((0.36..0.5).contains(&last), "{last}");
+}
+
+#[test]
+fn a_radar_jump_does_not_release_a_lit_brake() {
+    // The point sits 4 m too far for half a second while the car lands.
+    let jump = |t: f64| if (4.5..5.).contains(&t) { 4. } else { 0. };
+    let (shares, left) = landing(30., 8., 0., 0., 0., jump);
+    let least = shares.iter().fold(f64::INFINITY, |m, s| m.min(*s));
+    assert!(least > 0.35, "{least}");
+    assert!(left > 2., "{left}");
+}
+
+#[test]
+fn another_lead_further_on_is_driven_up_to_in_one_stop() {
+    // The lead leaves at 2.5 m/s or less and another one stands 3 or 5 m behind it.
+    for (further, from) in [(5., 5.), (3., 6.5)] {
+        let (_, left) = landing(
+            12.,
+            5.6,
+            5.6,
+            -1.,
+            0.,
+            |t| if t >= from { further } else { 0. },
+        );
+        let rest = left + further;
+        assert!((2.8..4.2).contains(&rest), "{further} m further: {rest} m");
+    }
+}
+
+#[test]
+fn a_car_that_cuts_in_is_braked_for_at_least_as_hard_as_without_the_curve() {
+    let hardest = |late_speed: f64, ease_speed: f64| {
+        let mut gc = GapControl::with_tuning(Tuning {
+            late_speed,
+            ease_speed,
+            ..Tuning::DEFAULT
+        });
+        gc.reset(0.);
+        let none = Lead::default();
+        let (mut gap, mut v, mut a, mut least) = (9., 4., 0., f64::INFINITY);
+        for k in 0..200 {
+            if k == 25 {
+                gap -= 3.;
+            }
+            let l = lead(gap, 0., 0.);
+            let mut i = input([&l, &none], v, 1.);
+            i.ego_accel = a;
+            let out = gc.update(&i).unwrap();
+            a += (out.accel - a) * 0.05 / 0.3;
+            v = (v + a * 0.05).max(0.);
+            gap -= v * 0.05;
+            least = least.min(gap);
+        }
+        least
+    };
+    let (with, without) = (
+        hardest(Tuning::DEFAULT.late_speed, Tuning::DEFAULT.ease_speed),
+        hardest(0., 0.),
+    );
+    assert!(with > without - 0.1, "{with} m, {without} m without");
+}
+
+/// Roll to a stop line `left` metres ahead while the plan brakes evenly for it. Returns the brakes'
+/// shares from the first time they light the lamps to rest, and the distance left at rest.
+fn line_stop(left: f64, v: f64, pitch: f64) -> (Vec<f64>, f64) {
+    let mut stop = landing::SignalStop::default();
+    let (mut left, mut v, mut a, mut accel): (f64, f64, f64, f64) = (left, v, 0., 0.);
+    let mut shares: Vec<f64> = vec![];
+    for _ in 0..600 {
+        let plan = accel + (-v * v / (2. * left.max(0.3)) - accel).clamp(-0.1, 0.05);
+        accel = stop.update(&landing::Line {
+            speed: v,
+            accel,
+            plan,
+            left,
+            pitch,
+            dt: 0.05,
+        });
+        a += (accel - a) * 0.05 / 0.3;
+        v = (v + a * 0.05).max(0.);
+        left -= v * 0.05;
+        let share = -accel - 9.81 * pitch.sin();
+        // The car has the stop from 0.18 m/s on.
+        if v > 0.15 && (share >= 0.6 || !shares.is_empty()) {
+            shares.push(share);
+        }
+        if v <= 0. {
+            return (shares, left);
+        }
+    }
+    panic!("the car never stopped, {v} m/s");
+}
+
+#[test]
+fn a_stop_at_a_line_keeps_the_lamps_on_until_the_car_stands() {
+    for pitch in [0., 0.0175, 0.035] {
+        for (left, v) in [(60., 11.), (25., 6.)] {
+            let (shares, rest) = line_stop(left, v, pitch);
+            let least = shares.iter().fold(f64::INFINITY, |m, s| m.min(*s));
+            assert!(
+                !shares.is_empty() && least > 0.35,
+                "pitch {pitch} from {v}: {least}"
+            );
+            assert!(
+                (-0.8..2.).contains(&rest),
+                "pitch {pitch} from {v}: {rest} m"
+            );
+        }
     }
 }

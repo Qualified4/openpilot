@@ -146,6 +146,7 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
     let car = CarState {
         speed: f64::from(car.get_v_ego()),
         accel: f64::from(car.get_a_ego()),
+        slope_accel: f64::from(car.get_slope_accel()),
         steer_angle: f64::from(car.get_steering_angle_deg()),
         steer_rate: f64::from(car.get_steering_rate_deg()),
         steer_torque: f64::from(car.get_steering_torque()),

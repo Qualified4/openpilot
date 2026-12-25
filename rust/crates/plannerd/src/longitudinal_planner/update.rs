@@ -270,6 +270,23 @@ impl LongitudinalPlanner {
         } else {
             self.gap_control.reset(self.target_acceleration);
         }
+        let alone = !lead_radar.lead_one.status && !lead_radar.lead_two.status;
+        if follow && alone && carrot.stopping() && !car.gas_pressed && !car.brake_pressed {
+            let accel = self.signal_stop.update(&crate::gap_control::landing::Line {
+                speed: car.v_ego,
+                accel: previous,
+                plan: self.target_acceleration,
+                left: self.mpc.line_left,
+                pitch: input.pitch_rad,
+                dt: self.dt,
+            });
+            if (accel - self.target_acceleration).abs() > 1e-9 {
+                self.target_acceleration = accel;
+                self.desired_acceleration = accel;
+            }
+        } else {
+            self.signal_stop.reset();
+        }
         self.target_jerk = request_jerk(
             self.target_jerk,
             planned,
@@ -347,6 +364,7 @@ impl LongitudinalPlanner {
             plan,
             gas: car.gas_pressed,
             plan_stops: self.should_stop,
+            pitch: input.pitch_rad,
         }) else {
             return;
         };

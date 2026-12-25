@@ -78,6 +78,8 @@ pub struct LongitudinalMpc {
     pub previous_acceleration: [f64; 13],
     pub following_time: f64,
     pub desired_distance: f64,
+    /// Distance (m) to where the stop line stops the car.
+    pub line_left: f64,
     pub base_desired_distances: [f64; 2],
     pub danger_factor: f64,
     pub predicted_danger_margin: f64,
@@ -123,6 +125,7 @@ impl LongitudinalMpc {
             previous_acceleration: [0.; 13],
             following_time: 1.,
             desired_distance: 0.,
+            line_left: f64::INFINITY,
             base_desired_distances: [0.; 2],
             danger_factor: 0.8,
             predicted_danger_margin: 1000.,

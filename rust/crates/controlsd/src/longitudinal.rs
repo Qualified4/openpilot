@@ -469,7 +469,8 @@ mod tests {
             last = out.a_cmd;
             speed += last * 0.01;
         }
-        let shared = openpilot_control_policy::math::STOP_ACCEL;
+        use openpilot_control_policy::math::{uphill_gravity, STOP_ACCEL};
+        let shared = STOP_ACCEL - uphill_gravity(0.) - crate::unified_long::LAMP_MARGIN;
         assert!((last - shared).abs() < 1e-6, "{last}");
         assert!(largest < 0.02, "{largest}");
     }

@@ -1,6 +1,6 @@
 //! Continuous longitudinal trajectory and physical envelope from ccnc-hda1 unified_long.py.
 use crate::longitudinal::State;
-use openpilot_control_policy::math::{uphill_gravity, STOP_ACCEL};
+use openpilot_control_policy::math::{uphill_gravity, StopHill, STEEP, STOP_ACCEL};
 
 #[cfg(test)]
 #[path = "unified_long_golden.rs"]
@@ -12,9 +12,14 @@ const STOP_TOLERANCE_MARGIN: f64 = 0.50;
 const STOP_RESPONSE_LAG: f64 = 0.25;
 const STOP_MARGIN_MIN_AVAIL: f64 = 0.15;
 const V_EASE_START: f64 = 2.20;
-/// card sends StopReq from here down, so the easing is complete by then.
+/// The easing is complete here, before card sends StopReq, so a stop ends at steady braking.
 const V_EASE_END: f64 = 0.50;
 const V_EASE_MIN: f64 = 0.18;
+/// plannerd's landing curve starts here, and sooner uphill (m/s per m/s^2 of the slope's share).
+const V_LANDING: f64 = 6.0;
+const V_LANDING_SLOPE: f64 = 4.0;
+/// Room for the pitch error, so that easing does not end below the braking that keeps the lamps on.
+pub(crate) const LAMP_MARGIN: f64 = 0.04;
 const V_BREAKAWAY: f64 = 0.04;
 const SCURVE_RAMP_TIME: f64 = 0.45;
 const CITY_V_END: f64 = 14.;
@@ -58,6 +63,7 @@ pub(crate) struct UnifiedLongController {
     launch_shaping_active: bool,
     safety_override: bool,
     last_j_u_shaped: Option<f64>,
+    hill: StopHill,
 }
 
 #[derive(Debug)]
@@ -201,6 +207,7 @@ impl UnifiedLongController {
         }
 
         let g_up = uphill_gravity(i.pitch_rad);
+        let steep = self.hill.update(g_up, v, dt) >= STEEP;
         let a_lamp = STOP_ACCEL - g_up;
         let margins = i.stop_margins();
         let a_req_hard = margins.map_or(-1e9, |d| -(v * v) / (2. * f64::max(d[0], 0.05)));
@@ -209,7 +216,11 @@ impl UnifiedLongController {
             Some(d) if d > STOP_MARGIN_MIN_AVAIL => -(v * v) / (2. * d),
             _ => -1e9,
         };
-        let a_demand = if i.should_stop {
+        let landing = v < V_LANDING + V_LANDING_SLOPE * g_up
+            && a_target < 0.
+            && (i.has_lead || i.should_stop)
+            && !steep;
+        let a_demand = if i.should_stop || landing {
             i.a_des.min(a_target)
         } else {
             i.a_des
@@ -321,6 +332,13 @@ impl UnifiedLongController {
             {
                 a_des = i.cp_start_accel;
             }
+            if landing && (v > V_EASE_MIN || !self.hold_latched) {
+                // The plan's landing curve already ends at the braking that keeps the lamps on. The
+                // speed loop easing it would let the lamps go out or move that braking to the end.
+                a_des = a_des.min(a_target);
+            } else if stop_ctx && !steep && v > V_EASE_MIN && a_target < 0. {
+                a_des = a_des.min(a_target.max(a_lamp - LAMP_MARGIN));
+            }
             a_goal = a_des;
             let tol_margin_ok = d_avail_tol.is_none_or(|d| d > STOP_MARGIN_MIN_AVAIL);
             if stop_ctx && tol_margin_ok && V_EASE_MIN < v && v <= V_EASE_START {
@@ -333,9 +351,9 @@ impl UnifiedLongController {
                     let ease = smoothstep((v - V_EASE_END) / (V_EASE_START - V_EASE_END));
                     let a_ease = a_lamp - ease * (1.8_f64.max(a_lamp.abs()) - a_lamp.abs());
                     let a_relief = if d_avail_tol.is_some() {
-                        a_lamp.min(a_ease).min(a_req_tol)
+                        (a_lamp - LAMP_MARGIN).min(a_ease).min(a_req_tol)
                     } else {
-                        a_lamp.min(a_ease)
+                        (a_lamp - LAMP_MARGIN).min(a_ease)
                     };
                     a_goal = a_base.max(a_relief);
                     self.stop_relief_active = a_goal > a_base + 1e-6 || self.a_ref < a_goal - 1e-6;
@@ -475,5 +493,58 @@ impl UnifiedLongController {
             State::Pid
         };
         self.output(j_u_shaped.unwrap_or(j_target), mode)
+    }
+}
+
+#[cfg(test)]
+mod landing_tests {
+    use super::*;
+
+    /// Feeds a landing plan while the speed loop asks for nothing.
+    fn command(v: f64, plan: f64, d_rel: f64) -> f64 {
+        let mut c = UnifiedLongController::default();
+        c.sync_external_state(plan, false);
+        let i = UnifiedLongInput {
+            active: true,
+            dt: 0.01,
+            v_ego: v,
+            a_ego: plan,
+            a_des: -0.1,
+            a_target: plan,
+            v_target_now: v,
+            j_target_now: 0.,
+            accel_min: -3.5,
+            accel_max: 2.,
+            should_stop: false,
+            soft_hold: false,
+            brake_pressed: false,
+            gas_pressed: false,
+            cruise_standstill: false,
+            fcw: false,
+            has_lead: true,
+            d_rel,
+            v_lead: 0.,
+            pitch_rad: 0.,
+            is_e2e_stop: false,
+            plan_stop_dist: None,
+            stopping_accel_cfg: -0.5,
+            cp_stop_accel: -2.,
+            cp_stopping_decel_rate: 0.8,
+            cp_starting_state: false,
+            cp_v_starting: 0.1,
+            cp_start_accel: 0.,
+            d_stop_cfg: 3.5,
+            prev_scc_areq_val: 0.,
+        };
+        (0..50).map(|_| c.update(&i).a_cmd).fold(-9., f64::max)
+    }
+
+    #[test]
+    fn the_speed_loop_does_not_ease_a_landing() {
+        // Close to the lead the emergency branch runs; it must not ease the plan either.
+        for (v, d_rel) in [(3., 8.), (1.5, 5.), (1.5, 3.), (0.6, 3.6), (0.3, 3.3)] {
+            let a = command(v, -0.6, d_rel);
+            assert!(a <= -0.4, "{v} m/s at {d_rel} m: {a}");
+        }
     }
 }
