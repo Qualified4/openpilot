@@ -562,3 +562,285 @@ fn export_toll_mood_visuals() {
     }
     }
 }
+
+#[test]
+fn every_face_caption_char_exists_in_embedded_glyph_atlas() {
+    use openpilot_mici_face::{
+        director::{Output, Overlays},
+        glyphs,
+        signals::{DEVICE_REASONS, NO_ENTRY_REASONS},
+        targets::{format_drive_break_caption, targets, Caption, DAY},
+    };
+    let check = |label: &str, text: &str| {
+        for ch in text.chars() {
+            assert!(
+                glyphs::find(ch).is_some(),
+                "missing glyph {ch:?} (U+{:04X}) in {label}: {text:?}",
+                ch as u32
+            );
+        }
+    };
+
+    // 1. All 4 arrival mood captions
+    for mood in DriveMood::ALL {
+        check("DriveMood::caption", mood.caption());
+    }
+    // 2. All refusal & device reason tables
+    for s in NO_ENTRY_REASONS {
+        check("NO_ENTRY_REASONS", s);
+    }
+    for s in DEVICE_REASONS {
+        check("DEVICE_REASONS", s);
+    }
+    // 3. Drive break captions (minutes, exact hours, hours + minutes)
+    for mins in [30_u16, 60, 90, 120, 150, 180] {
+        let mut cap = Caption::default();
+        format_drive_break_caption(&mut cap, mins);
+        check("drive_break", cap.as_str());
+    }
+    // 4. Every scene's targets() caption across representative times & overlays
+    let base = cruise(10.0);
+    for scene in Scene::ALL {
+        for &t in &[0.2_f32, 1.0, 2.0] {
+            let tg = targets(
+                &Output {
+                    scene,
+                    t,
+                    overlays: Overlays::default(),
+                    speed_dir: 0,
+                    pass: None,
+                    signals: base,
+                    variety: 0,
+                },
+                &DAY,
+            );
+            check(scene.id(), tg.caption.as_str());
+        }
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn rough_arrival_3_0_to_3_6s_at_50fps_has_no_stray_line_and_captions_use_jua() {
+    use openpilot_mici_face::{
+        director::{Output, Overlays},
+        paint::Pen,
+        raster::Raster,
+        rig::Rig,
+        targets::{targets, DAY},
+    };
+    let mut s_park = cruise(10.0);
+    s_park.enabled = false;
+    s_park.lat_active = false;
+    s_park.long_active = false;
+    s_park.v_ego = 0.0;
+    s_park.standstill = true;
+    s_park.gear = Gear::Park;
+
+    let mut player = FacePlayer::new();
+    let mut raster = Raster::new(536, 240);
+    player.prepare(&mut raster);
+    let painter = &mut player.painter;
+
+    // 1. Verify all 4 arrival captions render via embedded Jua atlas with zero Pretendard fallback.
+    for mood in DriveMood::ALL {
+        let mut rig = Rig::new();
+        let ov = Overlays {
+            greeting: GreetingKind::Arrival,
+            arrival_mood: mood,
+            ..Overlays::default()
+        };
+        let tg = targets(
+            &Output {
+                scene: Scene::Greeting,
+                t: 3.10,
+                overlays: ov,
+                speed_dir: 0,
+                pass: None,
+                signals: s_park,
+                variety: 0,
+            },
+            &DAY,
+        );
+        rig.update(0.0, 3.10, tg);
+        raster.px.fill([0.0, 0.0, 0.0, 1.0]);
+        raster.font_trace = Some(Vec::new());
+        let mut pen = Pen {
+            draw: &mut raster,
+            ox: 0.0,
+            oy: 0.0,
+            s: 1.0,
+            calls: 0,
+        };
+        painter.paint(&mut pen, &rig, &DAY, 3.10, None).unwrap();
+        let fallback_texts = raster.font_trace.take().unwrap_or_default();
+        assert!(
+            fallback_texts.is_empty(),
+            "arrival mood {mood:?} fell back to non-atlas font: {fallback_texts:?}"
+        );
+    }
+
+    // 2. Sweep Rough arrival 3.00..=3.60s at 50fps: verify no stray horizontal line between or outside eyes.
+    let mut rig = Rig::new();
+    let ov = Overlays {
+        greeting: GreetingKind::Arrival,
+        arrival_mood: DriveMood::Rough,
+        ..Overlays::default()
+    };
+    // Warm up rig to t = 3.00s at 50fps
+    for i in 0..=150 {
+        let t = i as f32 * 0.02;
+        let tg = targets(
+            &Output {
+                scene: Scene::Greeting,
+                t,
+                overlays: ov,
+                speed_dir: 0,
+                pass: None,
+                signals: s_park,
+                variety: 0,
+            },
+            &DAY,
+        );
+        rig.update(if i == 0 { 0.0 } else { 0.02 }, t, tg);
+    }
+    for i in 150..=180 {
+        let t = i as f32 * 0.02;
+        let tg = targets(
+            &Output {
+                scene: Scene::Greeting,
+                t,
+                overlays: ov,
+                speed_dir: 0,
+                pass: None,
+                signals: s_park,
+                variety: 0,
+            },
+            &DAY,
+        );
+        if i > 150 {
+            rig.update(0.02, t, tg);
+        }
+        raster.px.fill([0.0, 0.0, 0.0, 1.0]);
+        let mut pen = Pen {
+            draw: &mut raster,
+            ox: 0.0,
+            oy: 0.0,
+            s: 1.0,
+            calls: 0,
+        };
+        painter.paint(&mut pen, &rig, &DAY, t, None).unwrap();
+        // Check far-left (x < 120) and gap between eyes (x in 258..278) across eye band (y in 50..160):
+        // no stray bright horizontal spike (> 40/255) should shoot out from eyelid corners.
+        for y in 50..160 {
+            for x in (0..120).chain(258..278) {
+                let p = raster.px[y * 536 + x];
+                let lum = p[0].max(p[1]).max(p[2]);
+                assert!(
+                    lum < 40.0,
+                    "stray pixel at t={t:.2}s ({x},{y}) lum={lum:.1}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
+#[ignore = "exports actual Jua-atlas arrival captions and all-scene audit frames"]
+fn export_jua_captions_and_scene_audit() {
+    use openpilot_mici_face::{
+        director::{Output, Overlays},
+        paint::Pen,
+        raster::Raster,
+        rig::Rig,
+        targets::{targets, DAY},
+    };
+    let dir = std::env::var("CAPTION_EXPORT_DIR")
+        .unwrap_or_else(|_| "/tmp/orca-scratch-toll-mood/jua_export".to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut s_park = cruise(10.0);
+    s_park.enabled = false;
+    s_park.lat_active = false;
+    s_park.long_active = false;
+    s_park.v_ego = 0.0;
+    s_park.standstill = true;
+    s_park.gear = Gear::Park;
+
+    let mut player = FacePlayer::new();
+    let mut raster = Raster::new(536, 240);
+    player.prepare(&mut raster);
+    let painter = &mut player.painter;
+
+    for (name, mood, t_val) in [
+        ("calm", DriveMood::Calm, 3.30_f32),
+        ("normal", DriveMood::Normal, 3.10),
+        ("live", DriveMood::Live, 3.07),
+        ("rough", DriveMood::Rough, 3.24),
+    ] {
+        let mut rig = Rig::new();
+        let ov = Overlays {
+            greeting: GreetingKind::Arrival,
+            arrival_mood: mood,
+            ..Overlays::default()
+        };
+        for i in 0..=(t_val / 0.02).round() as usize {
+            let t = i as f32 * 0.02;
+            let tg = targets(
+                &Output {
+                    scene: Scene::Greeting,
+                    t,
+                    overlays: ov,
+                    speed_dir: 0,
+                    pass: None,
+                    signals: s_park,
+                    variety: 0,
+                },
+                &DAY,
+            );
+            rig.update(if i == 0 { 0.0 } else { 0.02 }, t, tg);
+        }
+        raster.px.fill([0.0, 0.0, 0.0, 1.0]);
+        let mut pen = Pen {
+            draw: &mut raster,
+            ox: 0.0,
+            oy: 0.0,
+            s: 1.0,
+            calls: 0,
+        };
+        painter.paint(&mut pen, &rig, &DAY, t_val, None).unwrap();
+        std::fs::write(format!("{dir}/jua_{name}.png"), raster.png()).unwrap();
+    }
+
+    if let Ok(sdir) = std::env::var("SCENE_AUDIT_DIR") {
+        std::fs::create_dir_all(&sdir).unwrap();
+        let base = cruise(10.0);
+        for scene in Scene::ALL {
+            let mut rig = Rig::new();
+            let tg = targets(
+                &Output {
+                    scene,
+                    t: 1.0,
+                    overlays: Overlays::default(),
+                    speed_dir: 0,
+                    pass: None,
+                    signals: base,
+                    variety: 0,
+                },
+                &DAY,
+            );
+            rig.update(0.0, 1.0, tg);
+            raster.px.fill([0.0, 0.0, 0.0, 1.0]);
+            let mut pen = Pen {
+                draw: &mut raster,
+                ox: 0.0,
+                oy: 0.0,
+                s: 1.0,
+                calls: 0,
+            };
+            painter.paint(&mut pen, &rig, &DAY, 1.0, None).unwrap();
+            std::fs::write(format!("{sdir}/{}.png", scene.id()), raster.png()).unwrap();
+        }
+    }
+}

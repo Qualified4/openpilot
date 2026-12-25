@@ -712,11 +712,13 @@ pub fn arrival_eye_pose(age: f32, mood: crate::mood::DriveMood) -> ArrivalEyePos
 
 /// Draws the arrival mood's foreground accents (sparkles for `Live`, relief puff for `Rough`)
 /// and the Korean greeting text below the eyes right after the eyes pop back out.
-pub(super) fn arrival_mood_overlay(
-    pen: &mut Pen<'_>,
-    rig: &Rig,
-    fx: f32,
-) -> Result<(), Error> {
+impl Painter {
+    pub(super) fn arrival_mood_overlay(
+        &self,
+        pen: &mut Pen<'_>,
+        rig: &Rig,
+        fx: f32,
+    ) -> Result<(), Error> {
     let Some((GreetingKind::Arrival, age, _)) = rig.targets.greeting else {
         return Ok(());
     };
@@ -777,17 +779,22 @@ pub(super) fn arrival_mood_overlay(
     let alpha = q_in * q_out;
     if alpha > 0.004 {
         const TEXT_COL: Rgb = [253.0 / BLOOM, 238.0 / BLOOM, 188.0 / BLOOM];
-        pen.text(
+        self.font_text(
+            pen,
+            Face::Ko,
             mood.caption(),
-            Font::Pretendard,
             28.0,
             fx,
             204.0 + (1.0 - q_in) * 8.0,
+            Align::Center,
+            true,
+            false,
             TEXT_COL,
             alpha,
         )?;
     }
     Ok(())
+    }
 }
 
 /// Time-of-day picture of the startup greeting in the limit sign's corner; a sign always wins. It runs

@@ -1318,7 +1318,7 @@ fn eye_mesh(
         let q = mesh.outline.get((k + 1) % m).copied().unwrap_or_default();
         let (tx, ty) = (q.0 - p.0, q.1 - p.1);
         let len = (tx * tx + ty * ty).sqrt();
-        if len > 1e-3 {
+        if len > 0.05 {
             last = (ty / len, -tx / len);
         }
         mesh.seg.push(last);
@@ -3934,7 +3934,7 @@ impl Painter {
         }
         hud::limit_sign(pen, rig)?;
         hud::greeting(pen, rig, t)?;
-        hud::arrival_mood_overlay(pen, rig, fx)?;
+        self.arrival_mood_overlay(pen, rig, fx)?;
         if a(p::MARK) > 0.01 {
             let k = v_prop(rig, p::MARK).max(0.0);
             let pul = 0.6 + 0.4 * cos(t * PI * 2.0 * 1.8);
