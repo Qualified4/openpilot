@@ -623,15 +623,14 @@ fn draw_mici_logo(
     };
     draw.rounded_segments(face, 18.0 / 19.0, 20, COLOR_FACE, false)?;
 
-    // 5. Eyes with soft mint glow and vertical mint gradient (eyes batched in one draw call).
+    // 5. Eyes with soft mint glow and vertical mint gradient (superellipse n=3.3, batched in one draw call).
     let eye_w = 12.0 * scale;
     let eye_h = eye_height * scale;
-    let eye_rx = (eye_height / 2.0).min(6.0) * scale;
     let eye_y = center.y - eye_h / 2.0;
     let eye_top = scale_alpha(COLOR_EYE_TOP, eye_alpha);
     let eye_bot = scale_alpha(COLOR_EYE_BOT, eye_alpha);
-    let mut eye_points = Vec::with_capacity(216);
-    let mut eye_colors = Vec::with_capacity(216);
+    let mut eye_points = Vec::with_capacity(1152);
+    let mut eye_colors = Vec::with_capacity(1152);
     for local_x in [-17.0_f32, 5.0_f32] {
         let eye = Rect {
             x: center.x + local_x * scale,
@@ -649,18 +648,10 @@ fn draw_mici_logo(
             let glow_a = (f32::from(alpha) * eye_alpha.clamp(0.0, 1.0))
                 .round()
                 .clamp(0.0, 255.0) as u8;
-            let color = u32::from_le_bytes([0x6f, 0xe8, 0xc6, glow_a]);
-            draw.rounded_segments(glow, 1.0, 12, color, false)?;
+            let glow_rgba = [0x6f, 0xe8, 0xc6, glow_a];
+            push_superellipse_gradient(&mut eye_points, &mut eye_colors, glow, glow_rgba, glow_rgba, 16);
         }
-        push_rounded_gradient(
-            &mut eye_points,
-            &mut eye_colors,
-            eye,
-            eye_rx,
-            eye_top,
-            eye_bot,
-            8,
-        );
+        push_superellipse_gradient(&mut eye_points, &mut eye_colors, eye, eye_top, eye_bot, 20);
     }
     draw.colored_triangles(&eye_points, &eye_colors)?;
 
@@ -774,6 +765,59 @@ fn push_rounded_gradient(
     let color_at = |y: f32| lerp_rgba(top_color, bot_color, (y - rect.y) * inv_h);
     let mid_color = color_at(mid.y);
 
+    for i in 0..ring.len() {
+        let next = (i + 1) % ring.len();
+        points.push(mid);
+        points.push(ring[i]);
+        points.push(ring[next]);
+        colors.push(mid_color);
+        colors.push(color_at(ring[i].y));
+        colors.push(color_at(ring[next].y));
+    }
+}
+
+/// Pushes a superellipse `|2x/w|^3.3 + |2y/h|^3.3 = 1` with vertical gradient, matching `mici-face`.
+fn push_superellipse_gradient(
+    points: &mut Vec<Point>,
+    colors: &mut Vec<u32>,
+    rect: Rect,
+    top_color: [u8; 4],
+    bot_color: [u8; 4],
+    half_steps: usize,
+) {
+    let cx = rect.x + rect.width * 0.5;
+    let cy = rect.y + rect.height * 0.5;
+    let hw = rect.width * 0.5;
+    let hh = rect.height * 0.5;
+    let inv_h = if rect.height > 0.0 {
+        1.0 / rect.height
+    } else {
+        0.0
+    };
+    let color_at = |y: f32| lerp_rgba(top_color, bot_color, (y - rect.y) * inv_h);
+    let mid = Point { x: cx, y: cy };
+    let mid_color = color_at(cy);
+    let mut ring = Vec::with_capacity(2 * half_steps + 2);
+    for i in 0..=half_steps {
+        let xn = -(std::f32::consts::PI * i as f32 / half_steps as f32).cos();
+        let yn = (1.0 - f64::from(xn.abs()).powf(3.3))
+            .max(0.0)
+            .powf(1.0 / 3.3) as f32;
+        ring.push(Point {
+            x: cx + xn * hw,
+            y: cy - yn * hh,
+        });
+    }
+    for i in (0..=half_steps).rev() {
+        let xn = -(std::f32::consts::PI * i as f32 / half_steps as f32).cos();
+        let yn = (1.0 - f64::from(xn.abs()).powf(3.3))
+            .max(0.0)
+            .powf(1.0 / 3.3) as f32;
+        ring.push(Point {
+            x: cx + xn * hw,
+            y: cy + yn * hh,
+        });
+    }
     for i in 0..ring.len() {
         let next = (i + 1) % ring.len();
         points.push(mid);

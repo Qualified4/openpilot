@@ -116,6 +116,7 @@ scenes! {
     Tickle => ("tickle", P2),
     GazeMatch => ("gaze_match", P3),
     DriveBreak => ("drive_break", P3),
+    GapBand => ("gap_band", P3),
 }
 
 impl Scene {
@@ -169,6 +170,7 @@ impl Scene {
                 | Scene::Tickle
                 | Scene::GazeMatch
                 | Scene::DriveBreak
+                | Scene::GapBand
         )
     }
 }

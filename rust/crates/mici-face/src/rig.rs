@@ -88,8 +88,10 @@ pub enum F {
     LnL,
     /// Right eye independent closed-line morph (wink).
     LnR,
+    /// Eye contour shape: `0.0` = rounded capsule (reaction), `1.0` = superellipse `n=3.3` (default).
+    Square,
 }
-pub const FACE_COUNT: usize = 32;
+pub const FACE_COUNT: usize = 33;
 /// (rest value, stiffness, damping ratio) from mockup `FACE`.
 const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (66.0, 200.0, 0.5),
@@ -124,6 +126,7 @@ const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (0.0, 140.0, 0.8),
     (0.0, 170.0, 1.0),
     (0.0, 170.0, 1.0),
+    (1.0, 520.0, 0.95),
 ];
 
 pub type Rgb = [f32; 3];

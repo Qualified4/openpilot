@@ -149,6 +149,8 @@ struct Lids {
     pitch: f32,
     /// Continuous single-eye wink morph (`0..1`, no 80% stroke discontinuity).
     wink: f32,
+    /// Eye contour shape: `0.0` = rounded capsule (reaction), `1.0` = superellipse `n=3.3` (default).
+    square: f32,
 }
 
 /// Mockup-space pen: maps 536×240 onto the target rect and multiplies a global alpha.
@@ -769,8 +771,9 @@ fn eye_edges(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> 
     }
 }
 
-/// Columns before the minimum-thickness floor (`bt − tp` goes negative where a lid covers the eye).
-fn eye_raw(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> (f32, f32) {
+/// Vertical corner cut of the eye box at `xn` ∈ [−1, 1], blending between the rounded capsule
+/// (`square = 0.0`) and the superellipse `|2x/w|^3.3 + |2y/h|^3.3 = 1` (`square = 1.0`).
+fn box_cut(xn: f32, w: f32, h: f32, rad: f32, square: f32) -> f32 {
     let ax = xn.abs() * w / 2.0;
     let edge = w / 2.0 - rad;
     let mut cut = 0.0;
@@ -778,6 +781,30 @@ fn eye_raw(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> (f
         let d = (ax - edge) / rad.max(1.0);
         cut = rad * (1.0 - (1.0 - d * d).max(0.0).sqrt());
     }
+    if square > 0.001 {
+        // Use f64::powf (already imported by openpilot-ui) to avoid adding powf to dynsyms.
+        let q = (h / 2.0)
+            * (1.0
+                - (1.0 - f64::from(xn.abs()).powf(3.3))
+                    .max(0.0)
+                    .powf(1.0 / 3.3) as f32);
+        cut = lerp(cut, q, square);
+    }
+    cut
+}
+
+/// Effective squareness after fading smoothly out when an eye is closing, smiling into a crescent,
+/// or squeezed very flat (e.g. mid-blink), so shut-eye tips, smiles, and blinks stay kink-free.
+fn effective_square(o: &Lids, w: f32, h: f32) -> f32 {
+    let lid_keep = 1.0 - ease((o.lid_t - 0.50) / 0.30);
+    let smile_keep = 1.0 - ease((o.lid_b - 0.15) / 0.25);
+    let height_keep = ease((h / w.max(1.0) - 0.35) / 0.35);
+    o.square * lid_keep * smile_keep * height_keep
+}
+
+/// Columns before the minimum-thickness floor (`bt − tp` goes negative where a lid covers the eye).
+fn eye_raw(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> (f32, f32) {
+    let cut = box_cut(xn, w, h, rad, effective_square(o, w, h));
     let mut tp = cy - h / 2.0 + cut;
     let mut bt = cy + h / 2.0 - cut;
     let top_arch = if o.squint_b > 0.001 && o.lid_t > 0.14 {
@@ -810,15 +837,12 @@ const MIN_T: f32 = 9.0;
 /// Thickness left by the lids where they (not the rounded box's own ends) make a column thin; `None`
 /// where the box itself narrows to its rounded end.
 fn lid_thickness(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> Option<f32> {
-    let ax = xn.abs() * w / 2.0;
-    let edge = w / 2.0 - rad;
-    let mut cut = 0.0;
-    if ax > edge {
-        let d = (ax - edge) / rad.max(1.0);
-        cut = rad * (1.0 - (1.0 - d * d).max(0.0).sqrt());
-    }
+    // Check whether the box itself is tall enough at this column using the circular-corner cut
+    // (square = 0.0) so superellipse ends (where cut reaches h/2 at |xn| = 1) still report lid
+    // coverage smoothly to `visible_span` instead of flipping to `None` (`f32::MAX`).
+    let cut = box_cut(xn, w, h, rad, 0.0);
     let (tp, bt) = eye_raw(xn, cy, w, h, rad, o, mir);
-    (h - 2.0 * cut >= MIN_T * 1.5).then_some(bt - tp)
+    (h - 2.0 * cut >= MIN_T).then_some(bt - tp)
 }
 
 fn eye_floor(xn: f32, tp: f32, bt: f32, o: &Lids, min_t: f32) -> (f32, f32) {
@@ -1187,11 +1211,13 @@ fn eye_mesh(
     // while a lid half covers the eye, the covered end columns would keep a thin floor band that climbs
     // the rounded corner (a spike above each corner); sample only the visible span instead
     let (xl, xr) = visible_span(|xn| lid_thickness(xn, cy, w, h, rad, o, mir).unwrap_or(f32::MAX));
-    // A smile's arch turns vertical at both ends: crowd the columns there so its curve stays smooth.
+    // A smile's arch and the superellipse's steep sides turn vertical at both ends: crowd the
+    // columns near ±1 (`-cos(pi*i/COLS)`) so the curve stays smooth with zero flat chamfer.
     let round = ease(o.lid_b / 0.4) * (1.0 - o.wink) * (1.0 - o.closure);
+    let crowd = round.max(effective_square(o, w, h) * (1.0 - o.wink) * (1.0 - o.closure));
     let col_x = |i: usize| {
         let u = -1.0 + 2.0 * i as f32 / COLS as f32;
-        let u = lerp(u, sin(u * PI * 0.5), round);
+        let u = lerp(u, sin(u * PI * 0.5), crowd);
         lerp(xl, xr, (u + 1.0) * 0.5)
     };
     for i in 0..=COLS {
@@ -2592,7 +2618,7 @@ impl Painter {
         let nm = clamp(v(F::Nm), 0.0, 1.2);
         let hop = clamp(v(F::Hop), 0.0, 1.0);
         let jolt = tg.jolt;
-        let hop_y = -(sin(t * 6.5)).abs() * 9.0 * hop + jolt.y;
+        let hop_y = -(sin(t * 6.5)).abs() * 9.0 * hop + jolt.y + tg.eye_bounce_y;
         let fx = 268.0;
         let fy = 112.0 + hop_y + br * 1.2;
         let sep = 128.0 + tg.sep_delta;
@@ -2870,6 +2896,10 @@ impl Painter {
             } else {
                 lerp(er.min(w / 2.0), w / 2.0, e1)
             };
+            let square = match arrival_eye {
+                Some(ap) => ap.square,
+                None => clamp(v(F::Square), 0.0, 1.0) * (1.0 - e1),
+            };
             let lids = Lids {
                 lid_t: clamp(v(F::LidT), 0.0, 1.0) * (1.0 - e1) * (1.0 - 4.0 * jolt.open.max(0.0)),
                 tilt: v(F::Tilt) * (1.0 - e1),
@@ -2883,6 +2913,7 @@ impl Painter {
                 closure: doze.closure,
                 pitch: doze.pitch,
                 wink: 0.0,
+                square,
             };
             let mut eye = col(EYE);
             if tg.pulse_eye {
@@ -4489,6 +4520,7 @@ mod lid_b_curve_tests {
             closure: 0.0,
             pitch: 0.0,
             wink: 0.0,
+            square: 1.0,
         }
     }
 

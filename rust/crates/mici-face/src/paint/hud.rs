@@ -498,6 +498,8 @@ pub struct ArrivalEyePose {
     pub w: f32,
     pub h: f32,
     pub alpha: f32,
+    /// Eye contour shape (`0.0` = rounded bar ends during flatten/pop-up handoff, `1.0` = square eye).
+    pub square: f32,
 }
 
 const ARRIVAL_FLOOR: f32 = 166.0;
@@ -569,6 +571,7 @@ pub fn arrival_eye_pose(age: f32) -> ArrivalEyePose {
             w,
             h,
             alpha: (1.0 - g.powi(5)).max(0.0),
+            square: 1.0 - d,
         }
     } else if age < 2.11 {
         ArrivalEyePose {
@@ -577,6 +580,7 @@ pub fn arrival_eye_pose(age: f32) -> ArrivalEyePose {
             w: 66.0,
             h: 78.0,
             alpha: 0.0,
+            square: 0.0,
         }
     } else {
         let u = if age <= 2.10 {
@@ -625,12 +629,20 @@ pub fn arrival_eye_pose(age: f32) -> ArrivalEyePose {
             0.0
         };
         let blink = 1.0 - 0.94 * (1.0 - (age - 2.72).abs() / 0.08).max(0.0);
+        let square = if age <= 2.10 {
+            0.0
+        } else if age <= 2.34 {
+            d1_out((age - 2.10) / 0.24)
+        } else {
+            1.0
+        };
         ArrivalEyePose {
             sep: 2.0 * lerp(46.0, 64.0, u),
             eye_y: base_y - hop,
             w,
             h: (h * blink).max(3.0),
             alpha: 1.0,
+            square,
         }
     }
 }

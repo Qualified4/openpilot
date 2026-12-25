@@ -244,6 +244,11 @@ pub struct Overlays {
     pub focus: bool,
     pub acquire: f32,
     pub depart: f32,
+    /// Seconds since lead departure was detected while stopped (`0.0..1.7`).
+    pub depart_age: Option<f32>,
+    /// Normalized lateral offset (`-1.0..=1.0`) of the lead car inside the gap band.
+    /// Populated once the gap-band publisher signal is wired.
+    pub gap_band_lead_lat: f32,
     pub settle: f32,
     pub stopped_secs: f32,
     /// Seconds spent in Park sleep beyond `PARK_SLEEP_AFTER` (`Some(0.0)` at the 30 s boundary).
@@ -765,6 +770,37 @@ impl MotionEdges {
             }
         }
         ov.depart = pulse(self.depart_at, 1.7);
+        ov.depart_age = self.depart_at.and_then(|at| {
+            let age = (now - at) as f32;
+            (0.0..1.7).contains(&age).then_some(age)
+        });
+    }
+}
+
+/// Debounce gate for `Scene::GapBand`: requires 1.0 s of continuous gap-band condition before
+/// turning on (prevents eye-shape chatter on brief fluctuations) and turns off immediately.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GapBandGate {
+    hold: Debounce,
+    pub active: bool,
+}
+
+impl GapBandGate {
+    /// Continuous active duration required before switching to the rounded gap-band eyes.
+    pub const ON_DEBOUNCE_SECS: f64 = 1.0;
+    /// Immediate release when the gap-band condition ends.
+    pub const OFF_DEBOUNCE_SECS: f64 = 0.0;
+
+    pub fn step(&mut self, now: f64, want: bool) -> bool {
+        self.active =
+            self.hold
+                .step(now, want, Self::ON_DEBOUNCE_SECS, Self::OFF_DEBOUNCE_SECS);
+        self.active
+    }
+
+    pub fn reset(&mut self) {
+        self.hold.set(false);
+        self.active = false;
     }
 }
 

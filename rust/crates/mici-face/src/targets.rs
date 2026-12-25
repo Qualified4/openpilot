@@ -248,6 +248,8 @@ pub struct Targets {
     pub pass_pose: Option<PassPose>,
     /// The bounce over a speed bump, on top of every other motion.
     pub jolt: JoltPose,
+    /// Direct vertical bounce offset in logical px (e.g. one-shot lead-departure hop).
+    pub eye_bounce_y: f32,
     /// Share of the sleeping pose still showing while waking up.
     pub doze_left: Option<f32>,
     pub slow: bool,
@@ -339,7 +341,13 @@ impl Targets {
 impl Default for Targets {
     fn default() -> Self {
         let mut face = [0.0; FACE_COUNT];
-        for (key, value) in [(F::Ew, 66.0), (F::Eh, 78.0), (F::Er, 31.0), (F::Nlen, 2.0)] {
+        for (key, value) in [
+            (F::Ew, 66.0),
+            (F::Eh, 78.0),
+            (F::Er, 31.0),
+            (F::Nlen, 2.0),
+            (F::Square, 1.0),
+        ] {
             if let Some(slot) = face.get_mut(key as usize) {
                 *slot = value;
             }
@@ -361,6 +369,7 @@ impl Default for Targets {
             wake_pops: None,
             pass_pose: None,
             jolt: JoltPose::default(),
+            eye_bounce_y: 0.0,
             doze_left: None,
             slow: false,
             slow_gaze: false,
@@ -563,6 +572,23 @@ impl T {
                 .max(1.0 - depth),
         );
         self.o.pst = sin(PI * q);
+    }
+    /// Surprised / startled reaction: rounded eyes, widened to 76×90 with corner radius 38.
+    fn surprise(&mut self) {
+        self.set(F::Square, 0.0);
+        self.set(F::Ew, 76.0);
+        self.set(F::Eh, 90.0);
+        self.set(F::Er, 38.0);
+    }
+    /// Lead-departure reaction: rounded eyes 71×83 (radius 35) with one 10 px upward bounce over 0.4 s.
+    fn lead_depart(&mut self, age: f32) {
+        self.set(F::Square, 0.0);
+        self.set(F::Ew, 71.0);
+        self.set(F::Eh, 83.0);
+        self.set(F::Er, 35.0);
+        if age > 0.0 && age < 0.4 {
+            self.o.eye_bounce_y = -sin(age / 0.4 * PI) * 10.0;
+        }
     }
 }
 
@@ -1007,14 +1033,19 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             } else {
                 "정차"
             });
-            x.o.resting = true;
-            let depart = if ov.stopped_secs >= REST_AFTER {
-                0.0
+            let depart_age = if ov.stopped_secs >= REST_AFTER {
+                None
             } else {
-                ov.depart
+                ov.depart_age.filter(|_| ov.depart > 0.0)
             };
-            x.set(F::Eh, 76.0 + 10.0 * depart);
-            x.set(F::Gy, 2.0 - 7.0 * depart);
+            if let Some(age) = depart_age {
+                x.lead_depart(age);
+                x.set(F::Gy, -3.0 * ov.depart);
+            } else {
+                x.o.resting = true;
+                x.set(F::Eh, 76.0);
+                x.set(F::Gy, 2.0);
+            }
             x.o.slow = true;
             x.o.slow_gaze = true;
         }
@@ -1037,12 +1068,24 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.set(F::Eh, 86.0);
             }
         }
-        Scene::Go => {}
+        Scene::Go => {
+            if !ov.from_rest {
+                x.lead_depart(t);
+            }
+        }
         Scene::PassLook => {
             if let Some(info) = out.pass {
                 let pose = sample_pass_pose(info.mode, t, f32::from(info.dir));
-                x.set(F::Eh, 78.0 * pose.open_h);
-                x.set(F::Er, lerp(31.0, 34.0, pose.round_k));
+                if info.mode == PassMode::SleepStartle && pose.round_k > 0.0 {
+                    let k = clamp(pose.round_k, 0.0, 1.0);
+                    x.set(F::Square, 1.0 - k);
+                    x.set(F::Ew, lerp(66.0, 76.0, k));
+                    x.set(F::Eh, lerp(78.0 * pose.open_h, 90.0, k));
+                    x.set(F::Er, lerp(31.0, 38.0, k));
+                } else {
+                    x.set(F::Eh, 78.0 * pose.open_h);
+                    x.set(F::Er, lerp(31.0, 34.0, pose.round_k));
+                }
                 x.set(F::LidT, pose.lid_t);
                 x.o.resting = info.mode == PassMode::SleepStartle;
                 x.o.slow = s.standstill;
@@ -1163,9 +1206,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 match fcw {
                     1 => {
                         x.eye(pal.bad);
-                        x.set(F::Ew, 62.0);
-                        x.set(F::Eh, 92.0);
-                        x.set(F::Er, 28.0);
+                        x.surprise();
                         x.set(F::Gy, 12.0);
                         x.on(p::FCWCAR, 1.0);
                         x.on(p::BORDER, 1.0);
@@ -1220,9 +1261,14 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             let k = ease(clamp(t / 1.6, 0.0, 1.0));
             x.o.lead_x = 210.0 * (1.0 - k);
             x.set(F::Gx, lerp(24.0, 0.0, k));
-            x.set(F::LidT, if t < 0.6 { 0.0 } else { 0.10 });
             x.set(F::Tilt, 0.0);
-            x.set(F::Eh, if t < 0.6 { 92.0 } else { 78.0 });
+            if t < 0.6 {
+                x.set(F::LidT, 0.0);
+                x.surprise();
+            } else {
+                x.set(F::LidT, 0.10);
+                x.set(F::Eh, 78.0);
+            }
         }
         Scene::LaneBlocked => {
             let d = f32::from(lane_side(out));
@@ -1244,15 +1290,15 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
         Scene::Resume => {
             x.text("재출발 필요");
-            x.set(F::Gy, -10.0);
-            x.set(F::Eh, 84.0);
-            x.set(F::LidT, 0.16);
+            x.lead_depart(t);
+            x.set(F::Gy, -8.0);
+            x.set(F::LidT, 0.10);
             x.o.slow_gaze = true;
         }
         Scene::StatLead => {
             x.text("정지 차량");
-            x.set(F::Eh, 86.0);
-            x.set(F::LidT, 0.10);
+            x.surprise();
+            x.set(F::LidT, 0.0);
             x.set(F::Tilt, 0.0);
             x.set(F::Gy, 8.0);
         }
@@ -1288,8 +1334,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             if t < 0.6 {
                 x.set(F::Rot, sin(t * 55.0) * 0.14 * (1.0 - t / 0.6));
                 x.set(F::Gx, sin(t * 41.0) * 14.0 * (1.0 - t / 0.6));
-                x.set(F::Eh, 96.0);
-                x.set(F::Ew, 56.0);
+                x.surprise();
                 x.on(p::EXCL, 1.0);
             } else {
                 x.set(F::Swirl, 1.0);
@@ -1424,9 +1469,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.text("운전자 안 보임");
         }
         Scene::Takeover => {
-            x.set(F::Ew, 60.0);
-            x.set(F::Eh, 94.0);
-            x.set(F::Er, 27.0);
+            x.surprise();
             x.eye(pal.bad);
             x.on(p::MARK, 1.0);
             x.on(p::BORDER, 1.0);
@@ -1499,8 +1542,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.o.wake_pops = Some((t, true));
             }
             if t < 0.45 {
-                x.set(F::Ew, 72.0);
-                x.set(F::Eh, 90.0);
+                x.surprise();
                 x.set(F::Hop, 0.75 * (1.0 - ease(t / 0.45)));
                 x.set(F::Gy, -4.0);
             } else if t < 1.55 {
@@ -1776,9 +1818,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 }
                 TapReactKind::Wow => {
                     if (0.05..1.05).contains(&t) {
-                        x.set(F::Ew, 82.0);
-                        x.set(F::Eh, 90.0);
-                        x.set(F::Er, 42.0);
+                        x.surprise();
                         x.set(F::Gy, -5.0);
                     }
                 }
@@ -2016,6 +2056,13 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                     }
                 }
             }
+        }
+        Scene::GapBand => {
+            // Rounded reaction eyes at normal size (66×78, rad 31), gently tracking lead lateral
+            // sway inside the gap band (max ±13 px). Publisher signal wiring is deferred to feat/gap-band.
+            x.set(F::Square, 0.0);
+            x.set(F::Gx, clamp(ov.gap_band_lead_lat, -1.0, 1.0) * 13.0);
+            x.o.slow_gaze = true;
         }
     }
     if let Some(pt) = ov.park_sleep_secs {
