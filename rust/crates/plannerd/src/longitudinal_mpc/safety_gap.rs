@@ -6,10 +6,10 @@ use crate::following::LEAD_DECELS;
 use crate::lead::Lead;
 use openpilot_control_policy::math::smoothstep;
 
-const REACTION: f64 = 0.6;
+const REACTION: f64 = 0.52;
 const EGO_DECEL: f64 = 4.;
 const MAX_RADAR_AGE_NS: u64 = 200_000_000;
-const COMFORT_TIMES: [f64; 4] = [0.05, 0.20, 0.30, 0.35];
+const COMFORT_TIMES: [f64; 4] = [0.05, 0.15, 0.25, 0.35];
 // The closing margin grows about 13 m per 1 m/s of closing at 27 m/s, so once a gap opened the
 // plan could not close it: on 2026-12-21 the following gap stayed 4-5 m long (1.19-1.41 s) after
 // lead taps or a lead speed-up, against 1.04 s at 06:13 with a steady lead.
@@ -87,23 +87,12 @@ impl SafetyGap {
 
     pub const REACTION: f64 = REACTION;
 
-    // A common braking coefficient cancels at matched speed. Encode the old
-    // speed-dependent time here instead of treating a setting as lead physics.
+    // A common braking coefficient cancels at matched speed. Keep the matched-speed
+    // time of the level here instead of treating its setting as lead physics.
     pub fn following_profile(mut self, speed: f64) -> Self {
-        let setting = 1. / self.inverse_decel;
-        let v = speed.max(0.);
-        // Floor the first preset at 0.8 s, then interpolate to the second.
-        // Longer gaps retain their original matched-speed following time.
-        let first = 0.80_f64.max(0.65 + v / 136.);
-        let time = if setting < LEAD_DECELS[0] {
-            first + 0.028 * (setting - LEAD_DECELS[0])
-        } else if setting < LEAD_DECELS[1] {
-            let share = (setting - LEAD_DECELS[0]) / (LEAD_DECELS[1] - LEAD_DECELS[0]);
-            first + share * (0.80 + v / 40. - first)
-        } else {
-            self.following(v)
-        };
-        self.comfort_time = 0.20;
+        let time = self.following(speed);
+        // The shortest gaps leave less than 0.2 s beyond the reaction time.
+        self.comfort_time = 0.20_f64.min(time - REACTION).max(0.);
         self.reaction = time - self.comfort_time;
         self.inverse_decel = 1. / EGO_DECEL;
         self
@@ -463,10 +452,10 @@ mod tests {
         for kph in 20..=160 {
             let speed = f64::from(kph) / 3.6;
             let expected = [
-                (0.65 + speed / 136.).max(0.80),
-                0.80 + speed / 40.,
-                0.90 + speed * (1. / 8. - 1. / 13.),
-                0.95 + speed / 16.,
+                0.57,
+                0.67 + speed * (1. / 8. - 1. / 9.),
+                0.77 + speed * (1. / 8. - 1. / 10.4),
+                0.87 + speed * (1. / 8. - 1. / 12.),
             ];
             for (personality, time) in [
                 Personality::Aggressive,
@@ -490,8 +479,32 @@ mod tests {
     }
 
     #[test]
-    fn acc_gap_is_monotone_for_all_stored_settings_and_preserves_long_gaps() {
-        let mut last = [0.; 701];
+    fn matched_speed_distances_per_gap_level() {
+        for (kph, expected) in [
+            (10., [5.1, 5.5, 5.9, 6.2]),
+            (20., [6.7, 7.7, 8.7, 9.6]),
+            (30., [8.3, 10.0, 11.9, 13.6]),
+            (40., [9.8, 12.7, 15.6, 18.3]),
+            (50., [11.4, 15.5, 19.8, 23.6]),
+            (60., [13.0, 18.5, 24.3, 29.6]),
+            (80., [16.2, 25.2, 34.9, 43.4]),
+            (100., [19.3, 32.8, 47.1, 59.8]),
+        ] {
+            let speed = kph / 3.6;
+            for (tier, metres) in expected.into_iter().enumerate() {
+                let distance = 3.5 + speed * super::steady_following_time(tier, speed);
+                assert!(
+                    (distance - metres).abs() < 0.1,
+                    "level {} at {kph} km/h: {distance}",
+                    tier + 1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn acc_gap_is_monotone_in_setting_and_speed_and_keeps_the_matched_speed_distance() {
+        let mut last = [0.; 601];
         for kph in 20..=160 {
             let speed = f64::from(kph) / 3.6;
             let lead = Lead {
@@ -502,7 +515,7 @@ mod tests {
             };
             let mut shorter = 0.;
             for (i, previous) in last.iter_mut().enumerate() {
-                let setting = crate::parameters::lead_decel(Some((300 + i) as f64), 5.);
+                let setting = crate::parameters::lead_decel(Some((400 + i) as f64), 5.);
                 let old = SafetyGap::update(setting, 0.05, 2.4, 0., &mut None).unwrap();
                 let gap = old.following_profile(speed).for_lead(speed, &lead);
                 let distance = gap.desired(speed, speed, 3.5);
@@ -511,12 +524,7 @@ mod tests {
                     "setting {setting} at {kph} km/h"
                 );
                 assert!((distance - 3.5 - speed * gap.following(speed)).abs() < 1e-8);
-                if setting >= 5. {
-                    assert!((distance - old.desired(speed, speed, 3.5)).abs() < 1e-8);
-                }
-                if setting == 4.25 {
-                    assert!(distance + 1e-8 >= old.desired(speed, speed, 3.5));
-                }
+                assert!((distance - old.desired(speed, speed, 3.5)).abs() < 1e-8);
                 shorter = distance;
                 *previous = distance;
             }
@@ -548,59 +556,52 @@ mod tests {
         }
     }
 
-    /// Python prototype values (d3-follow-307b scripts/golden_comfort.py, longitudinal_gap_safe.py with
-    /// the 488 closing margin): (lead decel, brake, accel, ego, lead, comfort, desired at 3.5 m).
-    /// The first two rows (lead 15 and 12 m/s) carry the early closing boost for a fast lead
-    /// (comfort and desired +5.671 m and +6.682 m over the prototype). The 10 m/s row's raw margin
-    /// (35 m) is already above the 34 m saturation, so it and the slower rows stay the prototype's.
+    /// Values of an independent Python copy of the prototype formula with the current reaction time,
+    /// lead decelerations and comfort times:
+    /// (lead decel, brake, accel, ego, lead, comfort, desired at 3.5 m).
+    /// The first two rows (lead 15 and 12 m/s) carry the early closing boost for a fast lead. The
+    /// 10 m/s row's raw margin (35 m) is already above the 34 m saturation, so it and the slower
+    /// rows have none.
     const PYTHON_GOLDEN: [(f64, f64, f64, f64, f64, f64, f64); 7] = [
         (
-            4.25,
+            4.0,
             2.4,
             -0.5,
             16.7,
             15.0,
             12.696881073613344,
-            34.60754283831922,
+            31.617131073613336,
         ),
         (
-            4.25,
+            4.0,
             2.4,
             -1.0,
             16.7,
             12.0,
             23.457812704274453,
-            54.89788623368621,
+            52.50306270427444,
         ),
-        (4.25, 2.4, -2.6, 20.0, 10.0, 36.0, 89.73529411764706),
+        (4.0, 2.4, -2.6, 20.0, 10.0, 36.0, 87.4),
         (
-            4.25,
+            4.0,
             2.4,
             -1.0,
             8.0,
             0.0,
             13.733333333333334,
-            30.033333333333335,
+            29.393333333333334,
         ),
         (
-            4.25,
+            4.0,
             2.4,
             -0.3,
             3.0,
             2.5,
             0.4395833333333334,
-            6.129289215686274,
+            5.843333333333334,
         ),
-        (
-            6.5,
-            2.4,
-            0.3,
-            12.0,
-            14.0,
-            3.5999999999999996,
-            17.22307692307692,
-        ),
-        (8.0, 2.4, -3.0, 22.0, 5.0, 62.95, 138.5875),
+        (5.2, 2.4, 0.3, 12.0, 14.0, 3.0, 11.893846153846155),
+        (6.0, 2.4, -3.0, 22.0, 5.0, 62.95, 136.30666666666667),
     ];
 
     #[test]
@@ -621,7 +622,7 @@ mod tests {
     }
 
     fn gap() -> SafetyGap {
-        SafetyGap::update(4.25, 0.05, 2.4, -1.0, &mut None).unwrap()
+        SafetyGap::update(4., 0.05, 2.4, -1.0, &mut None).unwrap()
     }
 
     #[test]

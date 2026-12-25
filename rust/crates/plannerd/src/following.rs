@@ -2,7 +2,7 @@ use crate::{types::Personality, Error};
 use openpilot_control_policy::math::{clip, interp, maximum, minimum};
 use serde::Deserialize;
 
-pub const LEAD_DECELS: [f64; 4] = [4.25, 5., 6.5, 8.];
+pub const LEAD_DECELS: [f64; 4] = [4., 4.5, 5.2, 6.];
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

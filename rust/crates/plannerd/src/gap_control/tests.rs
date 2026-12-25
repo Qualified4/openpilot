@@ -441,7 +441,7 @@ fn tier_times_rise_with_the_setting() {
     let t: Vec<f64> = (0..4)
         .map(|k| crate::longitudinal_mpc::steady_following_time(k, 25.))
         .collect();
-    assert!((t[0] - (0.65 + 25. / 136.)).abs() < 1e-9);
+    assert!((t[0] - 0.57).abs() < 1e-9);
     assert!(t.windows(2).all(|w| w[1] > w[0]));
 }
 
@@ -637,7 +637,7 @@ fn late_arrival(near_stop: f64, gap: f64, speed: f64) -> (f64, f64) {
 #[test]
 fn a_late_stop_uses_the_allowance_instead_of_braking_hard() {
     let share = Tuning::DEFAULT.near_stop;
-    for (gap, speed, softer) in [(6.5, 3., 0.3), (4.2, 1.5, 0.), (3.8, 1.5, 0.05)] {
+    for (gap, speed, softer) in [(6.5, 3., 0.25), (4.2, 1.5, 0.), (3.8, 1.5, 0.05)] {
         let (full, _) = late_arrival(1., gap, speed);
         let (hardest, rest) = late_arrival(share, gap, speed);
         assert!(hardest > full + softer, "{gap} m: {full} then {hardest}");

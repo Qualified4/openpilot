@@ -205,18 +205,30 @@ On vehicles with adjustable gains, tune delay first only if acceleration and bra
 
 Changes apply on the next gap-button press. If the current level is outside the new range, the first press selects the configured maximum. Unused gap settings and gap-specific following responsiveness values are preserved. Holding the gap button still changes driving mode. This applies with openpilot longitudinal control; stock ACC retains its own levels.
 
-### Assumed lead braking by gap level
+### Following distance by gap level
 
-On supported HDA1 vehicles, `LeadDecelGap1`–`LeadDecelGap4` set the assumed lead braking used by the safety-distance model. The physical range is 3.00–10.00 m/s² in 0.25 m/s² steps. Default values are 4.25, 5.00, 6.50 and 8.00 m/s². This applies to eligible leads in ACC and blended mode with openpilot longitudinal control. Given the same traffic, a higher setting increases the lead-following distance. Increasing it ramps in gradually.
+On supported HDA1 vehicles, the selected level and the speed set the distance to the lead. This applies to eligible leads with openpilot longitudinal control. The values per level are fixed and have no separate setting. The former `LeadDecelGap1`–`LeadDecelGap4` values are no longer used.
 
-| Level | Setting | Stored default | Default (m/s²) |
-|---|---|---:|---:|
-| 1 | `LeadDecelGap1` | `425` | 4.25 |
-| 2 | `LeadDecelGap2` | `500` | 5.00 |
-| 3 | `LeadDecelGap3` | `650` | 6.50 |
-| 4 | `LeadDecelGap4` | `800` | 8.00 |
+The table shows the calculated distance in metres at the lead's speed with a stop distance (`StopDistanceCarrot`) of 3.5 m. On the road the car keeps about 0.5–1.0 m more, and the gap can grow further while closing in on a lead or when the lead slows. It also depends on the driving mode.
 
-Stored values are in hundredths of m/s². The removed `TFollowGap1`–`TFollowGap4` and `SpeedTFFactor` are discarded on startup. Cruise, traffic stops and the time-gap fallback use 1.10 / 1.30 / 1.45 / 1.60 s internally, plus existing driving-mode and deceleration adjustments.
+| Speed | Level 1 | Level 2 | Level 3 | Level 4 |
+|---|---:|---:|---:|---:|
+| 20 km/h | 6.7 | 7.7 | 8.7 | 9.6 |
+| 40 km/h | 9.8 | 12.7 | 15.6 | 18.3 |
+| 60 km/h | 13.0 | 18.5 | 24.3 | 29.6 |
+| 80 km/h | 16.2 | 25.2 | 34.9 | 43.4 |
+| 100 km/h | 19.3 | 32.8 | 47.1 | 59.8 |
+
+| Level | Assumed lead braking (m/s²) | Time beyond the reaction time (s) |
+|---|---:|---:|
+| 1 | 4.00 | 0.05 |
+| 2 | 4.50 | 0.15 |
+| 3 | 5.20 | 0.25 |
+| 4 | 6.00 | 0.35 |
+
+The reaction time is 0.52 s and the car's own assumed braking is 4.0 m/s² at every level. A lower level leaves less room when the lead brakes hard. The following distance is not a safety guarantee; always be ready to brake.
+
+The removed `TFollowGap1`–`TFollowGap4` and `SpeedTFFactor` are discarded on startup. Cruise, traffic stops and the time-gap fallback use 1.10 / 1.30 / 1.45 / 1.60 s internally, plus existing driving-mode and deceleration adjustments.
 
 At level 1, the shortest gap, the car follows a lead that keeps speeding up and slowing down more smoothly instead of copying each swing. A single slowdown, firm braking and low-speed stops are answered as before. There is no separate setting.
 
