@@ -50,6 +50,7 @@ pub struct Spinner {
     pub lines: Vec<String>,
     elapsed: f64,
     display_progress: f32,
+    eye_progress: f32,
     wait_mix: f32,
 }
 
@@ -62,6 +63,7 @@ impl Default for Spinner {
             lines: Vec::new(),
             elapsed: 0.0,
             display_progress: 0.0,
+            eye_progress: 0.0,
             wait_mix: 1.0,
         }
     }
@@ -235,11 +237,29 @@ impl Spinner {
         self.elapsed += dt_clamped;
 
         let waiting = self.progress.is_none();
-        let target = self.progress.map_or(0.06_f64, |p| f64::from(p) / 100.0);
+        let localized_status = if self.status.is_empty() {
+            Cow::Borrowed("")
+        } else {
+            localize_status(&self.status, self.progress.is_some())
+        };
+        let instant_done = waiting && localized_status == "준비 끝";
+
+        let target = self.progress.map_or(0.0_f64, |p| f64::from(p) / 100.0);
         let alpha_p = 1.0 - (-dt_clamped / 0.25).exp();
         let next_p = f64::from(self.display_progress)
             + (target - f64::from(self.display_progress)) * alpha_p;
         self.display_progress = crate::number::float(next_p.clamp(0.0, 1.0));
+
+        let eye_target = if instant_done { 1.0_f64 } else { target };
+        let eye_tau = if instant_done || self.progress == Some(100) {
+            0.14
+        } else {
+            0.25
+        };
+        let alpha_e = 1.0 - (-dt_clamped / eye_tau).exp();
+        let next_e =
+            f64::from(self.eye_progress) + (eye_target - f64::from(self.eye_progress)) * alpha_e;
+        self.eye_progress = crate::number::float(next_e.clamp(0.0, 1.0));
 
         let wait_target = if waiting { 1.0_f64 } else { 0.0_f64 };
         let alpha_w = 1.0 - (-dt_clamped / 0.30).exp();
@@ -249,20 +269,17 @@ impl Spinner {
         let p = f64::from(self.display_progress);
         let wm = f64::from(self.wait_mix);
         let br = 0.5 + 0.5 * (self.elapsed * 2.2).sin();
-        let done = smoothstep((p - 0.94) / 0.06);
-        let blink_phase = (((self.elapsed + 2.0) % 4.2) - 0.08) / 0.08;
-        let blink = if blink_phase.abs() < 1.0 {
-            blink_phase.abs()
-        } else {
-            1.0
-        };
-
         let fill_level = crate::number::float(mix(p, 0.12 + 0.10 * br, wm) * 58.0);
-        let eye_scale = mix(0.35 + 0.12 * br * wm, 1.0, smoothstep(p * 1.3))
-            * if done > 0.5 { blink } else { 1.0 };
-        let eye_height = crate::number::float((20.0 * eye_scale).max(2.4));
+        let (eye_height, eye_alpha) = mici_eye_state(f64::from(self.eye_progress), self.elapsed, br);
 
-        draw_mici_logo(draw, MICI_LOGO_CENTER, MICI_LOGO_SCALE, fill_level, eye_height)?;
+        draw_mici_logo(
+            draw,
+            MICI_LOGO_CENTER,
+            MICI_LOGO_SCALE,
+            fill_level,
+            eye_height,
+            eye_alpha,
+        )?;
 
         // Network label at top-right (516, 26 baseline -> top 14), right-aligned.
         let net_text = localize_network(ip);
@@ -309,12 +326,11 @@ impl Spinner {
         })?;
 
         // Localized status text, up to 2 lines within x 224..516, ellipsis if overflowing.
-        let status_lines = if self.status.is_empty() {
+        let status_lines = if localized_status.is_empty() {
             Vec::new()
         } else {
-            let localized = localize_status(&self.status, self.progress.is_some());
             text::fit_two_lines(
-                &localized,
+                &localized_status,
                 Font::Pretendard,
                 MICI_STATUS_SIZE,
                 MICI_TEXT_MAX_WIDTH,
@@ -453,6 +469,31 @@ fn smoothstep(x: f64) -> f64 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// Computes `(eye_height, eye_alpha)` in logo units (`2.4` closed .. `20.0` open).
+/// At 0%/waiting the eyes stay closed at height `2.4` with ~60% gently breathing brightness,
+/// open along `smoothstep(p * 1.02)` as progress rises, and blink occasionally only once open.
+fn mici_eye_state(eye_p: f64, elapsed: f64, br: f64) -> (f32, f32) {
+    let p = eye_p.clamp(0.0, 1.0);
+    let open = smoothstep(p * 1.02);
+    let done = smoothstep((p - 0.94) / 0.06);
+    let blink_phase = (((elapsed + 2.0) % 4.2) - 0.08) / 0.08;
+    let blink = if blink_phase.abs() < 1.0 {
+        blink_phase.abs()
+    } else {
+        1.0
+    };
+    let h = (mix(2.4, 20.0, open) * if done > 0.9 { blink } else { 1.0 }).max(2.4);
+    let alpha = mix(0.56 + 0.08 * br, 1.0, smoothstep(p * 1.6)).clamp(0.0, 1.0);
+    (crate::number::float(h), crate::number::float(alpha))
+}
+
+fn scale_alpha(color: [u8; 4], alpha: f32) -> [u8; 4] {
+    let a = (f32::from(color[3]) * alpha.clamp(0.0, 1.0))
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    [color[0], color[1], color[2], a]
+}
+
 fn lerp_rgba(top: [u8; 4], bot: [u8; 4], t: f32) -> u32 {
     let t = t.clamp(0.0, 1.0);
     let mix_u8 = |a: u8, b: u8| -> u8 {
@@ -473,6 +514,7 @@ fn draw_mici_logo(
     scale: f32,
     fill_level: f32,
     eye_height: f32,
+    eye_alpha: f32,
 ) -> Result<(), Error> {
     // 1. Sprout leaves at local (0, -27) batched into one draw call.
     let mut leaf_points = Vec::with_capacity(96);
@@ -564,6 +606,8 @@ fn draw_mici_logo(
     let eye_h = eye_height * scale;
     let eye_rx = (eye_height / 2.0).min(6.0) * scale;
     let eye_y = center.y - eye_h / 2.0;
+    let eye_top = scale_alpha(COLOR_EYE_TOP, eye_alpha);
+    let eye_bot = scale_alpha(COLOR_EYE_BOT, eye_alpha);
     let mut eye_points = Vec::with_capacity(216);
     let mut eye_colors = Vec::with_capacity(216);
     for local_x in [-17.0_f32, 5.0_f32] {
@@ -580,7 +624,10 @@ fn draw_mici_logo(
                 width: eye.width + pad * 2.0,
                 height: eye.height + pad * 2.0,
             };
-            let color = u32::from_le_bytes([0x6f, 0xe8, 0xc6, alpha]);
+            let glow_a = (f32::from(alpha) * eye_alpha.clamp(0.0, 1.0))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let color = u32::from_le_bytes([0x6f, 0xe8, 0xc6, glow_a]);
             draw.rounded_segments(glow, 1.0, 12, color, false)?;
         }
         push_rounded_gradient(
@@ -588,8 +635,8 @@ fn draw_mici_logo(
             &mut eye_colors,
             eye,
             eye_rx,
-            COLOR_EYE_TOP,
-            COLOR_EYE_BOT,
+            eye_top,
+            eye_bot,
             8,
         );
     }
@@ -996,5 +1043,53 @@ mod tests {
         assert_eq!(draw.textures, 2);
         assert_eq!(draw.triangles, 0);
         assert!(draw.texts.iter().any(|t| t.text == "no network"));
+    }
+
+    #[test]
+    fn mici_eye_height_and_brightness_follow_progress_and_smooth_finish() {
+        // Waiting / 0%: closed rounded line (height 2.4, no height bounce) and ~60% breathing brightness.
+        let (h0_lo, a0_lo) = mici_eye_state(0.0, 0.0, 0.0);
+        let (h0_hi, a0_hi) = mici_eye_state(0.0, 1.5, 1.0);
+        assert!((h0_lo - 2.4).abs() < 1e-4 && (h0_hi - 2.4).abs() < 1e-4);
+        assert!((0.55..=0.65).contains(&a0_lo) && (0.55..=0.65).contains(&a0_hi));
+        assert!(a0_hi > a0_lo);
+
+        // 10%: barely starting to open; 49%: roughly half open; 100%: fully open (20.0).
+        let (h10, _) = mici_eye_state(0.10, 0.0, 0.5);
+        let (h49, _) = mici_eye_state(0.49, 0.0, 0.5);
+        let (h100, a100) = mici_eye_state(1.00, 0.0, 0.5);
+        assert!(h10 > 2.4 && h10 < 4.5, "10% eye height unexpected: {h10}");
+        assert!(h49 > 10.0 && h49 < 12.5, "49% eye height unexpected: {h49}");
+        assert!((h100 - 20.0).abs() < 1e-4, "100% eye height unexpected: {h100}");
+        assert!((a100 - 1.0).abs() < 1e-4);
+
+        // Instant finish without progress opens smoothly over ~0.4s rather than snapping.
+        let cfg = mici_config();
+        let mut spinner = Spinner::default();
+        let mut draw = MockDraw::default();
+        spinner
+            .set_text("USB eGPU model: checking the eGPU for this boot", cfg, &draw)
+            .unwrap();
+        for _ in 0..10 {
+            spinner.render(cfg, "no network", 0.05, &mut draw).unwrap();
+        }
+        assert!(spinner.eye_progress < 0.01);
+        spinner
+            .set_text("USB eGPU model: ready", cfg, &draw)
+            .unwrap();
+        spinner.render(cfg, "no network", 0.05, &mut draw).unwrap();
+        assert!(
+            spinner.eye_progress > 0.1 && spinner.eye_progress < 0.6,
+            "instant finish must open smoothly, not snap: {}",
+            spinner.eye_progress
+        );
+        for _ in 0..7 {
+            spinner.render(cfg, "no network", 0.05, &mut draw).unwrap();
+        }
+        assert!(
+            spinner.eye_progress > 0.90,
+            "expected eyes mostly open after ~0.4s, got {}",
+            spinner.eye_progress
+        );
     }
 }

@@ -8,7 +8,10 @@ For the `mici` (536×240) boot spinner, the layout uses the approved Cavin fill
 boot design ("캐빈이 채워져요"): the Cavin mark on the left (`118,118`, scale
 `1.75`) fills from bottom to top in orange (`#ffb066`–`#f4772a`) over a dark
 brown base (`#2a1a10`, stroke `#6b3d1c`) with always-visible sprout leaves,
-face plate, and mint eyes that grow with progress and blink once complete. The
+face plate, and mint eyes that stay closed as a rounded line (`2.4` logo units,
+~60% gently breathing brightness) while waiting/0%, open along
+`smoothstep(p * 1.02)` up to `20.0` at 100%, and blink occasionally only once
+fully open (or open smoothly over ~0.4s if boot finishes without progress). The
 legacy rotating green ring is removed on `mici`. Right-column text shows
 `Cavin` (50 bold), `Pilot` (26), localized Korean boot status (19, wrapped up
 to two lines inside `x 224–516` with `...` overflow truncation; unknown strings
