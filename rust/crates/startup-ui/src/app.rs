@@ -71,8 +71,7 @@ pub fn run(kind: Kind) -> Result<(), Error> {
     };
     let state = crate::network::start()?;
     let mut mouse = Mouse::default();
-    let stdin = std::io::stdin();
-    let mut reader = stdin.lock();
+    let mut reader = crate::input::StdinReader::default();
     let mut spinner = Spinner::default();
     let mut viewer = match kind {
         Kind::Spinner => None,
