@@ -73,6 +73,11 @@ impl Spinner {
         self.attempts = 0;
     }
     pub fn update(&mut self, text: &str) {
+        let _ = self.try_update(text);
+    }
+    /// Writes a status line to the spinner and returns true only if the write succeeded.
+    /// Returns false immediately on WouldBlock (pipe full) or process start failure.
+    pub fn try_update(&mut self, text: &str) -> bool {
         // The spinner shows one stdin line per frame and keeps a second line
         // that arrived in the same read buffered until the next write: send
         // the text as one line, and let a frame pass before the next one.
@@ -88,7 +93,7 @@ impl Spinner {
             if !alive {
                 self.stop();
                 if self.start().is_err() {
-                    return;
+                    return false;
                 }
             }
             let result = self
@@ -100,12 +105,15 @@ impl Spinner {
                 Some(Ok(())) => {
                     // The spinner draws at 20 frames per second.
                     thread::sleep(Duration::from_millis(80));
-                    return;
+                    return true;
                 }
-                Some(Err(error)) if error.kind() == std::io::ErrorKind::WouldBlock => return,
+                Some(Err(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    return false
+                }
                 _ => self.stop(),
             }
         }
+        false
     }
 }
 impl Drop for Spinner {
@@ -368,9 +376,14 @@ exec sleep 30
         let mut spinner = Spinner::new(script, dir.path().to_path_buf());
         let started = std::time::Instant::now();
         let long = "x".repeat(900);
+        let mut blocked = false;
         for _ in 0..200 {
-            spinner.update(&long);
+            if !spinner.try_update(&long) {
+                blocked = true;
+                break;
+            }
         }
+        assert!(blocked, "full pipe must report try_update == false");
         assert!(spinner.child.is_some());
         drop(spinner);
         // About 70 writes fit in the pipe, each followed by one 80 ms frame.

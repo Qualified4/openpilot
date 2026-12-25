@@ -1150,4 +1150,55 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
             }
         }
     }
+
+    #[test]
+    fn mici_spinner_renders_dynamic_korean_error_glyphs_via_lazy_fallback() {
+        if std::env::var_os("DISPLAY").is_none() {
+            return;
+        }
+        let repo_assets =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../openpilot/selfdrive/assets");
+        let cfg = Config {
+            big: false,
+            large_viewport: false,
+            pc: true,
+            scale: 1.0,
+        };
+        let mut r = Renderer::new(cfg, &repo_assets, true, "ko").expect("mici spinner renderer");
+        r.surface.pin_mut().render_target(536, 240).unwrap();
+
+        let render_status = |r: &mut Renderer, msg: &str| -> Vec<u8> {
+            let mut sp = crate::spinner::Spinner::default();
+            sp.set_text(msg, cfg, r).unwrap();
+            r.begin();
+            r.clear(crate::draw::BLACK).unwrap();
+            sp.render(cfg, "no network", 0.05, r).unwrap();
+            r.end();
+            r.surface.capture_pixels().unwrap()
+        };
+
+        let real_err = render_status(
+            &mut r,
+            "Runtime update failed: 권한 거부: starting the installed version abc1234",
+        );
+        let qmark_err = render_status(
+            &mut r,
+            "Runtime update failed: ?? 거부: starting the installed version abc1234",
+        );
+        assert!(
+            r.surface.lazy_atlas_count() >= 1,
+            "mici spinner must lazily load fallback glyphs for missing Korean error text"
+        );
+        assert_ne!(
+            real_err, qmark_err,
+            "dynamic Korean error reason must not collapse into question marks"
+        );
+
+        let real_unknown = render_status(&mut r, "알 수 없는 문제: 통신 끊김");
+        let qmark_unknown = render_status(&mut r, "? 수 없는 ??: ?? ??");
+        assert_ne!(
+            real_unknown, qmark_unknown,
+            "unknown Korean status must not collapse into question marks"
+        );
+    }
 }

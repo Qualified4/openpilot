@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// `openpilot-usbgpu-model --prepare-for-startup` exit code for "no network
@@ -67,6 +67,7 @@ pub(super) fn prepare(
         }
     }
     spinner.update("USB eGPU model\nchecking model catalog");
+    let prepare_started = SystemTime::now();
     let mut child = Server(
         // No `--retry-network`: the boot never waits on a missing network.
         // A network failure exits NETWORK_UNAVAILABLE at once and the
@@ -97,7 +98,7 @@ pub(super) fn prepare(
             return Ok(true);
         }
         if refreshed.elapsed() >= Duration::from_millis(250) {
-            if let Some(text) = progress(paths) {
+            if let Some(text) = progress(paths, prepare_started) {
                 spinner.update(&text);
             }
             refreshed = Instant::now();
@@ -108,11 +109,11 @@ pub(super) fn prepare(
     Ok(false)
 }
 
-fn progress(paths: &Paths) -> Option<String> {
-    status_text(&read_status(paths)?)
+fn progress(paths: &Paths, not_before: SystemTime) -> Option<String> {
+    status_text(&read_status(paths, not_before)?)
 }
 
-fn read_status(paths: &Paths) -> Option<serde_json::Value> {
+fn read_status(paths: &Paths, not_before: SystemTime) -> Option<serde_json::Value> {
     let cache = env::var_os("CARROT_BIG_MODEL_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -124,12 +125,13 @@ fn read_status(paths: &Paths) -> Option<serde_json::Value> {
                 .then(|| paths.data.join("media/0/carrot/models"))
         })
         .or_else(|| home::home_dir().map(|p| p.join(".comma/models")))?;
+    let file = File::open(cache.join("status.json")).ok()?;
+    let modified = file.metadata().ok()?.modified().ok()?;
+    if modified < not_before {
+        return None;
+    }
     let mut bytes = Vec::new();
-    File::open(cache.join("status.json"))
-        .ok()?
-        .take(32769)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take(32769).read_to_end(&mut bytes).ok()?;
     if bytes.len() > 32768 {
         return None;
     }
@@ -141,6 +143,11 @@ fn status_text(value: &serde_json::Value) -> Option<String> {
         return None;
     }
     let state = value.get("state")?.as_str()?;
+    // Preparation progress must never emit a final ready signal; bootstrap sends the
+    // single authoritative boot-ready signal only after final verification succeeds.
+    if state == "ready" {
+        return None;
+    }
     let detail = if state == "waiting_for_network" {
         format!(
             "Waiting for network ({}); retrying in 30s",
@@ -209,5 +216,35 @@ mod tests {
             status_text(&json!({"schema_version":2,"state":"ready"})),
             None
         );
+        assert_eq!(
+            status_text(&json!({"schema_version":1,"state":"ready"})),
+            None
+        );
+    }
+
+    #[test]
+    fn stale_status_json_before_prepare_start_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("data/media/0/carrot/models");
+        std::fs::create_dir_all(&cache).unwrap();
+        let sys = dir.path().join("sys");
+        std::fs::create_dir_all(&sys).unwrap();
+        std::fs::write(sys.join("TICI"), b"1").unwrap();
+        let status_file = cache.join("status.json");
+        std::fs::write(
+            &status_file,
+            br#"{"schema_version":1,"state":"downloading","downloaded_bytes":1,"total_bytes":2}"#,
+        )
+        .unwrap();
+        let paths = Paths {
+            repository: dir.path().to_path_buf(),
+            data: dir.path().join("data"),
+            temporary: dir.path().to_path_buf(),
+            system: sys,
+        };
+        let future = SystemTime::now() + Duration::from_secs(60);
+        assert_eq!(read_status(&paths, future), None);
+        let past = SystemTime::now() - Duration::from_secs(60);
+        assert!(read_status(&paths, past).is_some());
     }
 }

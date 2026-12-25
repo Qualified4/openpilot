@@ -206,6 +206,22 @@ impl Renderer {
                     surface.pin_mut().set_deferred_font_dir(dir);
                 }
             }
+        } else if !config.large_viewport {
+            let primary_src = resolve_source_font(&font_dir, "Pretendard-SemiBold")
+                .or_else(|| resolve_source_font(&font_dir, "KaiGenGothicKR-Bold"))
+                .and_then(|p| p.to_str().map(str::to_owned))
+                .unwrap_or_default();
+            let secondary_src = resolve_source_font(&font_dir, "unifont")
+                .and_then(|p| p.to_str().map(str::to_owned))
+                .unwrap_or_default();
+            surface.pin_mut().set_fallback_sources(
+                &primary_src,
+                40,
+                true,
+                &secondary_src,
+                16,
+                false,
+            );
         }
         let normal = match fonts.get(normal_name).copied() {
             Some(id) => id,

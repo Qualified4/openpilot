@@ -242,7 +242,7 @@ impl Spinner {
         } else {
             localize_status(&self.status, self.progress.is_some())
         };
-        let instant_done = waiting && localized_status == "준비 끝";
+        let instant_done = waiting && is_boot_ready_signal(&self.status);
 
         let target = self.progress.map_or(0.0_f64, |p| f64::from(p) / 100.0);
         let body_target = if instant_done { 1.0_f64 } else { target };
@@ -408,6 +408,7 @@ pub fn localize_status(raw: &str, has_progress: bool) -> Cow<'_, str> {
     let s = normalized.as_ref();
     match s {
         "Starting openpilot" => return Cow::Borrowed("시동 준비 중"),
+        "Starting openpilot: ready" => return Cow::Borrowed("준비 끝"),
         "Starting openpilot: checking the runtime package" => {
             return Cow::Borrowed("런타임 패키지 확인 중")
         }
@@ -429,7 +430,7 @@ pub fn localize_status(raw: &str, has_progress: bool) -> Cow<'_, str> {
         "USB eGPU model: checking" => return Cow::Borrowed("eGPU 모델 확인 중"),
         "USB eGPU model: verified model" => return Cow::Borrowed("모델 검증 완료"),
         "USB eGPU model: waiting for ignition" => return Cow::Borrowed("시동 대기 중"),
-        "USB eGPU model: ready" => return Cow::Borrowed("준비 끝"),
+        "USB eGPU model: ready" => return Cow::Borrowed("주행 모델 준비됨"),
         "Runtime update: checking release" => return Cow::Borrowed("업데이트 확인 중"),
         "Runtime update: extracting package" => return Cow::Borrowed("업데이트 압축 푸는 중"),
         "Runtime update: reusing unchanged files" => return Cow::Borrowed("기존 파일 재사용 중"),
@@ -469,6 +470,16 @@ pub fn localize_status(raw: &str, has_progress: bool) -> Cow<'_, str> {
     }
 
     Cow::Borrowed(trimmed)
+}
+
+/// Only the final boot-ready signal triggers the instant eye-open + body-fill completion animation.
+/// Intermediate model-preparation statuses (such as `USB eGPU model: ready`) do not.
+pub fn is_boot_ready_signal(raw: &str) -> bool {
+    let trimmed = text::trim(raw);
+    matches!(
+        trimmed,
+        "Starting openpilot: ready" | "Starting openpilot\nready" | "준비 끝"
+    )
 }
 
 fn mix(a: f64, b: f64, t: f64) -> f64 {
@@ -1016,7 +1027,17 @@ mod tests {
             localize_status("USB eGPU model\nDownloading 49%", false),
             "주행 모델 내려받는 중 49%"
         );
-        assert_eq!(localize_status("USB eGPU model\nready", true), "준비 끝");
+        assert_eq!(
+            localize_status("Starting openpilot: ready", true),
+            "준비 끝"
+        );
+        assert!(is_boot_ready_signal("Starting openpilot: ready"));
+        assert!(is_boot_ready_signal("Starting openpilot\nready"));
+        assert!(!is_boot_ready_signal("USB eGPU model: ready"));
+        assert_eq!(
+            localize_status("USB eGPU model: ready", true),
+            "주행 모델 준비됨"
+        );
         assert_eq!(
             localize_status(
                 "USB eGPU model\nWaiting for network (dns); retrying in 30s",
@@ -1086,7 +1107,7 @@ mod tests {
         }
         assert!(spinner.eye_progress < 0.01);
         spinner
-            .set_text("USB eGPU model: ready", cfg, &draw)
+            .set_text("Starting openpilot: ready", cfg, &draw)
             .unwrap();
         spinner.render(cfg, "no network", 0.05, &mut draw).unwrap();
         assert!(

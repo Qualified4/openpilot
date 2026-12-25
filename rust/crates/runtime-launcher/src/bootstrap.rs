@@ -25,8 +25,14 @@ use std::{
 
 fn pause(duration: Duration, stopped: &AtomicBool) {
     let until = Instant::now() + duration;
-    while !stopped.load(Ordering::Relaxed) && Instant::now() < until {
-        thread::sleep(Duration::from_millis(25));
+    while !stopped.load(Ordering::Relaxed) {
+        let Some(remaining) = until.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(25)));
     }
 }
 
@@ -539,8 +545,7 @@ fn ready(
     }
     let ready_sent_at = if !startup_failed {
         let sent_at = Instant::now();
-        spinner.update("USB eGPU model\nready");
-        spinner.is_alive().then_some(sent_at)
+        (spinner.try_update("Starting openpilot\nready") && spinner.is_alive()).then_some(sent_at)
     } else {
         None
     };
@@ -2319,13 +2324,17 @@ mod p0_4_launcher_tests {
             let log = fs::read_to_string(&events).unwrap();
             let ready_ms: i64 = log
                 .lines()
-                .find(|l| l.contains("USB eGPU model: ready"))
-                .expect("normal boot must send ready")
+                .find(|l| l.contains("Starting openpilot: ready"))
+                .expect("normal boot must send neutral boot ready")
                 .split(':')
                 .nth(1)
                 .unwrap()
                 .parse()
                 .unwrap();
+            assert!(
+                !log.contains("USB eGPU model: ready"),
+                "must not claim eGPU ready when device is absent: {log}"
+            );
             let mgr_line = log
                 .lines()
                 .find(|l| l.starts_with("MANAGER:"))
@@ -2373,7 +2382,7 @@ mod p0_4_launcher_tests {
                 let deadline = Instant::now() + Duration::from_secs(3);
                 while Instant::now() < deadline {
                     if fs::read_to_string(&ev_clone)
-                        .is_ok_and(|s| s.contains("USB eGPU model: ready"))
+                        .is_ok_and(|s| s.contains("Starting openpilot: ready"))
                     {
                         stopper.store(true, Ordering::Relaxed);
                         return;
@@ -2387,7 +2396,7 @@ mod p0_4_launcher_tests {
             handle.join().unwrap();
             let log = fs::read_to_string(&events).unwrap();
             assert!(
-                log.contains("SPINNER:USB eGPU model: ready"),
+                log.contains("SPINNER:Starting openpilot: ready"),
                 "expected ready before stop: {log}"
             );
             assert!(
@@ -2415,7 +2424,7 @@ mod p0_4_launcher_tests {
             let elapsed = t0.elapsed();
             let log = fs::read_to_string(&events).unwrap();
             assert!(
-                !log.contains("USB eGPU model: ready"),
+                !log.contains("Starting openpilot: ready") && !log.contains("USB eGPU model: ready"),
                 "failure must not send ready: {log}"
             );
             assert!(
@@ -2425,6 +2434,102 @@ mod p0_4_launcher_tests {
             assert!(
                 elapsed < Duration::from_millis(500),
                 "failure must not wait 0.5s, took {elapsed:?}"
+            );
+        }
+
+        // 5. Pipe full (spinner never reads stdin): ready write fails with WouldBlock, no 0.5s wait.
+        {
+            let (_tmp, paths, events, pid) = setup(None, 0);
+            let script = format!(
+                "#!/bin/sh\necho $$ > \"{}\"\nexec sleep 30\n",
+                pid.display(),
+            );
+            write_script(&paths.repository.join("rust/bin/openpilot-spinner"), &script);
+            let stopped = AtomicBool::new(false);
+            let digest = "0".repeat(64);
+            let lock = File::create(paths.temporary.join("boot.lock")).unwrap();
+            let mut signals = signal_hook::iterator::Signals::new([
+                signal_hook::consts::SIGTERM,
+                signal_hook::consts::SIGINT,
+            ])
+            .unwrap();
+            let mut spinner = openpilot_runtime_installer::progress::Spinner::new(
+                paths.binary("openpilot-spinner"),
+                paths.repository.clone(),
+            );
+            // Fill the non-blocking pipe completely (down to <2 bytes free) before ready() runs.
+            let chunk = "x".repeat(900);
+            for _ in 0..256 {
+                if !spinner.try_update(&chunk) {
+                    break;
+                }
+            }
+            let mut filled = false;
+            for _ in 0..1024 {
+                if !spinner.try_update("x") {
+                    filled = true;
+                    break;
+                }
+            }
+            assert!(filled, "expected stalled spinner pipe to fill completely");
+            let t0 = Instant::now();
+            ready(&paths, &lock, &stopped, &mut signals, Some(digest), &mut spinner).unwrap();
+            let elapsed = t0.elapsed();
+            let log = fs::read_to_string(&events).unwrap();
+            assert!(
+                log.contains("SPINNER_ALIVE=0"),
+                "stalled spinner must still be hidden before manager: {log}"
+            );
+            assert!(
+                elapsed < Duration::from_millis(350),
+                "pipe-full ready write must not wait 0.5s, took {elapsed:?}"
+            );
+        }
+
+        // 6. pause() sleeps only remaining time on final tick (no 25ms overshoot).
+        {
+            let stopped = AtomicBool::new(false);
+            let t0 = Instant::now();
+            pause(Duration::from_millis(30), &stopped);
+            let elapsed = t0.elapsed();
+            assert!(
+                elapsed >= Duration::from_millis(28) && elapsed < Duration::from_millis(48),
+                "pause(30ms) overshot: {elapsed:?}"
+            );
+        }
+
+        // 7. Stale status.json with state=ready from previous boot + prepare failure:
+        // must never emit ready to spinner, and must pass FAILED=1 to manager.
+        {
+            let (_tmp, paths, events, pid) = setup(None, 0);
+            fs::write(paths.system.join("TICI"), b"1").unwrap();
+            let cache = paths.data.join("media/0/carrot/models");
+            fs::create_dir_all(&cache).unwrap();
+            fs::write(
+                cache.join("status.json"),
+                br#"{"schema_version":1,"state":"ready"}"#,
+            )
+            .unwrap();
+            write_script(
+                &paths.repository.join("rust/bin/openpilot-usbgpu-model"),
+                "#!/bin/sh\ncase \"$1\" in\n  --freeze-boot|--present) exit 0 ;;\n  --prepare-for-startup) sleep 0.4; exit 1 ;;\n  --boot) exit 0 ;;\n  *) exit 0 ;;\nesac\n",
+            );
+            let script = format!(
+                "#!/bin/sh\necho $$ > \"{}\"\nwhile IFS= read -r line; do\n  echo \"SPINNER:$line\" >> \"{}\"\ndone\n",
+                pid.display(),
+                events.display(),
+            );
+            write_script(&paths.repository.join("rust/bin/openpilot-spinner"), &script);
+            let stopped = AtomicBool::new(false);
+            run_ready(&paths, &stopped);
+            let log = fs::read_to_string(&events).unwrap();
+            assert!(
+                !log.contains("ready"),
+                "stale status.json ready must never be forwarded during failing prepare:\n{log}"
+            );
+            assert!(
+                log.contains("SPINNER_ALIVE=0:FAILED=1"),
+                "manager must receive FAILED=1:\n{log}"
             );
         }
     }
