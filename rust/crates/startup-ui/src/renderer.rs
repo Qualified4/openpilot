@@ -131,34 +131,57 @@ impl Renderer {
             !spinner && matches!(language.as_str(), "ja" | "zh-CHS" | "zh-CHT" | "th");
         let mut fonts = HashMap::new();
         let mut loaded = Vec::new();
-        let names = if spinner {
-            vec![normal_name, "Pretendard-SemiBold"]
-        } else {
-            let mut list = vec![
-                normal_name,
-                "Inter-Medium",
-                "Inter-Bold",
-                "Inter-SemiBold",
-                "Pretendard-SemiBold",
-                "Inter-Regular",
-                "KaiGenGothicKR-Bold",
-            ];
-            if load_unifont_eager {
-                list.push("unifont");
-            }
-            list
-        };
-        for name in names {
-            if fonts.contains_key(name) {
-                continue;
-            }
-            match load_font_with_fallback(surface.pin_mut(), &font_dir, name) {
-                Ok(font) => {
-                    fonts.insert(name, font.id);
-                    loaded.push((name, font));
+        if spinner && !config.large_viewport {
+            for (name, size, korean) in [
+                (normal_name, 40, false),
+                ("Inter-Bold", 64, false),
+                ("Pretendard-SemiBold", 40, true),
+            ] {
+                if fonts.contains_key(name) {
+                    continue;
                 }
-                Err(error) => {
-                    eprintln!("Font {name} unavailable, using safe fallback: {error}");
+                match load_mici_spinner_font(surface.pin_mut(), &font_dir, name, size, korean)
+                    .or_else(|_| load_font_with_fallback(surface.pin_mut(), &font_dir, name))
+                {
+                    Ok(font) => {
+                        fonts.insert(name, font.id);
+                        loaded.push((name, font));
+                    }
+                    Err(error) => {
+                        eprintln!("Font {name} unavailable, using safe fallback: {error}");
+                    }
+                }
+            }
+        } else {
+            let names = if spinner {
+                vec![normal_name, "Pretendard-SemiBold"]
+            } else {
+                let mut list = vec![
+                    normal_name,
+                    "Inter-Medium",
+                    "Inter-Bold",
+                    "Inter-SemiBold",
+                    "Pretendard-SemiBold",
+                    "Inter-Regular",
+                    "KaiGenGothicKR-Bold",
+                ];
+                if load_unifont_eager {
+                    list.push("unifont");
+                }
+                list
+            };
+            for name in names {
+                if fonts.contains_key(name) {
+                    continue;
+                }
+                match load_font_with_fallback(surface.pin_mut(), &font_dir, name) {
+                    Ok(font) => {
+                        fonts.insert(name, font.id);
+                        loaded.push((name, font));
+                    }
+                    Err(error) => {
+                        eprintln!("Font {name} unavailable, using safe fallback: {error}");
+                    }
                 }
             }
         }
@@ -190,7 +213,11 @@ impl Renderer {
         };
         let medium = *fonts.get("Inter-Medium").unwrap_or(&normal);
         let pretendard = *fonts.get("Pretendard-SemiBold").unwrap_or(&normal);
-        let display = fonts.get("KaiGenGothicKR-Bold").copied();
+        let display = if spinner && !config.large_viewport {
+            fonts.get("Pretendard-SemiBold").copied()
+        } else {
+            fonts.get("KaiGenGothicKR-Bold").copied()
+        };
         let mut renderer = Self {
             texture_releases: Rc::default(),
             resource_releases: Rc::default(),
@@ -212,12 +239,16 @@ impl Renderer {
             track: None,
             _thread: PhantomData,
         };
-        if spinner {
+        if spinner && config.large_viewport {
             let size = crate::number::integer(config.spinner().texture)?;
-            renderer.comma =
-                Some(renderer.load_texture(&assets.join("img_spinner_comma.png"), size, false)?);
-            renderer.track =
-                Some(renderer.load_texture(&assets.join("img_spinner_track.png"), size, true)?);
+            match renderer.load_texture(&assets.join("img_spinner_comma.png"), size, false) {
+                Ok(id) => renderer.comma = Some(id),
+                Err(error) => eprintln!("Spinner logo unavailable, continuing boot: {error}"),
+            }
+            match renderer.load_texture(&assets.join("img_spinner_track.png"), size, true) {
+                Ok(id) => renderer.track = Some(id),
+                Err(error) => eprintln!("Spinner track unavailable, continuing boot: {error}"),
+            }
         }
         Ok(renderer)
     }
@@ -226,7 +257,9 @@ mod assets;
 mod fonts;
 mod frame;
 mod paint;
-use fonts::{load_font_with_fallback, report_fonts, resolve_source_font};
+use fonts::{
+    load_font_with_fallback, load_mici_spinner_font, report_fonts, resolve_source_font,
+};
 use paint::convert;
 
 mod camera;

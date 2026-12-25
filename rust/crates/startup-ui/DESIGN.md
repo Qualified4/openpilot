@@ -1,8 +1,21 @@
 # Startup UI source contract
 
-The unchanged `openpilot/system/ui/{spinner,text}.py` and their application,
-scroll-panel, Widget and Button implementations are the visual reference. This
-is a native port, not a redesign. Web/React/Lighthouse and external design-gallery
+For large viewports (`tici`/`tizi`, `BIG=1`) and `TextWindow`, the unchanged
+`openpilot/system/ui/{spinner,text}.py` and their application, scroll-panel,
+Widget and Button implementations remain the visual reference.
+
+For the `mici` (536×240) boot spinner, the layout uses the approved Cavin fill
+boot design ("캐빈이 채워져요"): the Cavin mark on the left (`118,118`, scale
+`1.75`) fills from bottom to top in orange (`#ffb066`–`#f4772a`) over a dark
+brown base (`#2a1a10`, stroke `#6b3d1c`) with always-visible sprout leaves,
+face plate, and mint eyes that grow with progress and blink once complete. The
+legacy rotating green ring is removed on `mici`. Right-column text shows
+`Cavin` (50 bold), `Pilot` (26), localized Korean boot status (19, wrapped up
+to two lines inside `x 224–516` with `...` overflow truncation; unknown strings
+pass through verbatim and error details are never dropped), and percentage (17,
+only while progress is active and below 100%). The network label sits at top
+right (`516,26`, right-aligned, 15, `#9a9a9a`), mapping `no network` to
+`네트워크 없음`. Web/React/Lighthouse and external design-gallery
 recommendations do not apply to this existing raylib surface.
 
 ## Layout and tokens
@@ -40,7 +53,10 @@ copies are dropped, so ImageDrawText must not be used with these fonts. The "Fon
 textures:" log line names the path and size of each font and the result of that check. Source glyph sets: ASCII32..126 for ordinary fonts, plus Hangul
 AC00..D7A3 and Han4E00..9FFF/3400..4DBF for DISPLAY/UNIFONT. Raster sizes200,
 DISPLAY48, UNIFONT16. Generate mipmaps/trilinear filtering except UNIFONT.
-Spinner loads NORMAL+Pretendard only; TextWindow loads source font weights.
+Spinner loads NORMAL+Pretendard on large viewports, and adds Inter-Bold and
+KaiGenGothicKR-Bold on `mici` for the Cavin title and Korean boot status;
+TextWindow loads source font weights. Missing fonts or images fall back safely
+so boot is never blocked.
 Font fallback uses DISPLAY only for th/zh-CHT/zh-CHS/ko/ja and if loaded.
 Assets and fonts remain original licensed external files; no substituted artwork.
 

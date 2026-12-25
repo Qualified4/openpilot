@@ -40,6 +40,7 @@ impl Renderer {
     pub fn font_for_text(&self, font: Font, text: &str) -> Font {
         if font != Font::NormalRaw
             && font != Font::PretendardRaw
+            && font != Font::BoldRaw
             && font != Font::Unifont
             && use_display(self.fallback, self.display.is_some(), text)
         {
@@ -55,6 +56,7 @@ impl Renderer {
         match font {
             Font::NormalRaw => self.normal,
             Font::PretendardRaw => self.pretendard,
+            Font::BoldRaw => self.fonts.get("Inter-Bold").copied().unwrap_or(self.normal),
             Font::Normal => {
                 if self.fallback {
                     self.display.unwrap_or(self.normal)
@@ -378,6 +380,38 @@ pub(super) fn report_fonts(surface: &ffi::Surface, fonts: &[(&str, LoadedFont)])
         total as f64 / f64::from(1 << 20),
         surface.alpha_check_result()
     );
+}
+
+pub(super) fn load_mici_spinner_font(
+    surface: Pin<&mut ffi::Surface>,
+    root: &Path,
+    name: &str,
+    size: i32,
+    include_korean: bool,
+) -> Result<LoadedFont, Error> {
+    let Some(source) = resolve_source_font(root, name) else {
+        return load_font_with_fallback(surface, root, name);
+    };
+    let mut points: Vec<i32> = (32..127).collect();
+    if include_korean {
+        const BOOT_KO: &str = "네트워크없음시동준비중런타임패키지확인각업데이트새버전시작주행모델목록내려받는검증완료대기초후재시도압축푸는기존파일사용실패미적용현재실행끝연결오류경고복구잠시만기다려주세요캐빈채워져요변경불가초기화저장읽기쓰기장치부팅화면로딩진행률가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허고노도로모보소오조초코토포호구누두루무부수우주추쿠투푸후그느드르므브스으즈츠크트프흐기니디리미비시이지치키티피히…·–";
+        points.extend(BOOT_KO.chars().map(|c| c as i32));
+    }
+    points.sort_unstable();
+    points.dedup();
+    let source_str = source
+        .to_str()
+        .ok_or(Error::Contract("font path is not UTF-8"))?;
+    match surface.font(source_str, size, &points, false, true) {
+        Ok(id) => Ok(LoadedFont {
+            id,
+            method: "subset",
+        }),
+        Err(error) => {
+            eprintln!("Compact spinner font {name} failed ({error}), falling back");
+            Err(error.into())
+        }
+    }
 }
 
 pub(super) fn load_font_with_fallback(

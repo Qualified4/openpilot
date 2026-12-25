@@ -60,6 +60,28 @@ impl Draw for Renderer {
             .rounded(convert(rect), roundness, color, false);
         Ok(())
     }
+    fn rounded_segments(
+        &mut self,
+        rect: Rect,
+        roundness: f32,
+        segments: i32,
+        color: u32,
+        border: bool,
+    ) -> Result<(), Error> {
+        Renderer::rounded_segments(self, rect, roundness, segments, color, border);
+        Ok(())
+    }
+    fn rounded_outline(
+        &mut self,
+        rect: Rect,
+        style: crate::draw::RoundedOutline,
+    ) -> Result<(), Error> {
+        Renderer::rounded_outline(self, rect, style);
+        Ok(())
+    }
+    fn colored_triangles(&mut self, points: &[Point], colors: &[u32]) -> Result<(), Error> {
+        Renderer::colored_triangles(self, points, colors)
+    }
     fn border(&mut self, rect: Rect, roundness: f32, color: u32) -> Result<(), Error> {
         self.surface
             .pin_mut()
@@ -73,8 +95,9 @@ impl Draw for Renderer {
         origin: Point,
         rotation: f32,
     ) -> Result<(), Error> {
-        let texture = if track { self.track } else { self.comma }
-            .ok_or(Error::Contract("spinner texture not loaded"))?;
+        let Some(texture) = (if track { self.track } else { self.comma }) else {
+            return Ok(());
+        };
         Ok(self.surface.pin_mut().draw_texture(
             texture,
             convert(rect),

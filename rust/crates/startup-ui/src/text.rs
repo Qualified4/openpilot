@@ -13,6 +13,8 @@ pub enum Font {
     Regular,
     /// Use Pretendard SemiBold without locale-based display font substitution.
     PretendardRaw,
+    /// Use Inter Bold without locale-based display font substitution.
+    BoldRaw,
 }
 pub trait Measure {
     fn resolve_font(&self, font: Font, _text: &str) -> Font {
@@ -113,6 +115,103 @@ pub fn fit_single_line(text: &str, size: f32, width: f32, measure: &impl Measure
     }
     let prefix: String = chars[..low].iter().collect();
     format!("{}...", prefix.trim_end_matches(whitespace))
+}
+
+/// Fits text into at most two lines within `width`, truncating the second line with `...`.
+pub fn fit_two_lines(
+    text: &str,
+    font: Font,
+    size: f32,
+    width: f32,
+    measure: &impl Measure,
+) -> Vec<String> {
+    let normalized = text
+        .split(whitespace)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+    if measure.measure(font, &normalized, size, 0.0).x <= width {
+        return vec![normalized];
+    }
+
+    // Build line 1 by greedy word fit, falling back to character split if the first word overflows.
+    let mut line1 = String::new();
+    let mut rest_start = 0;
+    let words: Vec<(usize, &str)> = {
+        let mut out = Vec::new();
+        let mut idx = 0;
+        for word in normalized.split(' ') {
+            out.push((idx, word));
+            idx += word.len() + 1;
+        }
+        out
+    };
+    for (i, (start, word)) in words.iter().enumerate() {
+        let candidate = if line1.is_empty() {
+            (*word).to_owned()
+        } else {
+            format!("{line1} {word}")
+        };
+        if measure.measure(font, &candidate, size, 0.0).x <= width {
+            line1 = candidate;
+            rest_start = (*start + word.len()).min(normalized.len());
+            if rest_start < normalized.len() && normalized.as_bytes()[rest_start] == b' ' {
+                rest_start += 1;
+            }
+        } else if i == 0 {
+            let chars: Vec<(usize, char)> = normalized.char_indices().collect();
+            let (mut low, mut high) = (1, chars.len());
+            while low < high {
+                let mid = (low + high).div_ceil(2);
+                let byte_end = if mid < chars.len() {
+                    chars[mid].0
+                } else {
+                    normalized.len()
+                };
+                if measure.measure(font, &normalized[..byte_end], size, 0.0).x <= width {
+                    low = mid;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            let byte_end = if low < chars.len() {
+                chars[low].0
+            } else {
+                normalized.len()
+            };
+            line1 = normalized[..byte_end].trim_end_matches(whitespace).to_owned();
+            rest_start = byte_end;
+            break;
+        } else {
+            break;
+        }
+    }
+
+    let rest = normalized[rest_start..].trim_start_matches(whitespace);
+    if rest.is_empty() {
+        return vec![line1];
+    }
+    if measure.measure(font, rest, size, 0.0).x <= width {
+        return vec![line1, rest.to_owned()];
+    }
+    let chars: Vec<_> = rest.chars().collect();
+    let (mut low, mut high) = (0, chars.len());
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        let prefix: String = chars[..mid].iter().collect();
+        let candidate = format!("{}...", prefix.trim_end_matches(whitespace));
+        if measure.measure(font, &candidate, size, 0.0).x <= width {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    let prefix: String = chars[..low].iter().collect();
+    let line2 = format!("{}...", prefix.trim_end_matches(whitespace));
+    vec![line1, line2]
 }
 
 /// Source emoji pattern treats adjacent matching code points as one measured cluster.
