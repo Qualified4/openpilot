@@ -494,6 +494,7 @@ pub struct Rig {
     /// Five gauge boundaries, from joined (0) to fully separated (1).
     pub dm_gaps: [GaugeGap; 5],
     pub wind_dir: f32,
+    pub cabin_wind: crate::wind::WindState,
     pub grip_time: f32,
     /// Seconds since the number started handing back to the eyes (drives the small confirm sparkle).
     pub confirm_time: f32,
@@ -549,6 +550,7 @@ impl Rig {
             targets: Targets::default(),
             dm_gaps: [GaugeGap::settled(true); 5],
             wind_dir: 1.0,
+            cabin_wind: crate::wind::WindState::new(),
             grip_time: 0.0,
             confirm_time: 9.0,
             warning_glide: false,
@@ -575,6 +577,7 @@ impl Rig {
         self.life = Life::new();
         self.lag.reset();
         self.life_recent = 0.0;
+        self.cabin_wind.reset();
         // whatever life left on the lid springs, a warning on the next frame shows its own eyes
         self.snap_warning = true;
     }
@@ -1095,6 +1098,7 @@ impl Rig {
         if targets.wind_dir != 0.0 {
             self.wind_dir = targets.wind_dir;
         }
+        self.cabin_wind.update(dt, targets.wind);
         let k = 1.0 - exp(-dt * 8.0);
         // a number shrinking back into the eyes keeps the colour it was shown in (the scene's colour
         // target falls back to white as soon as the number is released)

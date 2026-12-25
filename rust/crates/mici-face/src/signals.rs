@@ -235,6 +235,8 @@ pub struct Signals {
     pub gear: Gear,
     pub standstill: bool,
     pub v_ego: f32,
+    /// Instrument-cluster speed (`carState.vEgoCluster`) in m/s; `0.0` when unavailable.
+    pub v_ego_cluster: f32,
     pub a_ego: f32,
     pub car_fresh: bool,
     pub yaw_rate: Option<f32>,
@@ -330,6 +332,23 @@ pub struct Signals {
 }
 
 impl Signals {
+    /// Speed shown on the display (cluster speed when present, else `v_ego`), in km/h.
+    /// Returns `None` when the signal is stale or non-finite.
+    pub fn display_speed_kph(&self) -> Option<f32> {
+        if !self.car_fresh {
+            return None;
+        }
+        let mps = if self.v_ego_cluster.is_finite() && self.v_ego_cluster > 0.0 {
+            self.v_ego_cluster
+        } else if self.v_ego.is_finite() && self.v_ego >= 0.0 {
+            self.v_ego
+        } else {
+            return None;
+        };
+        let kph = mps * 3.6;
+        kph.is_finite().then_some(kph)
+    }
+
     /// A missing or ambiguous blinker supplies no direction.
     pub(crate) fn blinker_side(&self) -> i8 {
         i8::from(self.right_blinker) - i8::from(self.left_blinker)
@@ -394,6 +413,7 @@ impl Signals {
         gear: Gear::Other,
         standstill: false,
         v_ego: 0.0,
+        v_ego_cluster: 0.0,
         a_ego: 0.0,
         car_fresh: false,
         yaw_rate: None,
@@ -503,6 +523,7 @@ impl Signals {
             }
         };
         fix(&mut self.v_ego, 0.0);
+        fix(&mut self.v_ego_cluster, 0.0);
         fix(&mut self.a_ego, 0.0);
         fix(&mut self.steering_deg, 0.0);
         fix(&mut self.v_cruise, 0.0);

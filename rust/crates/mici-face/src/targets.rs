@@ -323,6 +323,8 @@ pub struct Targets {
     pub life: LifeCue,
     /// Which script owns the eyes this frame, if any.
     pub variation: Option<crate::variation::Variation>,
+    /// High-speed cabin wind inputs.
+    pub wind: crate::wind::WindInput,
 }
 
 impl Targets {
@@ -416,6 +418,7 @@ impl Default for Targets {
             halo_col: None,
             life: LifeCue::default(),
             variation: None,
+            wind: crate::wind::WindInput::default(),
         }
     }
 }
@@ -2746,6 +2749,47 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
     {
         x.o.gear = b'R';
     }
+    let speed_kph = s.display_speed_kph();
+    let wind_scene_ok = scene.layer() > Layer::P1
+        && x.o.sleep.is_none()
+        && !matches!(
+            scene,
+            Scene::Sleep
+                | Scene::Boot
+                | Scene::Update
+                | Scene::Calib
+                | Scene::Recalib
+                | Scene::RebootReq
+                | Scene::Stop
+                | Scene::Hold
+                | Scene::GearP
+                | Scene::GearR
+                | Scene::ParkProximity
+                | Scene::ParkClear
+                | Scene::ParkWake
+                | Scene::TouchWake
+        );
+    let lateral = match s.yaw_rate {
+        Some(yaw) if s.car_fresh && !s.standstill && (s.v_ego * yaw).is_finite() => s.v_ego * yaw,
+        _ => 0.0,
+    };
+    x.o.wind = crate::wind::WindInput {
+        allowed: s.started
+            && s.car_fresh
+            && !s.standstill
+            && s.gear != Gear::Reverse
+            && s.gear != Gear::Park
+            && wind_scene_ok
+            && speed_kph.is_some(),
+        speed_kph: speed_kph.unwrap_or(0.0),
+        accel_mps2: if s.car_fresh && s.a_ego.is_finite() {
+            s.a_ego
+        } else {
+            0.0
+        },
+        lateral_mps2: lateral,
+        hard_active: x.o.props[p::WIND] > 0.0,
+    };
 }
 
 fn smootherstep(x: f32) -> f32 {

@@ -126,6 +126,7 @@ fn car(s: &mut Signals, sm: &State) -> Result<bool, crate::Error> {
     };
     s.standstill = cs.get_standstill();
     s.v_ego = cs.get_v_ego();
+    s.v_ego_cluster = cs.get_v_ego_cluster();
     s.a_ego = cs.get_a_ego();
     s.car_fresh = sm
         .topic("carState")

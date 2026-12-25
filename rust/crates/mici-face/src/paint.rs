@@ -1702,11 +1702,14 @@ impl Default for Painter {
 
 impl Painter {
     pub fn new() -> Self {
+        let mut mesh = EyeMesh::default();
+        mesh.points.reserve(2048);
+        mesh.colors.reserve(2048);
         Self {
             gpu: gpu::Icons::default(),
             arrows: None,
             bsd: bsd::Lines::default(),
-            mesh: EyeMesh::default(),
+            mesh,
             last_blink: 1.0,
             eye_breath: 0.0,
             turn: (Turn::default(), 0.0),
@@ -1990,6 +1993,117 @@ impl Painter {
         Ok(())
     }
 
+    /// Batches all high-speed cabin wind streaks into one vertex-coloured mesh (zero per-frame alloc).
+    fn paint_cabin_wind(
+        &mut self,
+        pen: &mut Pen<'_>,
+        rig: &Rig,
+        frame: crate::wind::WindFrame,
+        eye_x: f32,
+        eye_y: f32,
+        dim_corner: bool,
+    ) -> Result<(), Error> {
+        use crate::wind::{curve_seeds, main_seeds, num_dim, StreakParams, StreakSeed, WIND_RGB};
+        const N: usize = 10;
+        const CAP_SEGS: usize = 4;
+
+        self.mesh.points.clear();
+        self.mesh.colors.clear();
+
+        let mut push_streak = |angle: f32, side: f32, seed: StreakSeed, p: f32, a0: f32| {
+            let Some(st) = StreakParams::eval(frame, angle, side, seed, p, a0, eye_x, eye_y) else {
+                return;
+            };
+            let mut center = [(0.0_f32, 0.0_f32); N + 1];
+            for (j, slot) in center.iter_mut().enumerate() {
+                let v = st.r + st.len * (j as f32 / N as f32);
+                *slot = st.point_at(frame, v);
+            }
+            let mut tangents = [(1.0_f32, 0.0_f32); N + 1];
+            for j in 0..=N {
+                let (ax, ay) = center[j.saturating_sub(1)];
+                let (bx, by) = center[(j + 1).min(N)];
+                let dx = bx - ax;
+                let dy = by - ay;
+                let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+                tangents[j] = (dx / len, dy / len);
+            }
+            let mut prev_a = Point::default();
+            let mut prev_b = Point::default();
+            let mut prev_col = 0_u32;
+            let mut head_col = 0_u32;
+            for j in 0..=N {
+                let (px, py) = center[j];
+                let (tx, ty) = tangents[j];
+                let nx = -ty * st.half_w;
+                let ny = tx * st.half_w;
+                let pa = pen.pt(px + nx, py + ny);
+                let pb = pen.pt(px - nx, py - ny);
+                let u = j as f32 / N as f32;
+                let dim = if dim_corner { num_dim(px, py) } else { 1.0 };
+                let col = rgba(WIND_RGB, st.alpha * u * dim);
+                if j > 0 {
+                    for (pt, c) in [
+                        (prev_a, prev_col),
+                        (pa, col),
+                        (prev_b, prev_col),
+                        (prev_b, prev_col),
+                        (pa, col),
+                        (pb, col),
+                    ] {
+                        self.mesh.points.push(pt);
+                        self.mesh.colors.push(c);
+                    }
+                }
+                prev_a = pa;
+                prev_b = pb;
+                prev_col = col;
+                head_col = col;
+            }
+            // Rounded head cap (4-segment semicircle fan, matching front-facing winding).
+            let (hx, hy) = center[N];
+            let (tx, ty) = tangents[N];
+            let (nx, ny) = (-ty, tx);
+            let hpt = pen.pt(hx, hy);
+            let cap_pt = |k: usize| {
+                let th = PI * (k as f32 / CAP_SEGS as f32);
+                let (c, s) = (cos(th), sin(th));
+                pen.pt(
+                    hx + (nx * c + tx * s) * st.half_w,
+                    hy + (ny * c + ty * s) * st.half_w,
+                )
+            };
+            let mut q0 = cap_pt(0);
+            for k in 1..=CAP_SEGS {
+                let q1 = cap_pt(k);
+                for pt in [hpt, q0, q1] {
+                    self.mesh.points.push(pt);
+                    self.mesh.colors.push(head_col);
+                }
+                q0 = q1;
+            }
+        };
+
+        let main = main_seeds();
+        for seed in main {
+            let side = if seed.index % 2 == 1 { 1.0 } else { -1.0 };
+            let q = ((seed.index >> 1) as f32 + 0.5) / 6.0;
+            let an = (q - 0.5) * 2.1 + (seed.a - 0.5) * 0.2;
+            push_streak(an, side, seed, rig.cabin_wind.phase_main[seed.index], 1.0);
+        }
+        let m = frame.perspective.m;
+        if m > 0.02 {
+            let curve = curve_seeds();
+            for seed in curve {
+                let up = if seed.index % 2 == 1 { 1.0 } else { -1.0 };
+                let an = up
+                    * (PI * 0.5 + ((seed.index >> 1) as f32 - 3.0) * 0.2 + (seed.a - 0.5) * 0.15);
+                push_streak(an, 1.0, seed, rig.cabin_wind.phase_curve[seed.index], m);
+            }
+        }
+        pen.mesh(&self.mesh.points, &self.mesh.colors)
+    }
+
     /// Draws the whole face. `clock` is a free-running time for idle motion (breathing, blinking,
     /// pulses); scene timing comes from the rig's targets. `yoke` is the uploaded 01F texture, if any.
     #[allow(clippy::too_many_lines)]
@@ -2070,6 +2184,20 @@ impl Painter {
         } else {
             1.0 - ease((nm - 0.36) / 0.24)
         };
+
+        // ---- high-speed cabin wind streaks (behind eyes, digits, and HUD) ----
+        {
+            let wind_frame = rig.cabin_wind.frame();
+            if wind_frame.k > 0.003 {
+                let ea = 0.56_f32;
+                let hr = (sep * 0.5) / sin(ea);
+                let yaw = clamp(gx / 58.0, -0.78, 0.78);
+                let pitch = clamp(gy / 60.0, -0.45, 0.45);
+                let eye_cx = pivot.0 + (v(F::Sx) + v(F::Jx) + hr * sin(yaw) * cos(ea)) * scale;
+                let eye_cy = pivot.1 + (84.0 * sin(pitch) - 40.0) * scale;
+                self.paint_cabin_wind(pen, rig, wind_frame, eye_cx, eye_cy, a(p::SPD) > 0.01)?;
+            }
+        }
 
         // ---- speed streaks (hard acceleration up, hard braking down) ----
         if a(p::WIND) > 0.01 {

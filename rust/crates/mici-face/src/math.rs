@@ -12,6 +12,22 @@ pub fn exp(x: f32) -> f32 {
 pub fn atan2(y: f32, x: f32) -> f32 {
     f64::from(y).atan2(f64::from(x)) as f32
 }
+pub fn pow(x: f32, y: f32) -> f32 {
+    f64::from(x).powf(f64::from(y)) as f32
+}
+/// Hyperbolic tangent via `exp` (f64) so no `tanhf` / `tanh` dynsym is added.
+pub fn tanh(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let e = exp(-2.0 * x.abs());
+    let m = (1.0 - e) / (1.0 + e);
+    if x < 0.0 {
+        -m
+    } else {
+        m
+    }
+}
 /// NaN-safe clamp: NaN becomes `lo`.
 pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
     if x.is_nan() {

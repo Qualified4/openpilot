@@ -19,6 +19,7 @@ pub mod scene;
 pub mod signals;
 pub mod targets;
 pub mod variation;
+pub mod wind;
 pub mod yoke;
 mod yoke_data;
 
