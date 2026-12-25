@@ -395,7 +395,7 @@ impl NavMap {
             draw.circle(ego, 12., color(30, 120, 255, 255))?;
         }
         let status = if !self.has_token {
-            Some("Mapbox token needed (Carrot Web)")
+            Some("Mapbox token needed (Cavin Web)")
         } else if pose.is_none() {
             Some("Waiting for position")
         } else if drawn == 0 {

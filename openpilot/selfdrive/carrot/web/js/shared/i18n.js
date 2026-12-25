@@ -220,14 +220,14 @@ maybeMigrateLegacyWebLanguage();
 function renderUIText() {
   const s = UI_STRINGS[LANG];
   if (!s) return;
-  document.title = "CarrotPilot";
+  document.title = "Cavin Pilot";
 
   // Nav bar (nested spans — set last child text)
   for (const element of document.querySelectorAll("[data-nordic-text]")) {
     element.textContent = getUIText(element.dataset.nordicText, element.textContent);
   }
   setNavText("btnTerminal", s.terminal);
-  setText("carrotTitle", "CarrotPilot");
+  setText("carrotTitle", "Cavin Pilot");
 
   // Car Select
   setText("carTitle", s.car_select);
@@ -238,7 +238,7 @@ function renderUIText() {
   // Setting
   setText("settingTitleText", s.setting);
   setText("settingTabDeviceLabel", getUIText("setting_tab_device", "Device"));
-  setText("settingTabCarrotLabel", getUIText("setting_tab_carrot", "CarrotPilot"));
+  setText("settingTabCarrotLabel", getUIText("setting_tab_carrot", "Cavin Pilot"));
   setText("btnBackGroups", s.back);
   setText("groupsTitle", s.groups);
   setText("itemsTitle", s.items);

@@ -507,7 +507,7 @@ async function refreshNordicHome({ full = false } = {}) {
   const hero = document.getElementById("nordicHero");
   hero.dataset.drive = !online ? "offline" : ["1", "true"].includes(on) ? "onroad" : ["1", "true"].includes(off) ? "offroad" : "online";
   hero.dataset.egpu = modelStatus?.active ? "active" : "off";
-  const carName = resolveCurrentCarLabel(values) || "CarrotPilot";
+  const carName = resolveCurrentCarLabel(values) || "Cavin Pilot";
   const parts = carName.match(/^(.+?)\s+(20\d\d[–-]\d{2,4})$/);
   document.getElementById("nordicCarName").textContent = parts?.[1] || carName;
   if (parts) {

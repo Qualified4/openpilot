@@ -122,7 +122,7 @@ impl Widget for CarrotWeb {
                 font: Font::Bold,
                 color: openpilot_ui_framework::draw::WHITE,
                 horizontal: Horizontal::Left,
-                ..Label::new("Carrot Web", (38.0 * scale).trunc())
+                ..Label::new("Cavin Web", (38.0 * scale).trunc())
             },
         )?;
         let address = self

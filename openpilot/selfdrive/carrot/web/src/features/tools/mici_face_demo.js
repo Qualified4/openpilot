@@ -301,7 +301,7 @@ function renderCardMarkup() {
   return `
     <h3 class="mici-face-demo__head">
       <button id="btnMiciFaceDemoToggle" type="button" class="mici-face-demo__toggle" aria-expanded="false" aria-controls="miciFaceDemoBody">
-        <span id="miciFaceDemoTitle">로봇 페이스 시연</span>
+        <span id="miciFaceDemoTitle">캐빈 시연</span>
         <span class="mici-face-demo__chevron" aria-hidden="true"></span>
       </button>
     </h3>
@@ -448,7 +448,7 @@ export function mountFaceDemo(root, options = {}) {
       if (action === "stop") {
         setActiveChip("");
         setStatus("시연 종료됨");
-        notifyToast("로봇 페이스 시연을 종료했습니다", "info", 1500);
+        notifyToast("캐빈 시연을 종료했습니다", "info", 1500);
       } else {
         const meta = ACTION_META.get(action);
         const label = meta?.label || action;

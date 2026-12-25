@@ -133,7 +133,7 @@ impl Permissions {
         let digest = digest(token);
         if self.grants.get(&digest).map(String::as_str) != Some(origin) {
             return Err(Fault::Permission(
-                "Enable setting access in this Carrot Web connection first".into(),
+                "Enable setting access in this Cavin Web connection first".into(),
             ));
         }
         Ok(digest)

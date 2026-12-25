@@ -44,7 +44,7 @@ export async function revokeSettingAccess() {
 export function mountSettingAccess(container) {
   refreshCredential();
   const section = document.createElement('section'), help = document.createElement('p');
-  help.textContent = t('settings_help', 'Phone voice reads and changes settings directly on this Carrot Web device. Say one setting and an in-range value to apply it. Park and disengage before granting access for the first time. To use ChatGPT, also authorize setting access in its connection. That route sends the current value and result to ChatGPT and the relay.');
+  help.textContent = t('settings_help', 'Phone voice reads and changes settings directly on this Cavin Web device. Say one setting and an in-range value to apply it. Park and disengage before granting access for the first time. To use ChatGPT, also authorize setting access in its connection. That route sends the current value and result to ChatGPT and the relay.');
   const button = document.createElement('button'), result = document.createElement('p');
   button.type = 'button'; button.className = 'btn'; result.setAttribute('role', 'status');
   const render = () => { button.textContent = credential ? t('settings_disable', 'Revoke setting access') : t('settings_enable', 'Allow setting reads and changes'); };
@@ -90,7 +90,7 @@ export async function executeSettingCommand(command) {
   refreshCredential();
   let result;
   try {
-    if (!credential) throw new Error(t('settings_required', 'Allow setting access in Carrot Web Tools > ChatGPT assistant first.'));
+    if (!credential) throw new Error(t('settings_required', 'Allow setting access in Cavin Web Tools > ChatGPT assistant first.'));
     const response = await local('execute', { command });
     const { ok, ...value } = response;
     result = value;

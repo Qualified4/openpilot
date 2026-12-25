@@ -71,7 +71,7 @@ async function openNaverMap(id, expiresAt) {
   });
 }
 export async function openToolPanel(action) {
-  if (document.hidden) throw new Error('Keep Carrot Web visible');
+  if (document.hidden) throw new Error('Keep Cavin Web visible');
   if (document.querySelector('.app-dialog:not([hidden]), dialog[open]')) throw new Error('Close the current dialog first');
   if (action !== 'tools' && action !== 'egpu' && !Object.hasOwn(toolPanelButtons, action)) throw new Error('Unknown Tools panel');
   globalThis.showPage('tools', true);
@@ -97,7 +97,7 @@ export async function executeToolsCommand(command) {
   if (completed?.id === command.id) return completed;
   let result;
   try {
-    if (!credential) throw new Error(t('tools_required', 'Allow Tools access in Carrot Web > Tools > ChatGPT assistant first.'));
+    if (!credential) throw new Error(t('tools_required', 'Allow Tools access in Cavin Web > Tools > ChatGPT assistant first.'));
     const { ok, ...value } = await local('execute', { command });
     result = value;
     if (result.status === 'open_requested') result = { ...result, status: result.action === 'naver_map' ? await openNaverMap(command.id, command.expires_at) : await openToolPanel(result.action) };

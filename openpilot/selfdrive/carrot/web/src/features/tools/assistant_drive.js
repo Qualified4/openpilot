@@ -48,7 +48,7 @@ export async function executeDriveCommand(command) {
   if (!command || !/^[A-Za-z0-9_-]{43}$/.test(command.id) || !['execute', 'status'].includes(command.operation) ||
       !Number.isFinite(command.expires_at) || command.expires_at <= Date.now() || command.expires_at - Date.now() > 5000) return null;
   try {
-    if (!token || document.hidden) throw new Error(t('required', 'Keep Carrot Web visible and allow driving commands first.'));
+    if (!token || document.hidden) throw new Error(t('required', 'Keep Cavin Web visible and allow driving commands first.'));
     const { ok, ...result } = await local('execute', { command });
     return { id: command.id, result };
   } catch (error) {

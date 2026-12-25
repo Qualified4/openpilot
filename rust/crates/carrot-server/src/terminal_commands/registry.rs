@@ -39,7 +39,7 @@ pub const COMMANDS: [Command; 6] = [
     },
     Command {
         name: "web-lab",
-        summary: "Carrot Web 실험 기능의 잠금을 관리합니다.",
+        summary: "캐빈 웹 실험 기능의 잠금을 관리합니다.",
         usage: "carrot web-lab <on|off|status>",
         hidden: false,
     },

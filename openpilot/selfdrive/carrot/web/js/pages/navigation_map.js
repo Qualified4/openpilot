@@ -3,7 +3,7 @@
   const $ = (id) => document.getElementById(id);
   const ko = (localStorage.getItem("language") || navigator.language || "ko").startsWith("ko");
   const tr = (k, e) => ko ? k : e;
-  $("title").textContent = tr("Carrot 내비게이션", "Carrot Navigation");
+  $("title").textContent = tr("캐빈 내비게이션", "Cavin Navigation");
   $("searchTitle").textContent = tr("목적지 검색", "Find a destination");
   $("search").textContent = tr("검색", "Search");
   $("clear").textContent = tr("Mapbox 목적지 취소", "Clear Mapbox destination");
