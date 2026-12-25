@@ -135,9 +135,11 @@ export async function chooseRoadViewerVideos(segments = null, { initialOnlyUnupl
       if (!isCurrent()) return;
       try {
         if (connection) {
-          const { state } = await getJson("/api/road-viewer/status");
+          const { state, error } = await getJson("/api/road-viewer/status");
           if (!isCurrent()) return;
-          if (state !== "connected") {
+          // Older servers cache clock skew as an authentication failure.
+          // Starting a transfer signs a new request with the current time.
+          if (state !== "connected" && !(state === "authentication_failed" && error === "stale_timestamp")) {
             status.textContent = fixedScope;
             connection.textContent = getUIText(`rv_state_${state}`, roadViewerError("unavailable"));
             connection.hidden = false;

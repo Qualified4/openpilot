@@ -351,8 +351,8 @@ for (const onlyUnuploaded of [true, false]) {
       assert.doesNotMatch(messageHtml, /name="rv-mode"/);
       return new Promise((resolve) => { accept = resolve; });
     });
-    let state = "authentication_failed";
-    set("getJson", async () => ({ state }));
+    let status = { state: "authentication_failed", error: "invalid_signature" };
+    set("getJson", async () => status);
     const calls = [];
     const summary = { queued_files: 2, queued_segments: 1, summaries: [{ totalSize: 2048 }] };
     set("postJson", async (path, body) => {
@@ -368,7 +368,8 @@ for (const onlyUnuploaded of [true, false]) {
     assert.equal(elements["rv-picker-settings"].hidden, false);
     assert.deepEqual(calls, []);
 
-    state = "connected";
+    status = onlyUnuploaded ? { state: "connected" }
+      : { state: "authentication_failed", error: "stale_timestamp" };
     elements["rv-picker-retry"].onclick();
     await new Promise(setImmediate);
     assert.equal(elements.appDialogConfirm.disabled, false);

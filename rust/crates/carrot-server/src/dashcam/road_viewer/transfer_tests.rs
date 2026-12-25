@@ -46,6 +46,7 @@ struct Peer {
 #[derive(Clone, Copy, PartialEq)]
 enum Scenario {
     Normal,
+    StaleOnce,
     Recovery,
     Restart,
     Cancel,
@@ -79,6 +80,9 @@ impl Peer {
             let mut trace = self.trace.lock().unwrap();
             let batch_id = manifest["batch_id"].as_str().unwrap().to_owned();
             trace.begins.push((segment, streaming, batch_id.clone()));
+            if self.scenario == Scenario::StaleOnce && trace.begins.len() == 1 {
+                return (StatusCode::UNAUTHORIZED, json!({"error":"stale_timestamp"}));
+            }
             if streaming && self.mode == Mode::Reject {
                 return (StatusCode::BAD_REQUEST, json!({"error":"invalid_file"}));
             }
@@ -526,4 +530,25 @@ async fn stalled_put_still_refreshes_the_window_speed() {
     fixture.peer.put_release.notify_one();
     let result = fixture.result().await;
     assert_eq!(result["canceled"], true, "{result}");
+}
+
+#[tokio::test]
+async fn clock_recovery_preserves_pairing_and_retries_the_same_batch() {
+    let fixture = Fixture::new(Mode::Streaming, 1, MIB, Scenario::StaleOnce);
+    let service = &fixture.service;
+    service.set_error(Some(client::STALE_TIMESTAMP));
+    let boot = service.status_at(std::time::UNIX_EPOCH);
+    assert_eq!(boot["error"], "stale_timestamp");
+    assert_eq!(service.status()["error"], "");
+    assert_eq!(service.status()["state"], "connected");
+    fixture.start(None).await;
+    let result = fixture.result().await;
+    assert_eq!(result["uploaded"], 1, "{result}");
+    let trace = fixture.peer.trace.lock().unwrap();
+    assert_eq!(trace.begins.len(), 2);
+    assert_eq!(trace.begins[0], trace.begins[1]);
+    assert_eq!(trace.finished, [0]);
+    service.set_error(Some(Fault("invalid_signature")));
+    assert_eq!(service.status()["state"], "authentication_failed");
+    assert!(!Fault("invalid_signature").transient());
 }

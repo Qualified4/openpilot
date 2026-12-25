@@ -27,6 +27,7 @@ checksum_mismatch session_completed";
 pub struct Fault(pub &'static str);
 
 pub type Result<T> = std::result::Result<T, Fault>;
+pub const STALE_TIMESTAMP: Fault = Fault("stale_timestamp");
 pub const INVALID: Fault = Fault("invalid_response");
 pub const CANCELED: Fault = Fault("canceled");
 pub const LOCAL_FILE: Fault = Fault("local_file_error");
@@ -36,7 +37,7 @@ impl Fault {
     pub fn transient(self) -> bool {
         matches!(
             self.0,
-            "unreachable" | "dns_error" | "upload_busy" | "offset_conflict"
+            "unreachable" | "dns_error" | "upload_busy" | "offset_conflict" | "stale_timestamp"
         )
     }
 
@@ -328,6 +329,19 @@ pub fn nonce() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
+// Reject obviously unset boot clocks before TLS. The peer checks finer skew.
+pub fn timestamp(now: SystemTime) -> Result<u64> {
+    let seconds = now
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| STALE_TIMESTAMP)?
+        .as_secs();
+    if seconds < 1_740_096_000 {
+        // 2025-02-21, timed's minimum date
+        return Err(STALE_TIMESTAMP);
+    }
+    Ok(seconds)
+}
+
 pub async fn begin(
     http: &Client,
     credentials: &Credentials,
@@ -335,10 +349,7 @@ pub async fn begin(
     streaming: bool,
 ) -> Result<Value> {
     let bytes = serde_json::to_vec(manifest).map_err(|_| INVALID)?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| INVALID)?
-        .as_secs();
+    let stamp = timestamp(SystemTime::now())?;
     let nonce = nonce();
     let canonical = format!(
         "RV1\n{}\n{stamp}\n{nonce}\nPOST\n{UPLOADS}\n{:x}",

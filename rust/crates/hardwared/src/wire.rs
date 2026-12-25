@@ -87,14 +87,45 @@ fn unsigned(value: &Value) -> Result<u64, Error> {
     }
     Ok(value as u64)
 }
-fn scalar<'a>(value: &'a Value, kind: TypeVariant) -> Result<Reader<'a>, Error> {
+fn bounded_int8(name: &str, value: &Value) -> Result<i8, Error> {
+    let raw = number(value)?;
+    let bounded = if name.ends_with("Percent") {
+        raw.clamp(0., 100.)
+    } else {
+        raw.clamp(f64::from(i8::MIN), f64::from(i8::MAX))
+    };
+    if raw != bounded {
+        // Only the exceptional path takes a lock. A noisy GPU must not hide CPU faults.
+        use std::{
+            collections::HashMap,
+            io::Write,
+            sync::{LazyLock, Mutex},
+            time::{Duration, Instant},
+        };
+        static LAST: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Mutex::default);
+        let mut last = LAST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last
+            .get(name)
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
+        {
+            last.insert(name.to_owned(), Instant::now());
+            let _ = writeln!(
+                std::io::stderr(),
+                "hardwared warning: deviceState.{name} raw={value} clamped={bounded}"
+            );
+        }
+    }
+    Ok(bounded as i8)
+}
+
+fn scalar<'a>(name: &str, value: &'a Value, kind: TypeVariant) -> Result<Reader<'a>, Error> {
     Ok(match kind {
         TypeVariant::Bool => {
             Reader::Bool(value.as_bool().ok_or(Error::Contract("expected boolean"))?)
         }
-        TypeVariant::Int8 => Reader::Int8(
-            i8::try_from(signed(value)?).map_err(|_| Error::Contract("Int8 out of range"))?,
-        ),
+        TypeVariant::Int8 => Reader::Int8(bounded_int8(name, value)?),
         TypeVariant::Int16 => Reader::Int16(
             i16::try_from(signed(value)?).map_err(|_| Error::Contract("Int16 out of range"))?,
         ),
@@ -168,10 +199,10 @@ pub fn fill(mut target: dynamic_struct::Builder<'_>, value: &Value) -> Result<()
                     return Err(Error::Contract("list field"));
                 };
                 for (index, value) in values.iter().enumerate() {
-                    child.set(index as u32, scalar(value, element.which())?)?;
+                    child.set(index as u32, scalar(name, value, element.which())?)?;
                 }
             }
-            kind => target.set(field, scalar(value, kind)?)?,
+            kind => target.set(field, scalar(name, value, kind)?)?,
         }
     }
     Ok(())
@@ -187,4 +218,39 @@ pub fn device(value: &Value, now: f64) -> Result<(Vec<u8>, Value), Error> {
     fill(target, value)?;
     let full = json_value(event.into_reader().into())?;
     Ok((capnp::serialize::write_message_to_words(&message), full))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_percentages_are_bounded_in_scalar_and_list_fields() {
+        let raw = [-200, -1, 0, 100, 127, 128, 255];
+        for value in raw {
+            let (_, packet) = device(
+                &json!({
+                    "gpuUsagePercent": value, "memoryUsagePercent": value,
+                    "screenBrightnessPercent": value, "cpuUsagePercent": raw,
+                }),
+                1.,
+            )
+            .unwrap();
+            let state = &packet["deviceState"];
+            for field in [
+                "gpuUsagePercent",
+                "memoryUsagePercent",
+                "screenBrightnessPercent",
+            ] {
+                assert_eq!(state[field], value.clamp(0, 100));
+            }
+            assert_eq!(
+                state["cpuUsagePercent"],
+                json!([0, 0, 0, 100, 100, 100, 100])
+            );
+        }
+        assert_eq!(bounded_int8("signed", &json!(-200)).unwrap(), i8::MIN);
+        assert_eq!(bounded_int8("signed", &json!(u64::MAX)).unwrap(), i8::MAX);
+        assert!(device(&json!({"gpuUsagePercent": "bad"}), 1.).is_err());
+    }
 }

@@ -90,7 +90,8 @@ impl Service {
         *self
             .error
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = error;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            error.filter(|fault| *fault != client::STALE_TIMESTAMP);
     }
 
     fn retries(&self) -> std::sync::MutexGuard<'_, VecDeque<Retry>> {
@@ -122,6 +123,10 @@ impl Service {
     }
 
     fn status(&self) -> Json {
+        self.status_at(std::time::SystemTime::now())
+    }
+
+    fn status_at(&self, now: std::time::SystemTime) -> Json {
         let credentials = match Credentials::load(&self.path) {
             Ok(value) => value,
             Err(error) => return json!({"state":"re_pair_required","error":error.0,"url":""}),
@@ -130,13 +135,18 @@ impl Service {
             .error
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            // Keep remote clock failures on the job only. Recheck local time
+            // on every status read without changing the pairing state.
+            .or_else(|| {
+                credentials
+                    .as_ref()
+                    .and_then(|_| client::timestamp(now).err())
+            })
             .map_or("", |error| error.0);
         let state = match (&credentials, error) {
             (None, _) => "disconnected",
             (_, "invalid_device") => "revoked_or_unknown",
-            (_, "invalid_authentication" | "invalid_signature" | "stale_timestamp") => {
-                "authentication_failed"
-            }
+            (_, "invalid_authentication" | "invalid_signature") => "authentication_failed",
             (_, "unreachable" | "dns_error" | "tls_error") => "unreachable",
             _ => "connected",
         };
