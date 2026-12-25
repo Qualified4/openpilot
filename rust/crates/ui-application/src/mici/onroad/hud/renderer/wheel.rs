@@ -5,6 +5,9 @@ use crate::{
     paint::{color, Image},
 };
 use openpilot_ui_framework::geometry::{Point, Rect};
+
+const WHEEL_ACTIVE_GREEN: (u8, u8, u8) = (79, 239, 106);
+
 impl Hud {
     pub(super) fn draw_wheel(
         &mut self,
@@ -36,7 +39,12 @@ impl Hud {
         let alpha = math::byte(self.wheel_alpha.x)?;
         let tint = if self.context.ui.borrow().lat_active {
             hsv::blend(
-                color(0, 255, 0, alpha),
+                color(
+                    WHEEL_ACTIVE_GREEN.0,
+                    WHEEL_ACTIVE_GREEN.1,
+                    WHEEL_ACTIVE_GREEN.2,
+                    alpha,
+                ),
                 color(255, 115, 0, alpha),
                 math::clip((self.torque.x.abs() - 0.75) * 4.0, 0.0, 1.0),
             )?
