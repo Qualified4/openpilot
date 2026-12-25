@@ -1248,6 +1248,62 @@ impl SafetyFactor {
     }
 }
 
+/// Maximum seconds after leaving guidance (route 2 -> 1 or 3) within which Park triggers arrival.
+const ARRIVAL_WINDOW_SECS: f64 = 300.0;
+/// Minimum distance driven in the current drive before Park can trigger arrival (excludes pre-departure P).
+const ARRIVAL_MIN_DRIVEN_M: f64 = 200.0;
+
+#[derive(Default)]
+struct ArrivalTracker {
+    guided_seen: bool,
+    left_guidance_at: Option<f64>,
+    driven_m: f64,
+}
+
+impl ArrivalTracker {
+    fn reset(&mut self) {
+        self.guided_seen = false;
+        self.left_guidance_at = None;
+        self.driven_m = 0.0;
+    }
+
+    /// Evaluates the `B2_300_latch` arrival rule purely from `Signals`.
+    fn step(&mut self, now: f64, dt: f64, s: &Signals, p: &Signals, continuous: bool) -> bool {
+        if !s.started {
+            self.reset();
+            return false;
+        }
+        if continuous && s.car_fresh && dt > 0.0 && dt < 1.0 && s.v_ego.is_finite() {
+            self.driven_m += f64::from(s.v_ego.clamp(0.0, 100.0)) * dt;
+        }
+        if s.car_fresh {
+            match s.navi_route {
+                2 => {
+                    self.guided_seen = true;
+                    self.left_guidance_at = None;
+                }
+                1 | 3 => {
+                    if self.guided_seen && self.left_guidance_at.is_none() {
+                        self.left_guidance_at = Some(now);
+                    }
+                }
+                // 0 (unknown/stale): never counts as leaving guidance; if already left, keep timing.
+                _ => {}
+            }
+        }
+        continuous
+            && s.car_fresh
+            && p.car_fresh
+            && s.gear == Gear::Park
+            && p.gear != Gear::Park
+            && self.driven_m >= ARRIVAL_MIN_DRIVEN_M
+            && self.guided_seen
+            && self
+                .left_guidance_at
+                .is_some_and(|at| now >= at && now - at <= ARRIVAL_WINDOW_SECS + 1e-6)
+    }
+}
+
 pub struct Director {
     camera: CameraCue,
     factor: SafetyFactor,
@@ -1300,6 +1356,7 @@ pub struct Director {
     greeting_start: Option<f64>,
     /// True once the arrival greeting has been played during the current drive.
     arrival_played: bool,
+    arrival: ArrivalTracker,
     gaze_react: GazeReactKind,
     drive_break_kind: DriveBreakKind,
     drive_break_mins: u16,
@@ -1400,6 +1457,7 @@ impl Director {
             greeting_due: None,
             greeting_start: None,
             arrival_played: false,
+            arrival: ArrivalTracker::default(),
             gaze_react: GazeReactKind::Driver(SeatGazeVariant::Smile),
             drive_break_kind: DriveBreakKind::Yawn,
             drive_break_mins: 30,
@@ -1700,6 +1758,7 @@ impl Director {
             self.greeting_due = None;
             self.greeting_start = None;
             self.arrival_played = false;
+            self.arrival.reset();
             self.prev.started = false;
             if !started {
                 self.last_started_time = 0.0;
@@ -1823,6 +1882,7 @@ impl Director {
                 self.greeting_due = None;
                 self.greeting_start = None;
                 self.arrival_played = false;
+                self.arrival.reset();
                 self.prev.started = false;
             }
         }
@@ -1831,10 +1891,13 @@ impl Director {
         } else if s.started_time > 0.0 {
             self.last_started_time = s.started_time;
         }
+        let prev_last = self.last;
         self.last = Some(now);
+        let dt = prev_last.map_or(0.0, |last| (now - last).max(0.0));
         let p = self.prev;
         let continuous =
             !reset && !session_changed && s.started && p.started && s.car_fresh && p.car_fresh;
+        let arrival_rule = self.arrival.step(now, dt, &s, &p, continuous);
         // A lone wheel-flag dropout near zero must not restart the stop clock.
         // Definite motion and gear changes still release immediately.
         let pending = self.stopped.since.is_some();
@@ -2283,10 +2346,28 @@ impl Director {
                 }
             }
         }
-        let arrival_cover = greeting_cover && signals.gear == Gear::Park;
+        // When shifting R -> P, GearFilter still reports `gear == Gear::Reverse` (Scene::GearR)
+        // for one debounce window even though `signals.gear` is already Park. Checking
+        // `signals.gear == Gear::Park` starts arrival at 0 s delay on R -> P while still
+        // cancelling immediately on any P -> D/R/N shift.
+        let arrival_cover = !(self.in_park_sleep(now)
+            || signals.left_blinker && signals.right_blinker)
+            && signals.gear == Gear::Park
+            && match scene {
+                Scene::Ready
+                | Scene::Cruise
+                | Scene::Stop
+                | Scene::Hold
+                | Scene::GearR
+                | Scene::DmSearch
+                | Scene::PEgpu
+                | Scene::EgpuLoading
+                | Scene::ParkClear
+                | Scene::ParkProximity => true,
+                _ => high_shot.is_some_and(|sh| sh.scene == scene && is_notice(scene)),
+            };
         if s.started
-            && s.arrived
-            && !p.arrived
+            && ((s.arrived && !p.arrived) || arrival_rule)
             && !self.arrival_played
             && self.greeting_start.is_none()
             && self.greeting_due.is_none()
@@ -2986,6 +3067,7 @@ impl Director {
             self.greeting_due = None;
             self.greeting_start = None;
             self.arrival_played = false;
+            self.arrival.reset();
             self.park_since = None;
             self.park_signal_valid = false;
             self.park_cycle_at = None;

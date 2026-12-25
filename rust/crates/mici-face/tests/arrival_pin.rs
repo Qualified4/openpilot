@@ -255,3 +255,217 @@ fn arrival_preserves_30s_park_sleep_and_stops_on_drive_end() {
     let ended = face.step(DT, &off);
     assert_ne!(ended.scene, Scene::Greeting);
 }
+
+#[test]
+fn b2_300_latch_rule_boundaries_and_stale_safety() {
+    let drive_sig = |started_time: f64, gear: Gear, v_ego: f32, navi_route: u8| Signals {
+        car_seen: true,
+        car_fresh: true,
+        started: true,
+        started_time,
+        gear,
+        standstill: v_ego < 0.1,
+        v_ego,
+        face_detected: true,
+        navi_route,
+        ..Signals::NEUTRAL
+    };
+
+    // 1. Distance < 200 m (e.g. 150 m) must NOT trigger even with route 2 -> 1 -> P.
+    {
+        let mut d = Director::new();
+        let mut now = 10.0;
+        let s_drive = drive_sig(10.0, Gear::Drive, 10.0, 2);
+        d.step(now, s_drive);
+        // 15 s * 10 m/s = 150 m (< 200 m)
+        for _ in 0..300 {
+            now += DT;
+            d.step(now, s_drive);
+        }
+        now += DT;
+        d.step(now, drive_sig(10.0, Gear::Drive, 0.0, 1));
+        now += DT;
+        let out = d.step(now, drive_sig(10.0, Gear::Park, 0.0, 1));
+        assert_ne!(out.scene, Scene::Greeting, "<200m must not trigger");
+    }
+
+    // 2. route=0 (unknown/stale) must NOT count as leaving guidance.
+    {
+        let mut d = Director::new();
+        let mut now = 10.0;
+        let s_drive = drive_sig(10.0, Gear::Drive, 10.0, 2);
+        d.step(now, s_drive);
+        for _ in 0..500 {
+            now += DT;
+            d.step(now, s_drive); // 250 m
+        }
+        for _ in 0..40 {
+            now += DT;
+            d.step(now, drive_sig(10.0, Gear::Drive, 0.0, 0)); // stale only, never 1 or 3
+        }
+        now += DT;
+        let out = d.step(now, drive_sig(10.0, Gear::Park, 0.0, 0));
+        assert_ne!(out.scene, Scene::Greeting, "route=0 alone must not leave guidance");
+    }
+
+    // 3. Left guidance (route=3), becomes stale (0) mid-wait, P at +283s triggers immediately;
+    //    parking readjustment (P -> R -> P) must not trigger a second time.
+    {
+        let mut d = Director::new();
+        let mut now = 10.0;
+        let s_drive = drive_sig(10.0, Gear::Drive, 10.0, 2);
+        d.step(now, s_drive);
+        for _ in 0..500 {
+            now += DT;
+            d.step(now, s_drive); // 250 m
+        }
+        // Leave guidance via recalculating (3)
+        now += DT;
+        d.step(now, drive_sig(10.0, Gear::Drive, 1.0, 3));
+        // Advance 282.9 s with route=0 (stale continues timer)
+        for _ in 0..5658 {
+            now += DT;
+            d.step(now, drive_sig(10.0, Gear::Drive, 0.0, 0));
+        }
+        // Shift into Park at ~283 s -> immediate trigger on the same tick!
+        now += DT;
+        let p1 = d.step(now, drive_sig(10.0, Gear::Park, 0.0, 0));
+        assert_eq!(p1.scene, Scene::Greeting);
+        assert_eq!(p1.overlays.greeting, GreetingKind::Arrival);
+
+        // Parking readjustment: R then back to P -> must NOT replay!
+        now += DT;
+        d.step(now, drive_sig(10.0, Gear::Reverse, 0.5, 0));
+        now += DT;
+        let p2 = d.step(now, drive_sig(10.0, Gear::Park, 0.0, 0));
+        assert_ne!(p2.scene, Scene::Greeting, "readjustment P must not replay");
+    }
+
+    // 4. Returning to guiding (2) cancels and resets the 300 s window; >300 s does not trigger.
+    {
+        let mut d = Director::new();
+        let mut now = 10.0;
+        let s_drive = drive_sig(10.0, Gear::Drive, 10.0, 2);
+        d.step(now, s_drive);
+        for _ in 0..500 {
+            now += DT;
+            d.step(now, s_drive); // 250 m
+        }
+        // Leave guidance, wait 250 s, then return to guiding (2) -> resets timer.
+        now += DT;
+        d.step(now, drive_sig(10.0, Gear::Drive, 1.0, 1));
+        for _ in 0..5000 {
+            now += DT;
+            d.step(now, drive_sig(10.0, Gear::Drive, 1.0, 1));
+        }
+        now += DT;
+        d.step(now, drive_sig(10.0, Gear::Drive, 1.0, 2)); // back to guiding
+        // Leave again and wait 301 s (> 300 s) -> must NOT trigger.
+        now += DT;
+        d.step(now, drive_sig(10.0, Gear::Drive, 1.0, 1));
+        for _ in 0..6020 {
+            now += DT;
+            d.step(now, drive_sig(10.0, Gear::Drive, 0.0, 1));
+        }
+        now += DT;
+        let out = d.step(now, drive_sig(10.0, Gear::Park, 0.0, 1));
+        assert_ne!(out.scene, Scene::Greeting, ">300s must not trigger");
+    }
+
+    // 5. Screen-off gap (> MAX_GAP) while already in Park must not trigger on stale state;
+    //    ignition OFF mid-greeting never resumes on next ignition.
+    {
+        let mut d = Director::new();
+        let mut now = 10.0;
+        let s_drive = drive_sig(10.0, Gear::Drive, 10.0, 2);
+        d.step(now, s_drive);
+        for _ in 0..500 {
+            now += DT;
+            d.step(now, s_drive);
+        }
+        now += DT;
+        d.step(now, drive_sig(10.0, Gear::Drive, 0.0, 1));
+        // Screen off for 10 s (> MAX_GAP) and wakes up already in Park -> must not fire.
+        now += 10.0;
+        let wake_p = d.step(now, drive_sig(10.0, Gear::Park, 0.0, 1));
+        assert_ne!(wake_p.scene, Scene::Greeting, "gap wake in P must not fire");
+
+        // Now shift D -> P cleanly to start greeting, cut ignition mid-greeting, restart ignition.
+        now += DT;
+        d.step(now, drive_sig(10.0, Gear::Drive, 0.0, 1));
+        now += DT;
+        let started = d.step(now, drive_sig(10.0, Gear::Park, 0.0, 1));
+        assert_eq!(started.scene, Scene::Greeting);
+        assert_eq!(started.overlays.greeting, GreetingKind::Arrival);
+
+        let mut off = drive_sig(10.0, Gear::Park, 0.0, 1);
+        off.started = false;
+        now += DT;
+        d.step(now, off);
+        now += DT;
+        let next_ign = d.step(now, drive_sig(now, Gear::Park, 0.0, 1));
+        assert_ne!(next_ign.scene, Scene::Greeting, "cut greeting must not resume on next ignition");
+    }
+}
+
+#[test]
+#[ignore = "replays 6 real rlog routes exported by card through Director"]
+fn replay_six_real_routes_through_director() {
+    use std::path::Path;
+    let dir = Path::new("/tmp/orca-scratch-cavin-arrival/replays");
+    let cases = [
+        ("000004a6", 1usize),
+        ("000004b3", 1),
+        ("000004b7", 1),
+        ("000004ec", 1),
+        ("000004bc", 1),
+        ("000004aa", 0),
+    ];
+    for (tag, expected_triggers) in cases {
+        let text = std::fs::read_to_string(dir.join(format!("{tag}.tsv")))
+            .unwrap_or_else(|e| panic!("missing {tag}.tsv: {e}"));
+        let mut d = Director::new();
+        let mut triggers = Vec::new();
+        let mut in_arrival = false;
+        for line in text.lines() {
+            let mut cols = line.split('\t');
+            let secs: f64 = cols.next().unwrap().parse().unwrap();
+            let gear_u8: u8 = cols.next().unwrap().parse().unwrap();
+            let v_ego: f32 = cols.next().unwrap().parse().unwrap();
+            let navi_route: u8 = cols.next().unwrap().parse().unwrap();
+            let gear = match gear_u8 {
+                1 => Gear::Park,
+                2 => Gear::Drive,
+                3 => Gear::Reverse,
+                4 => Gear::Neutral,
+                _ => Gear::Other,
+            };
+            let s = Signals {
+                car_seen: true,
+                car_fresh: true,
+                started: true,
+                started_time: 10.0,
+                gear,
+                standstill: v_ego.abs() < 0.1,
+                v_ego,
+                face_detected: true,
+                navi_route,
+                ..Signals::NEUTRAL
+            };
+            let out = d.step(10.0 + secs, s);
+            let now_arr =
+                out.scene == Scene::Greeting && out.overlays.greeting == GreetingKind::Arrival;
+            if now_arr && !in_arrival {
+                triggers.push(secs);
+            }
+            in_arrival = now_arr;
+        }
+        eprintln!("Director replay {tag}: triggers={} at {triggers:?}", triggers.len());
+        assert_eq!(
+            triggers.len(),
+            expected_triggers,
+            "{tag}: expected {expected_triggers} arrival triggers, got {:?}",
+            triggers
+        );
+    }
+}

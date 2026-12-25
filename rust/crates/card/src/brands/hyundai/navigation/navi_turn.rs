@@ -606,6 +606,26 @@ impl NaviTurn {
         ret.set_vehicle_navi_curve_curvature(0.);
     }
 
+    /// Publishes the 0x4B9 SEGMENT route state already decoded in `self.curves` without modifying
+    /// turn or curve state: 0 unknown/stale, 1 unguided, 2 guiding, 3 recalculating.
+    pub fn publish_route(&self, ret: &mut car_state::Builder<'_>) {
+        let route = match self.last_time {
+            Some(now)
+                if self.curve_live
+                    && fresh(now, self.curves.route_time, CURVE_STORE_ROUTE_MAX_AGE_NS) =>
+            {
+                match self.curves.route_state {
+                    0 => 1,
+                    1 => 2,
+                    2 => 3,
+                    _ => 0,
+                }
+            }
+            _ => 0,
+        };
+        ret.set_vehicle_navi_route(route);
+    }
+
     fn segment(&mut self, time: u64, raw: u64) {
         if raw == u64::MAX {
             return; // Padding neither cancels nor renews the selected route.

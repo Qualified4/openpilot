@@ -331,6 +331,8 @@ pub struct Signals {
     pub dm_passenger_gaze: SeatGaze,
     /// Destination arrival signal while parked (rising edge plays the arrival greeting once per drive).
     pub arrived: bool,
+    /// Stock navigation 0x4B9 SEGMENT route state: 0 unknown/stale, 1 unguided, 2 guiding, 3 recalculating.
+    pub navi_route: u8,
 }
 
 impl Signals {
@@ -493,6 +495,7 @@ impl Signals {
         dm_driver_gaze: SeatGaze::INACTIVE,
         dm_passenger_gaze: SeatGaze::INACTIVE,
         arrived: false,
+        navi_route: 0,
     };
 
     /// Fields missing from serialised signals.
