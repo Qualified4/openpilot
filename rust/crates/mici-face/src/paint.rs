@@ -1703,8 +1703,8 @@ impl Default for Painter {
 impl Painter {
     pub fn new() -> Self {
         let mut mesh = EyeMesh::default();
-        mesh.points.reserve(2048);
-        mesh.colors.reserve(2048);
+        mesh.points.reserve(12288);
+        mesh.colors.reserve(12288);
         Self {
             gpu: gpu::Icons::default(),
             arrows: None,
@@ -2104,6 +2104,435 @@ impl Painter {
         pen.mesh(&self.mesh.points, &self.mesh.colors)
     }
 
+    /// Batches the entire tunnel lighting scene into one vertex-coloured mesh (zero per-frame alloc).
+    #[allow(clippy::too_many_lines)]
+    fn paint_cabin_tunnel(
+        &mut self,
+        pen: &mut Pen<'_>,
+        frame: crate::tunnel::TunnelFrame,
+        dim_corner: bool,
+    ) -> Result<(), Error> {
+        use crate::math::pow;
+        use crate::tunnel::{
+            ceil_sx, far_alpha, sx, sy, AMB_RGB, DOT_VY, LAMP, LAMP_DZ, LANE_RGB, S0, STRIPE_RGB,
+            TILE_RGB, WALL, WARM_RGB,
+        };
+        use crate::wind::num_dim;
+
+        let k = frame.k;
+        let d = frame.perspective.vanish_dx;
+        let dim_verts = dim_corner && self.transparent_bg;
+
+        self.mesh.points.clear();
+        self.mesh.colors.clear();
+
+        let push_tri = |pts: &mut Vec<Point>,
+                        cols: &mut Vec<u32>,
+                        a: (Point, u32),
+                        b: (Point, u32),
+                        c: (Point, u32)| {
+            let cross = (b.0.x - a.0.x) * (c.0.y - a.0.y) - (b.0.y - a.0.y) * (c.0.x - a.0.x);
+            if cross > 0.0 {
+                pts.push(a.0);
+                pts.push(c.0);
+                pts.push(b.0);
+                cols.push(a.1);
+                cols.push(c.1);
+                cols.push(b.1);
+            } else {
+                pts.push(a.0);
+                pts.push(b.0);
+                pts.push(c.0);
+                cols.push(a.1);
+                cols.push(b.1);
+                cols.push(c.1);
+            }
+        };
+
+        let make_col = |rgb: Rgb, alpha: f32, px: f32, py: f32| -> u32 {
+            let a = if dim_verts {
+                alpha * num_dim(px, py)
+            } else {
+                alpha
+            };
+            rgba(rgb, a)
+        };
+
+        // 1. Vault, pale tile bands, yellow stripe, and lane lines with 0.9 px AA feather on edges.
+        let mut push_quad = |x0: f32,
+                             y0: f32,
+                             x1: f32,
+                             y1: f32,
+                             sa: f32,
+                             sb: f32,
+                             rgb: Rgb,
+                             a: f32,
+                             radius: f32,
+                             aa: bool| {
+            const N: usize = 14;
+            let ratio = sb / sa;
+            let mut prev = [((Point::default(), 0_u32)); 4];
+            for q in 0..=N {
+                let s = sa * pow(ratio, q as f32 / N as f32);
+                let (p0x, p0y) = (sx(x0, s, d), sy(y0, s, x0));
+                let (p1x, p1y) = (sx(x1, s, d), sy(y1, s, x1));
+                let dx = p1x - p0x;
+                let dy = p1y - p0y;
+                let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+                let (ux, uy) = (dx / len, dy / len);
+                let f = if aa { 0.9 } else { 0.0 };
+                let c0 = make_col(rgb, far_alpha(p0x, p0y, d, a, radius), p0x, p0y);
+                let c1 = make_col(rgb, far_alpha(p1x, p1y, d, a, radius), p1x, p1y);
+                let c_zero = rgba(rgb, 0.0);
+                let cur = [
+                    (pen.pt(p0x - ux * f, p0y - uy * f), c_zero),
+                    (pen.pt(p0x, p0y), c0),
+                    (pen.pt(p1x, p1y), c1),
+                    (pen.pt(p1x + ux * f, p1y + uy * f), c_zero),
+                ];
+                if q > 0 {
+                    let bands: &[usize] = if aa { &[0, 1, 2] } else { &[1] };
+                    for &b in bands {
+                        push_tri(
+                            &mut self.mesh.points,
+                            &mut self.mesh.colors,
+                            prev[b],
+                            cur[b],
+                            prev[b + 1],
+                        );
+                        push_tri(
+                            &mut self.mesh.points,
+                            &mut self.mesh.colors,
+                            prev[b + 1],
+                            cur[b],
+                            cur[b + 1],
+                        );
+                    }
+                }
+                prev = cur;
+            }
+        };
+
+        for m in [-1.0_f32, 1.0] {
+            push_quad(
+                m * 250.0,
+                4.0,
+                m * 70.0,
+                -190.0,
+                S0,
+                2.6,
+                AMB_RGB,
+                0.17 * WALL * k,
+                400.0,
+                false,
+            );
+            push_quad(
+                m * 250.0,
+                -30.0,
+                m * 250.0,
+                -6.0,
+                S0,
+                2.6,
+                TILE_RGB,
+                0.15 * WALL * k,
+                300.0,
+                true,
+            );
+            push_quad(
+                m * 250.0,
+                -4.0,
+                m * 250.0,
+                9.0,
+                S0,
+                2.6,
+                STRIPE_RGB,
+                0.62 * WALL * k,
+                300.0,
+                true,
+            );
+            push_quad(
+                m * 250.0,
+                11.0,
+                m * 250.0,
+                96.0,
+                S0,
+                2.6,
+                TILE_RGB,
+                0.11 * WALL * k,
+                300.0,
+                true,
+            );
+            push_quad(
+                m * 62.0,
+                96.0,
+                m * 68.0,
+                96.0,
+                S0,
+                2.2,
+                LANE_RGB,
+                0.34 * WALL * k,
+                300.0,
+                true,
+            );
+        }
+
+        // Helper for 2-ring radial glow ellipse (zero texture, smooth radial falloff).
+        let mut push_glow_ellipse =
+            |cx: f32, cy: f32, rx: f32, ry: f32, rot: f32, a: f32, mid_k: f32| {
+                if a <= 0.003 || rx <= 0.2 || ry <= 0.2 {
+                    return;
+                }
+                const SPOKES: usize = 16;
+                let (rc, rs) = (cos(rot), sin(rot));
+                let center = (pen.pt(cx, cy), make_col(WARM_RGB, a, cx, cy));
+                let c_zero = rgba(WARM_RGB, 0.0);
+                let ring_pt = |i: usize, scale: f32, alpha: f32| {
+                    let th = 2.0 * PI * (i as f32 / SPOKES as f32);
+                    let lx = rx * scale * cos(th);
+                    let ly = ry * scale * sin(th);
+                    let px = cx + lx * rc - ly * rs;
+                    let py = cy + lx * rs + ly * rc;
+                    let col = if alpha <= 0.0 {
+                        c_zero
+                    } else {
+                        make_col(WARM_RGB, alpha, px, py)
+                    };
+                    (pen.pt(px, py), col)
+                };
+                let mut m0 = ring_pt(0, 0.5, a * mid_k);
+                let mut o0 = ring_pt(0, 1.0, 0.0);
+                for i in 1..=SPOKES {
+                    let idx = i % SPOKES;
+                    let m1 = ring_pt(idx, 0.5, a * mid_k);
+                    let o1 = ring_pt(idx, 1.0, 0.0);
+                    push_tri(&mut self.mesh.points, &mut self.mesh.colors, center, m0, m1);
+                    push_tri(&mut self.mesh.points, &mut self.mesh.colors, m0, o0, m1);
+                    push_tri(&mut self.mesh.points, &mut self.mesh.colors, m1, o0, o1);
+                    m0 = m1;
+                    o0 = o1;
+                }
+            };
+
+        // 2. Pools of warm light sliding along the vault.
+        for n in 0..11 {
+            let z = 0.45 + (n as f32 + 1.0 - frame.lamp_frac) * LAMP_DZ;
+            let s = 1.0 / z;
+            if !(0.08..=2.0).contains(&s) {
+                continue;
+            }
+            let a = k
+                * WALL
+                * 0.34
+                * clamp((s - 0.08) / 0.25, 0.0, 1.0)
+                * clamp((2.0 - s) / 0.6, 0.0, 1.0);
+            for m in [-1.0_f32, 1.0] {
+                let x = sx(m * 222.0, s, d);
+                let y = sy(-78.0, s, 222.0);
+                push_glow_ellipse(x, y, 30.0 * s, 74.0 * s, m * 0.32, a, 0.45);
+            }
+        }
+
+        // 3. Center road floor light pools.
+        for n in 0..11 {
+            let z = 0.45 + (n as f32 + 1.0 - frame.lamp_frac) * LAMP_DZ;
+            let s = 1.0 / z;
+            if !(0.1..=1.9).contains(&s) {
+                continue;
+            }
+            let a = k
+                * WALL
+                * 0.30
+                * clamp((s - 0.1) / 0.2, 0.0, 1.0)
+                * clamp((1.9 - s) / 0.6, 0.0, 1.0);
+            let x = sx(0.0, s, d);
+            let y = sy(96.0, s, 0.0);
+            push_glow_ellipse(x, y, 120.0 * s, 15.0 * s, 0.0, a, 0.40);
+        }
+
+        // 4. Upper ceiling corner dotted guide lines (MODE = 1, upper only, AA circles).
+        for n in 0..14 {
+            let p = wrap(n as f32 / 14.0 + frame.dot_frac, 1.0);
+            let s = 1.0 / (2.5 - 1.7 * p);
+            let al = k * pow(sin(PI * clamp(p, 0.001, 0.999)).max(0.0), 0.7);
+            let a = 0.42 * al;
+            if a <= 0.003 {
+                continue;
+            }
+            let r = 3.3 * s;
+            let r_out = r + 0.9;
+            let y = DOT_VY - 82.0 * s;
+            const SPOKES: usize = 10;
+            for m in [-1.0_f32, 1.0] {
+                let cx = ceil_sx(m * 238.0, s, d);
+                let c_in = make_col(WARM_RGB, a, cx, y);
+                let c_zero = rgba(WARM_RGB, 0.0);
+                let center = (pen.pt(cx, y), c_in);
+                let pt_at = |i: usize, rad: f32, col: u32| {
+                    let th = 2.0 * PI * (i as f32 / SPOKES as f32);
+                    (pen.pt(cx + rad * cos(th), y + rad * sin(th)), col)
+                };
+                let mut i0 = pt_at(0, r, c_in);
+                let mut o0 = pt_at(0, r_out, c_zero);
+                for i in 1..=SPOKES {
+                    let idx = i % SPOKES;
+                    let i1 = pt_at(idx, r, c_in);
+                    let o1 = pt_at(idx, r_out, c_zero);
+                    push_tri(&mut self.mesh.points, &mut self.mesh.colors, center, i0, i1);
+                    push_tri(&mut self.mesh.points, &mut self.mesh.colors, i0, o0, i1);
+                    push_tri(&mut self.mesh.points, &mut self.mesh.colors, i1, o0, o1);
+                    i0 = i1;
+                    o0 = o1;
+                }
+            }
+        }
+
+        // 5. Center ceiling lamp bars with soft glow and anti-aliased rounded caps.
+        let mut push_capsule = |cx: f32,
+                                cy: f32,
+                                half_len: f32,
+                                r_in: f32,
+                                r_out: f32,
+                                a_in: f32,
+                                a_out: f32| {
+            let c_in = make_col(WARM_RGB, a_in, cx, cy);
+            let c_out = if a_out <= 0.0 {
+                rgba(WARM_RGB, 0.0)
+            } else {
+                make_col(WARM_RGB, a_out, cx, cy)
+            };
+            // Core rect if r_in == 0 -> fill inner bar; otherwise ring from r_in to r_out.
+            const CAP: usize = 6;
+            let ring_pt = |side: f32, k: usize, rad: f32, col: u32| {
+                // side = -1: left cap (PI/2 .. 3*PI/2), side = +1: right cap (-PI/2 .. PI/2)
+                let start = if side < 0.0 { PI * 0.5 } else { -PI * 0.5 };
+                let th = start + PI * (k as f32 / CAP as f32);
+                (
+                    pen.pt(cx + side * half_len + rad * cos(th), cy + rad * sin(th)),
+                    col,
+                )
+            };
+            // Top & bottom straight flanks
+            let tl_i = (pen.pt(cx - half_len, cy - r_in), c_in);
+            let tr_i = (pen.pt(cx + half_len, cy - r_in), c_in);
+            let bl_i = (pen.pt(cx - half_len, cy + r_in), c_in);
+            let br_i = (pen.pt(cx + half_len, cy + r_in), c_in);
+            if r_in <= 0.0 {
+                let tl_o = (pen.pt(cx - half_len, cy - r_out), c_out);
+                let tr_o = (pen.pt(cx + half_len, cy - r_out), c_out);
+                let bl_o = (pen.pt(cx - half_len, cy + r_out), c_out);
+                let br_o = (pen.pt(cx + half_len, cy + r_out), c_out);
+                push_tri(
+                    &mut self.mesh.points,
+                    &mut self.mesh.colors,
+                    tl_o,
+                    bl_o,
+                    tr_o,
+                );
+                push_tri(
+                    &mut self.mesh.points,
+                    &mut self.mesh.colors,
+                    tr_o,
+                    bl_o,
+                    br_o,
+                );
+                for side in [-1.0_f32, 1.0] {
+                    let ctr = (pen.pt(cx + side * half_len, cy), c_in);
+                    let mut p0 = ring_pt(side, 0, r_out, c_out);
+                    for j in 1..=CAP {
+                        let p1 = ring_pt(side, j, r_out, c_out);
+                        push_tri(&mut self.mesh.points, &mut self.mesh.colors, ctr, p0, p1);
+                        p0 = p1;
+                    }
+                }
+            } else {
+                let tl_o = (pen.pt(cx - half_len, cy - r_out), c_out);
+                let tr_o = (pen.pt(cx + half_len, cy - r_out), c_out);
+                let bl_o = (pen.pt(cx - half_len, cy + r_out), c_out);
+                let br_o = (pen.pt(cx + half_len, cy + r_out), c_out);
+                for (a0, a1, b0, b1) in [(tl_i, tr_i, tl_o, tr_o), (bl_i, br_i, bl_o, br_o)] {
+                    push_tri(&mut self.mesh.points, &mut self.mesh.colors, a0, b0, a1);
+                    push_tri(&mut self.mesh.points, &mut self.mesh.colors, a1, b0, b1);
+                }
+                for side in [-1.0_f32, 1.0] {
+                    let mut i0 = ring_pt(side, 0, r_in, c_in);
+                    let mut o0 = ring_pt(side, 0, r_out, c_out);
+                    for j in 1..=CAP {
+                        let i1 = ring_pt(side, j, r_in, c_in);
+                        let o1 = ring_pt(side, j, r_out, c_out);
+                        push_tri(&mut self.mesh.points, &mut self.mesh.colors, i0, o0, i1);
+                        push_tri(&mut self.mesh.points, &mut self.mesh.colors, i1, o0, o1);
+                        i0 = i1;
+                        o0 = o1;
+                    }
+                }
+            }
+        };
+
+        for n in (-1..=11).rev() {
+            let z = 0.45 + (n as f32 + 1.0 - frame.lamp_frac) * LAMP_DZ;
+            if z < 0.3 {
+                continue;
+            }
+            let s = 1.0 / z;
+            if !(0.36..=2.0).contains(&s) {
+                continue;
+            }
+            let a = k
+                * LAMP
+                * 0.85
+                * clamp((s - 0.36) / 0.2, 0.0, 1.0)
+                * clamp((2.0 - s) / 0.7, 0.0, 1.0);
+            if a <= 0.003 {
+                continue;
+            }
+            let x = ceil_sx(0.0, s, d);
+            let y = DOT_VY - 88.0 * s;
+            let half_len = 31.0 * s;
+            let half_w = 3.25 * s;
+            // Soft outer glow (shadowBlur = 11*s, shadowColor = warm(0.8*a))
+            push_capsule(x, y, half_len, half_w, half_w + 4.5 * s, a * 0.42, a * 0.16);
+            push_capsule(
+                x,
+                y,
+                half_len,
+                half_w + 4.5 * s,
+                half_w + 11.0 * s,
+                a * 0.16,
+                0.0,
+            );
+            // Core rounded bar + 0.85 px AA feather
+            push_capsule(x, y, half_len, 0.0, half_w, a, a);
+            push_capsule(x, y, half_len, half_w, half_w + 0.85, a, 0.0);
+        }
+
+        // 6. Bottom-left corner speed dimming (`num`) on solid background (transparent uses vertex dim).
+        if dim_corner && !self.transparent_bg {
+            const SPOKES: usize = 16;
+            let (cx, cy) = (60.0_f32, 205.0_f32);
+            let c_in = rgba(BLACK, 0.9);
+            let c_out = rgba(BLACK, 0.0);
+            let center = (pen.pt(cx, cy), c_in);
+            let pt_at = |i: usize, rad: f32, col: u32| {
+                let th = 2.0 * PI * (i as f32 / SPOKES as f32);
+                (pen.pt(cx + rad * cos(th), cy + rad * sin(th)), col)
+            };
+            let mut i0 = pt_at(0, 20.0, c_in);
+            let mut o0 = pt_at(0, 90.0, c_out);
+            for i in 1..=SPOKES {
+                let idx = i % SPOKES;
+                let i1 = pt_at(idx, 20.0, c_in);
+                let o1 = pt_at(idx, 90.0, c_out);
+                push_tri(&mut self.mesh.points, &mut self.mesh.colors, center, i0, i1);
+                push_tri(&mut self.mesh.points, &mut self.mesh.colors, i0, o0, i1);
+                push_tri(&mut self.mesh.points, &mut self.mesh.colors, i1, o0, o1);
+                i0 = i1;
+                o0 = o1;
+            }
+        }
+
+        pen.mesh(&self.mesh.points, &self.mesh.colors)
+    }
+
     /// Draws the whole face. `clock` is a free-running time for idle motion (breathing, blinking,
     /// pulses); scene timing comes from the rig's targets. `yoke` is the uploaded 01F texture, if any.
     #[allow(clippy::too_many_lines)]
@@ -2184,6 +2613,14 @@ impl Painter {
         } else {
             1.0 - ease((nm - 0.36) / 0.24)
         };
+
+        // ---- cabin tunnel lighting (behind wind, eyes, digits, and HUD) ----
+        {
+            let tunnel_frame = rig.cabin_tunnel.frame();
+            if tunnel_frame.k > 0.003 {
+                self.paint_cabin_tunnel(pen, tunnel_frame, a(p::SPD) > 0.01)?;
+            }
+        }
 
         // ---- high-speed cabin wind streaks (behind eyes, digits, and HUD) ----
         {

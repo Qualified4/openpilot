@@ -18,6 +18,7 @@ pub mod rig;
 pub mod scene;
 pub mod signals;
 pub mod targets;
+pub mod tunnel;
 pub mod variation;
 pub mod wind;
 pub mod yoke;

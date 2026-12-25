@@ -255,6 +255,8 @@ pub struct Overlays {
     pub resleep_age: Option<f32>,
     /// True when `Scene::TunnelEntry` / `Scene::TunnelExit` represents a bright daytime contrast.
     pub tunnel_day: bool,
+    /// Debounced tunnel occupancy from `TunnelState` (`naviTunnel`, 0.25 s debounce).
+    pub in_tunnel: bool,
     /// Seconds since a dim exit brightened. Immediate daytime exits use the normal envelope.
     pub tunnel_upgrade_age: Option<f32>,
     /// Active single-tap random reaction variant (`Scene::TapReact`).
@@ -3309,6 +3311,7 @@ impl Director {
                 .react
                 .map(|(r, at)| (r, (now - at) as f32))
                 .filter(|(_, age)| (0.0..REACT_SECS).contains(age)),
+            in_tunnel: self.tunnel.in_tunnel,
             ..Overlays::default()
         }
     }

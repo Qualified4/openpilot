@@ -325,6 +325,8 @@ pub struct Targets {
     pub variation: Option<crate::variation::Variation>,
     /// High-speed cabin wind inputs.
     pub wind: crate::wind::WindInput,
+    /// Cabin tunnel lighting inputs.
+    pub tunnel: crate::tunnel::TunnelInput,
 }
 
 impl Targets {
@@ -419,6 +421,7 @@ impl Default for Targets {
             life: LifeCue::default(),
             variation: None,
             wind: crate::wind::WindInput::default(),
+            tunnel: crate::tunnel::TunnelInput::default(),
         }
     }
 }
@@ -2789,6 +2792,36 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
         },
         lateral_mps2: lateral,
         hard_active: x.o.props[p::WIND] > 0.0,
+    };
+    let tunnel_scene_ok = scene.layer() > Layer::P1
+        && x.o.sleep.is_none()
+        && !matches!(
+            scene,
+            Scene::Sleep
+                | Scene::Boot
+                | Scene::Update
+                | Scene::Calib
+                | Scene::Recalib
+                | Scene::RebootReq
+                | Scene::GearP
+                | Scene::GearR
+                | Scene::ParkProximity
+                | Scene::ParkClear
+                | Scene::ParkWake
+                | Scene::TouchWake
+        );
+    x.o.tunnel = crate::tunnel::TunnelInput {
+        allowed: s.started
+            && s.gear != Gear::Reverse
+            && s.gear != Gear::Park
+            && tunnel_scene_ok,
+        in_tunnel: ov.in_tunnel,
+        speed_kph: if s.standstill {
+            0.0
+        } else {
+            speed_kph.unwrap_or(0.0)
+        },
+        lateral_mps2: lateral,
     };
 }
 

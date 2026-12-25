@@ -193,6 +193,7 @@ pub struct WindState {
     accel_kph_s: f32,
     curve_l: f32,
     hard_suppress: f32,
+    tunnel_suppress: f32,
     gate: f32,
     pub phase_main: [f32; 12],
     pub phase_curve: [f32; 14],
@@ -214,6 +215,7 @@ impl WindState {
             accel_kph_s: 0.0,
             curve_l: 0.0,
             hard_suppress: 0.0,
+            tunnel_suppress: 0.0,
             gate: 0.0,
             phase_main: init_phases(&s),
             phase_curve: init_phases(&x6),
@@ -286,6 +288,11 @@ impl WindState {
         }
     }
 
+    /// Sets the tunnel visibility suppression (`0` outside tunnel, `1` fully inside tunnel).
+    pub fn set_tunnel_suppress(&mut self, tunnel_k: f32) {
+        self.tunnel_suppress = clamp(tunnel_k, 0.0, 1.0);
+    }
+
     /// Computes the current frame's wind parameters.
     pub fn frame(&self) -> WindFrame {
         let kn = speed_strength(self.speed_kph);
@@ -293,7 +300,10 @@ impl WindState {
         let (ac, de) = accel_factors(self.accel_kph_s);
         let len_k = length_scale(t, ac, de);
         let flow = flow_rate(kn, t, ac, de);
-        let k = kn * (1.0 - clamp(self.hard_suppress, 0.0, 1.0)) * self.gate;
+        let k = kn
+            * (1.0 - clamp(self.hard_suppress, 0.0, 1.0))
+            * (1.0 - clamp(self.tunnel_suppress, 0.0, 1.0))
+            * self.gate;
         let perspective = Perspective::from_lateral_right(self.curve_l, VANISH_Z);
         WindFrame {
             k,

@@ -98,6 +98,65 @@ impl Raster {
             }
         }
     }
+    /// Gouraud-shaded triangle with top-left fill rule so shared edges never double-blend.
+    fn colored_triangle(
+        &mut self,
+        a: Point,
+        mut b: Point,
+        mut c: Point,
+        ca: [f32; 4],
+        mut cb: [f32; 4],
+        mut cc: [f32; 4],
+    ) {
+        let edge =
+            |p: Point, q: Point, x: f32, y: f32| (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x);
+        let mut area = edge(a, b, c.x, c.y);
+        if area.abs() < 1e-6 {
+            return;
+        }
+        if area < 0.0 {
+            std::mem::swap(&mut b, &mut c);
+            std::mem::swap(&mut cb, &mut cc);
+            area = -area;
+        }
+        let inv_area = 1.0 / area;
+        let is_top_left = |p: Point, q: Point| {
+            let dy = q.y - p.y;
+            let dx = q.x - p.x;
+            dy < 0.0 || (dy == 0.0 && dx > 0.0)
+        };
+        let tl0 = is_top_left(b, c);
+        let tl1 = is_top_left(c, a);
+        let tl2 = is_top_left(a, b);
+        let x0 = a.x.min(b.x).min(c.x).floor().max(0.0) as i64;
+        let y0 = a.y.min(b.y).min(c.y).floor().max(0.0) as i64;
+        let x1 = a.x.max(b.x).max(c.x).ceil().min(self.w as f32) as i64;
+        let y1 = a.y.max(b.y).max(c.y).ceil().min(self.h as f32) as i64;
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            for x in x0..x1 {
+                let px = x as f32 + 0.5;
+                let e0 = edge(b, c, px, py);
+                let e1 = edge(c, a, px, py);
+                let e2 = edge(a, b, px, py);
+                let in0 = if tl0 { e0 >= 0.0 } else { e0 > 0.0 };
+                let in1 = if tl1 { e1 >= 0.0 } else { e1 > 0.0 };
+                let in2 = if tl2 { e2 >= 0.0 } else { e2 > 0.0 };
+                if in0 && in1 && in2 {
+                    let w0 = e0 * inv_area;
+                    let w1 = e1 * inv_area;
+                    let w2 = e2 * inv_area;
+                    let col = [
+                        w0 * ca[0] + w1 * cb[0] + w2 * cc[0],
+                        w0 * ca[1] + w1 * cb[1] + w2 * cc[1],
+                        w0 * ca[2] + w1 * cb[2] + w2 * cc[2],
+                        w0 * ca[3] + w1 * cb[3] + w2 * cc[3],
+                    ];
+                    self.blend(x, y, col);
+                }
+            }
+        }
+    }
     fn triangle(&mut self, a: Point, b: Point, c: Point, color: [f32; 4]) {
         let bbox = (
             a.x.min(b.x).min(c.x),
@@ -335,17 +394,9 @@ impl Draw for Raster {
     }
     fn colored_triangles(&mut self, points: &[Point], colors: &[u32]) -> Result<(), Error> {
         self.calls += 1;
-        // flat shading with the mean vertex colour (the mesh cells are ~1–2 px, so this reads as the
-        // device's interpolated gradient)
         for (tri, cols) in points.chunks_exact(3).zip(colors.chunks_exact(3)) {
-            let mut c = [0.0; 4];
-            for &v in cols {
-                for (acc, x) in c.iter_mut().zip(unpack(v)) {
-                    *acc += x / 3.0;
-                }
-            }
-            if let [a, b, d] = tri {
-                self.triangle(*a, *b, *d, c);
+            if let ([a, b, d], [ca, cb, cd]) = (tri, cols) {
+                self.colored_triangle(*a, *b, *d, unpack(*ca), unpack(*cb), unpack(*cd));
             }
         }
         Ok(())
