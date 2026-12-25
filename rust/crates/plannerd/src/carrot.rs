@@ -95,6 +95,10 @@ pub struct CarrotPlanner {
     pub x_state: XState,
     stop_filter: Window<3>,
     stop_filter2: Window<15>,
+    /// Stop filters as of the last red frame while an Off gap is bridged, moved
+    /// closer by the distance driven. The next red resumes from them, so the
+    /// gap's farther paths never push the stop point back.
+    stop_filters_at_red: Option<(Window<3>, Window<15>)>,
     velocity_filter: Window<10>,
     pub fake_cruise_distance: f64,
     pub x_stop: f64,
@@ -166,6 +170,7 @@ impl CarrotPlanner {
             x_state: XState::Cruise,
             stop_filter: Window::default(),
             stop_filter2: Window::default(),
+            stop_filters_at_red: None,
             velocity_filter: Window::default(),
             fake_cruise_distance: 0.,
             x_stop: 0.,
@@ -606,6 +611,143 @@ mod stop_release_tests {
         Ok(())
     }
 
+    /// One stop approached at 14 m/s through `frames` of (path end x, path end
+    /// y, end speed). Returns (traffic state, state, stop distance) per frame.
+    fn approach(
+        settings: &mut impl Parameters,
+        frames: &[(f64, f64, f64)],
+    ) -> Result<Vec<(TrafficState, XState, f64)>, Error> {
+        let car = CarState {
+            v_ego: 14.,
+            ..Default::default()
+        };
+        let radar = Radar::default();
+        let mut planner = CarrotPlanner::new(settings)?;
+        let mut t = 100.;
+        frames
+            .iter()
+            .map(|&(x, y, end)| {
+                t += 0.05;
+                let mut model = Model::default();
+                model.position.x = vec![x; 33];
+                model.position.y = vec![y; 33];
+                model.velocity.x = vec![14., end];
+                let input = Input {
+                    car: &car,
+                    model: &model,
+                    radar: &radar,
+                    personality: Personality::Standard,
+                    navigation: None,
+                    navigation_receive_time: None,
+                    mode_checks: false,
+                    lane_valid: false,
+                    model_ns: 0,
+                    radar_ns: 0,
+                    pose_ns: 0,
+                    pose_valid: false,
+                    yaw_rate: 0.,
+                };
+                planner.update(
+                    &input,
+                    70.,
+                    PlannerMode::Acc,
+                    settings,
+                    &mut || t,
+                    &mut || t,
+                )?;
+                Ok((
+                    planner.traffic_state,
+                    planner.x_state,
+                    planner.stop_distance,
+                ))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_stop_keeps_its_target_through_frames_that_read_neither_red_nor_go() -> Result<(), Error> {
+        // Route 000004ed segment 64: the model kept planning a stop, but on the
+        // curved approach the path end moved past the lateral bound for 18 frames.
+        let mut frames = vec![(80., 4., 3.5); 20];
+        frames.extend([(95., 6., 3.5); 18]);
+        frames.extend([(66., 4., 3.5); 5]);
+        let seen = approach(&mut Settings, &frames)?;
+        let before = seen[19].2;
+        assert_eq!(
+            (seen[19].0, seen[19].1),
+            (TrafficState::Red, XState::E2eStop)
+        );
+        for (i, &(traffic, state, stop)) in seen[20..38].iter().enumerate() {
+            assert_eq!(
+                (traffic, state),
+                (TrafficState::Off, XState::E2eStop),
+                "{i}"
+            );
+            // The line comes closer by what the car drove; the farther path is ignored.
+            #[allow(clippy::cast_precision_loss)]
+            let expected = before - 0.7 * (i + 1) as f64;
+            assert!((stop - expected).abs() < 1e-6, "{i} {stop} {expected}");
+        }
+        // The gap's 95 m paths must not have entered the distance red resumes with.
+        assert_eq!(seen[38].0, TrafficState::Red);
+        // Model distances are scaled by about 0.85 at this speed, so the resumed
+        // stop may differ from the driven distance by that much of 12.6 m.
+        for &(_, _, stop) in &seen[38..] {
+            assert!((stop - seen[37].2).abs() < 2.5, "{stop} {}", seen[37].2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_held_target_ends_with_go_with_old_red_evidence_and_with_detection_off() -> Result<(), Error>
+    {
+        let red = [(80., 0., 0.); 20];
+        // The model reads go: the end speed average passes 5 m/s, then five frames.
+        let mut frames = red.to_vec();
+        frames.extend([(140., 0., 14.); 30]);
+        let seen = approach(&mut Settings, &frames)?;
+        let green = seen
+            .iter()
+            .position(|s| s.0 == TrafficState::Green)
+            .unwrap();
+        assert!(seen[green - 1].2 < 80.);
+        assert_eq!(seen[green].2, 1000.);
+        // Released on the 20th go frame; green itself is the fifth.
+        assert_eq!(seen[green + 14].1, XState::E2eStop);
+        assert_eq!(seen[green + 15].1, XState::E2eCruise);
+
+        // Neither red nor go: the last red frame is evidence for 60 frames.
+        let mut frames = vec![(119., 0., 0.); 20];
+        frames.extend([(140., 6., 4.); 70]);
+        let seen = approach(&mut Settings, &frames)?;
+        assert_eq!(seen[19].0, TrafficState::Red);
+        assert!(seen[19 + 60].2 < 1000.);
+        assert_eq!(seen[19 + 61].2, 1000.);
+
+        struct DetectionOff;
+        impl Parameters for DetectionOff {
+            fn integer(&mut self, key: &'static str) -> Result<i32, Error> {
+                Ok(match key {
+                    "MyDrivingMode" => 3,
+                    _ => 0,
+                })
+            }
+            fn float(&mut self, _: &'static str) -> Result<f64, Error> {
+                Ok(0.)
+            }
+        }
+        // The setting is first read on the 10th frame, with the stop under way.
+        let seen = approach(&mut DetectionOff, &red)?;
+        assert_eq!(seen[8].0, TrafficState::Red);
+        for &(traffic, state, stop) in &seen[9..] {
+            assert_eq!(
+                (traffic, state, stop),
+                (TrafficState::Off, XState::E2eStop, 1000.)
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_brief_green_does_not_release_a_stop_being_approached() {
         let mut planner = CarrotPlanner::new(&mut Settings).unwrap();
@@ -647,7 +789,7 @@ mod stop_release_tests {
                     &mut cruise,
                     [50., 50.],
                     &mut stop_model,
-                    (TrafficState::Red, hold),
+                    (TrafficState::Red, hold, false),
                     &mut || 100.,
                 )
                 .unwrap();

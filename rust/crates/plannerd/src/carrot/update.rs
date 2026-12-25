@@ -102,17 +102,6 @@ impl CarrotPlanner {
             .x
             .get(31)
             .ok_or(Error::Contract("missing traffic stop horizon"))?;
-        self.stop_filter.push(position);
-        self.stop_filter2.push(self.stop_filter.median()?);
-        self.x_stop = self.stop_filter2.mean()?;
-        let stop_raw = self.x_stop;
-        let stop_rl = match self.stop_x_rate_limited {
-            None => stop_raw,
-            Some(previous) if stop_raw > previous => stop_raw,
-            Some(previous) => maximum(previous - (input.car.v_ego * 0.05 + 0.5), stop_raw),
-        };
-        self.stop_x_rate_limited = Some(stop_rl);
-        let mut stop_model = stop_rl;
         let previous_traffic = self.traffic_state;
         // carrot 00d9cae3b red-light slow-roll hold + bin9208 03782e4e6 60-frame cap:
         // while a red stop rolls to the line below 3 m/s, a green/off frame does
@@ -126,7 +115,10 @@ impl CarrotPlanner {
         } else {
             self.check_stopping(input, cruise)?;
         }
-        if self.driving_mode == DrivingMode::High || self.config.traffic_light_mode == 0 {
+        let detecting = !self.signal_detection_suspended
+            && self.driving_mode != DrivingMode::High
+            && self.config.traffic_light_mode != 0;
+        if !detecting {
             self.traffic_state = TrafficState::Off;
         }
         // Counted from the model's own reading, before the start guard below
@@ -139,6 +131,15 @@ impl CarrotPlanner {
         let red_recent = self.frames_since_red <= RED_EVIDENCE_FRAMES;
         let near_line = self.stop_distance <= SLOW_ROLL_LINE;
         let stop_hold = approaching && input.car.v_ego < 3. && (red_recent || near_line);
+        // Off is not a go: a stop being approached keeps its target through it, at
+        // any speed, for as long as the last red reading counts as evidence. Every
+        // Off frame used to drop the target although releasing the stop itself
+        // needs a steady green (route 000004ed, segment 64: a red light, the model
+        // still planned a stop, and the car sped up again).
+        let off_hold =
+            detecting && approaching && self.traffic_state == TrafficState::Off && red_recent;
+        let [stop_raw, stop_rl] = self.model_stop(position, input.car.v_ego, off_hold)?;
+        let mut stop_model = stop_rl;
         let start_read = match signals.as_deref_mut() {
             Some(source) => Some(source.start()?),
             None => None,
@@ -166,14 +167,17 @@ impl CarrotPlanner {
                 &mut cruise,
                 [stop_raw, stop_rl],
                 &mut stop_model,
-                (previous_traffic, stop_hold),
+                (previous_traffic, stop_hold, off_hold),
                 clock,
             )?;
         }
         // The slow-roll hold keeps its stop target through off/green frames.
-        if (matches!(self.traffic_state, TrafficState::Off | TrafficState::Green) && !stop_hold)
-            || !self.stopping()
-        {
+        let target_kept = match self.traffic_state {
+            TrafficState::Red => true,
+            TrafficState::Off => stop_hold || off_hold,
+            TrafficState::Green => stop_hold,
+        };
+        if !target_kept || !self.stopping() {
             stop_model = 1000.;
         }
         if self.user_stop_distance >= 0. && !start_hold {
@@ -239,6 +243,34 @@ impl CarrotPlanner {
             source.record_prepare(decision)?;
         }
         Ok(cruise_kph)
+    }
+
+    /// Filtered distance of the model's path end: [raw, limited on the way down].
+    fn model_stop(&mut self, position: f64, speed: f64, off_hold: bool) -> Result<[f64; 2], Error> {
+        if off_hold {
+            let (first, second) = self
+                .stop_filters_at_red
+                .get_or_insert_with(|| (self.stop_filter.clone(), self.stop_filter2.clone()));
+            first.shift(-speed * 0.05);
+            second.shift(-speed * 0.05);
+        } else if let Some((first, second)) = self.stop_filters_at_red.take() {
+            if self.traffic_state == TrafficState::Red {
+                self.stop_filter = first;
+                self.stop_filter2 = second;
+                self.stop_x_rate_limited = None;
+            }
+        }
+        self.stop_filter.push(position);
+        self.stop_filter2.push(self.stop_filter.median()?);
+        self.x_stop = self.stop_filter2.mean()?;
+        let raw = self.x_stop;
+        let limited = match self.stop_x_rate_limited {
+            None => raw,
+            Some(previous) if raw > previous => raw,
+            Some(previous) => maximum(previous - (speed * 0.05 + 0.5), raw),
+        };
+        self.stop_x_rate_limited = Some(limited);
+        Ok([raw, limited])
     }
 
     pub fn following_time(

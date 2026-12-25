@@ -72,7 +72,7 @@ impl CarrotPlanner {
         cruise: &mut f64,
         stop: [f64; 2],
         stop_model: &mut f64,
-        (previous_traffic, stop_hold): (TrafficState, bool),
+        (previous_traffic, stop_hold, off_hold): (TrafficState, bool, bool),
         clock: &mut impl FnMut() -> f64,
     ) -> Result<(), Error> {
         let [stop_raw, stop_rl] = stop;
@@ -142,7 +142,7 @@ impl CarrotPlanner {
                                         0.1 * (hold - self.actual_stop_distance);
                                 }
                             }
-                        } else if stop > 10. {
+                        } else if !off_hold && stop > 10. {
                             self.actual_stop_distance = stop;
                         }
                         *stop_model = 0.;

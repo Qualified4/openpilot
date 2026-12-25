@@ -34,6 +34,13 @@ impl<const N: usize> Window<N> {
         }
     }
 
+    /// Adds `offset` to every held value.
+    pub fn shift(&mut self, offset: f64) {
+        for value in &mut self.values[..self.length] {
+            *value += offset;
+        }
+    }
+
     pub fn mean(&self) -> Result<f64, Error> {
         if self.length == 0 {
             return Err(Error::Contract("empty moving average"));
