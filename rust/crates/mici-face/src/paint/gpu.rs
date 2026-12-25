@@ -30,12 +30,10 @@ const GLOW_FADE_AT: f32 = 0.295;
 const GLOW_FADE_SPAN: f32 = 0.382;
 const HOLD_SECS: f32 = 3.0;
 const CLOSE_AT: f32 = GROW_SECS + HOLD_SECS;
-const CLOSE_SECS: f32 = 0.34;
 const DOT_FADE_SECS: f32 = 30.0;
 
 const PULL_SECS: f32 = 0.36;
-const FIRST_DOT: f32 = 5.5;
-const TOUCH_DOT: f32 = 4.0;
+const DOT: f32 = 4.0;
 
 /// Brightness of a dot this long after the icon closed into it. It scales RGB together:
 /// overlapping feather and glow layers compound alpha.
@@ -54,17 +52,11 @@ pub(crate) fn replay(cues: &mut Cues) {
     let age = &mut cues.badge.age;
     if *age > CLOSE_AT {
         let exit = *age - CLOSE_AT;
-        let (pulled, dot, dot_age) = if cues.badge_replay {
-            (exit / PULL_SECS, TOUCH_DOT, exit - PULL_SECS)
-        } else {
-            // The first showing closes on another curve: carry on from the same width.
-            let pulled = ease(exit / CLOSE_SECS).sqrt();
-            (pulled, FIRST_DOT, exit - CLOSE_SECS)
-        };
+        let pulled = exit / PULL_SECS;
         cues.badge_from = if pulled < 1.0 {
-            (TOUCH_DOT, 1.0)
+            (DOT, 1.0)
         } else {
-            (dot, dot_brightness(dot_age))
+            (DOT, dot_brightness(exit - PULL_SECS))
         };
         *age = PULL_SECS * (pulled.min(1.0) - 1.0);
         cues.badge_replay = true;
@@ -130,43 +122,98 @@ impl Icons {
         })
     }
 
-    fn touch(
+    fn touch_enter(
         &mut self,
         pen: &mut Pen<'_>,
-        t: f32,
+        q: f32,
         (radius, brightness): (f32, f32),
         visibility: f32,
     ) -> Result<(), Error> {
-        if (0.0..GROW_SECS).contains(&t) {
-            let q = t / GROW_SECS;
-            // Start from the dot as it was left and light it up as it swells. Open
-            // its centre as the icon takes over, both centred on the resting icon.
-            let open = 1.0 - ease_in(1.0 - (q - RING_AT) / RING_SPAN);
-            let swell = ease(q / RING_AT);
-            let mint = MINT.map(|channel| channel * lerp(brightness, 1.0, swell));
-            let outer = lerp(radius, 11.0, swell) + 21.0 * open;
-            let inner = (outer - 1.25) * open * (2.0 - open);
-            let glow = visibility * (1.0 - ease((q - GLOW_FADE_AT) / GLOW_FADE_SPAN));
-            // The dot's halo and soft edge fade out under the disc instead of vanishing.
-            let soft = visibility * (1.0 - swell);
-            pen.circle(X, Y, outer + 3.0, mint, 0.12 * soft)?;
-            pen.circle(X, Y, outer, mint, soft)?;
+        // Start from the dot as it was left and light it up as it swells. Open
+        // its centre as the icon takes over, both centred on the resting icon.
+        let open = 1.0 - ease_in(1.0 - (q - RING_AT) / RING_SPAN);
+        let swell = ease(q / RING_AT);
+        let mint = MINT.map(|channel| channel * lerp(brightness, 1.0, swell));
+        let outer = lerp(radius, 11.0, swell) + 21.0 * open;
+        let inner = (outer - 1.25) * open * (2.0 - open);
+        let glow = visibility * (1.0 - ease((q - GLOW_FADE_AT) / GLOW_FADE_SPAN));
+        // The dot's halo and soft edge fade out under the disc instead of vanishing.
+        let soft = visibility * (1.0 - swell);
+        pen.circle(X, Y, outer + 3.0, mint, 0.12 * soft)?;
+        pen.circle(X, Y, outer, mint, soft)?;
+        pen.arc(
+            X,
+            Y,
+            (outer + inner) * 0.5,
+            outer - inner,
+            0.0,
+            PI * 2.0,
+            mint,
+            glow,
+        )?;
+        let scale = pop(q - ICON_AT, 0.0, 1.09, 1.0 - ICON_AT);
+        self.icon(pen, false, WIDTH * scale, MINT, visibility)
+    }
+
+    fn loading_enter(
+        &mut self,
+        pen: &mut Pen<'_>,
+        q: f32,
+        progress: f32,
+        visibility: f32,
+    ) -> Result<(), Error> {
+        // Continue directly from the loading ring and small icon, expanding and
+        // fading the ring out as the icon grows to full size in mint.
+        let ring_alpha = visibility * (1.0 - ease(q / 0.72));
+        if ring_alpha > 0.004 {
+            let tint = ease(q / 0.45);
+            let ring_color = [
+                lerp(ICE[0], MINT[0], tint),
+                lerp(ICE[1], MINT[1], tint),
+                lerp(ICE[2], MINT[2], tint),
+            ];
+            let expand = ease(q);
+            let radius = lerp(22.0, 30.0, expand);
+            let stroke = lerp(2.5, 1.25, expand);
+            let filled = lerp(progress, 1.0, ease(q / 0.35));
             pen.arc(
                 X,
                 Y,
-                (outer + inner) * 0.5,
-                outer - inner,
+                radius,
+                stroke,
                 0.0,
                 PI * 2.0,
-                mint,
-                glow,
+                ring_color,
+                0.16 * ring_alpha,
             )?;
-            let scale = pop(q - ICON_AT, 0.0, 1.09, 1.0 - ICON_AT);
-            return self.icon(pen, false, WIDTH * scale, MINT, visibility);
+            let start = -0.5 * PI;
+            pen.arc(
+                X,
+                Y,
+                radius,
+                stroke,
+                start,
+                start + 2.0 * PI * filled,
+                ring_color,
+                ring_alpha,
+            )?;
         }
-        if (GROW_SECS..=CLOSE_AT).contains(&t) {
-            return self.icon(pen, false, WIDTH, MINT, visibility);
-        }
+        let tint = ease(q / 0.55);
+        let icon_color = [
+            lerp(ICE[0], MINT[0], tint),
+            lerp(ICE[1], MINT[1], tint),
+            lerp(ICE[2], MINT[2], tint),
+        ];
+        let scale = pop(q, 23.0 / WIDTH, 1.06, 1.0);
+        self.icon(pen, false, WIDTH * scale, icon_color, visibility)
+    }
+
+    fn close_and_fade(
+        &mut self,
+        pen: &mut Pen<'_>,
+        t: f32,
+        visibility: f32,
+    ) -> Result<(), Error> {
         // Before zero the pull is finishing ahead of a fresh entrance.
         let exit = if t < 0.0 { t + PULL_SECS } else { t - CLOSE_AT };
         let brightness = dot_brightness(exit - PULL_SECS);
@@ -184,7 +231,7 @@ impl Icons {
         )?;
         let mint = MINT.map(|channel| channel * brightness);
         let alpha = visibility * core;
-        let r = lerp(8.0, TOUCH_DOT, pull);
+        let r = lerp(8.0, DOT, pull);
         pen.circle(X, Y, r + 3.0, mint, 0.12 * alpha)?;
         pen.circle(X, Y, r, mint, alpha)
     }
@@ -222,42 +269,21 @@ impl Icons {
                 Badge::Active => {
                     // Freeze the morph and brightness during the separate unplug animation.
                     let t = cue.idle() - if cue.leaving { cue.age } else { 0.0 };
-                    if cues.badge_replay {
-                        return self.touch(pen, t, cues.badge_from, visibility);
+                    if (0.0..GROW_SECS).contains(&t) {
+                        let q = t / GROW_SECS;
+                        if cues.badge_replay {
+                            return self.touch_enter(pen, q, cues.badge_from, visibility);
+                        }
+                        if cue.previous == Some(Badge::Loading) {
+                            return self.loading_enter(pen, q, cues.gpu_progress, visibility);
+                        }
+                        let width = WIDTH * lerp(44.0 / 52.0, 1.0, ease(q));
+                        return self.icon(pen, false, width, MINT, visibility);
                     }
-                    let brightness = dot_brightness(t - CLOSE_AT - CLOSE_SECS);
-                    if brightness <= 0.0 {
-                        return Ok(());
+                    if (GROW_SECS..=CLOSE_AT).contains(&t) {
+                        return self.icon(pen, false, WIDTH, MINT, visibility);
                     }
-                    let mint = MINT.map(|channel| channel * brightness);
-                    let grow = ease(t / GROW_SECS);
-                    let close = ease((t - CLOSE_AT) / CLOSE_SECS);
-                    let width = WIDTH * lerp(44.0 / 52.0, 1.0, grow);
-                    self.icon(
-                        pen,
-                        false,
-                        width * (1.0 - close),
-                        mint,
-                        visibility * (1.0 - close),
-                    )?;
-                    if close <= 0.0 {
-                        return Ok(());
-                    }
-                    // Fade the dot and its glow in as the icon contracts.
-                    let alpha = visibility * close;
-                    for (spread, opacity) in [(7.0, 0.035), (4.5, 0.07), (2.5, 0.13), (1.0, 0.19)] {
-                        pen.arc(
-                            X,
-                            Y,
-                            2.75,
-                            5.5 + 2.0 * spread,
-                            0.0,
-                            2.0 * PI,
-                            mint,
-                            alpha * opacity * 0.51,
-                        )?;
-                    }
-                    pen.circle(X, Y, FIRST_DOT, mint, alpha)
+                    self.close_and_fade(pen, t, visibility)
                 }
             }
         })
@@ -326,19 +352,18 @@ mod tests {
     }
 
     #[test]
-    fn egpu_indicator_contracts_to_an_eleven_pixel_dot_then_fades() {
+    fn egpu_indicator_contracts_to_an_eight_pixel_dot_then_fades() {
         let mut cues = Cues::new();
-        render(&mut cues, Badge::Loading, 1.0, 0.0);
+        let loading = render(&mut cues, Badge::Loading, 1.0, 0.0);
         let start = render(&mut cues, Badge::Active, 0.0, 0.0);
+        assert!(start.px == loading.px);
         let peak = render(&mut cues, Badge::Active, 0.0, 0.60);
         for dt in [0.78, 1.9, 0.32] {
             let held = render(&mut cues, Badge::Active, 0.0, dt);
             assert!(held.px == peak.px, "icon changed at {}s", cues.badge.age);
         }
-        let closing = render(&mut cues, Badge::Active, 0.0, 0.17);
-        let dot = render(&mut cues, Badge::Active, 0.0, 0.17);
-        assert!(pixel(&start, 58, 34)[3] > 0.9);
-        assert_eq!(pixel(&start, 61, 34)[3], 0.0);
+        let closing = render(&mut cues, Badge::Active, 0.0, 0.26);
+        let dot = render(&mut cues, Badge::Active, 0.0, 0.10);
         assert!(pixel(&peak, 61, 34)[3] > 0.9);
         assert_eq!(pixel(&peak, 42, 8)[3], 0.0);
         assert_eq!(pixel(&peak, 64, 34)[3], 0.0);
@@ -346,7 +371,7 @@ mod tests {
         assert_eq!(pixel(&closing, 64, 34)[3], 0.0);
         assert!(pixel(&dot, 42, 34)[1] > pixel(&dot, 42, 34)[0]);
         let area = dot.px.iter().filter(|p| p[3] > 0.9).count();
-        assert!((85..=105).contains(&area), "{area}");
+        assert!((45..=58).contains(&area), "{area}");
         let green = pixel(&dot, 42, 34)[1];
         for (dt, seconds) in [(5.0, 5.0), (10.0, 15.0), (14.0, 29.0)] {
             let fading = render(&mut cues, Badge::Active, 0.0, dt);
@@ -450,13 +475,8 @@ mod tests {
                 replay(&mut cues);
                 let mut last = area(&render(&mut cues, active, 0.0, 0.0));
                 let jump = (last - area(&before)).abs();
-                // The first showing ends on an 11 px dot, the replay on an 8 px one.
-                // Once it is a dot only its faint halo may differ.
-                let limit = match (press > CLOSE_AT + 1.0, touched) {
-                    (true, true) => 5.0,
-                    (true, false) => 12.0,
-                    _ => 90.0,
-                };
+                // Once it is a dot both showings share the exact same 8 px dot and halo.
+                let limit = if press > CLOSE_AT + 1.0 { 5.0 } else { 90.0 };
                 assert!(jump < limit, "touched {touched}, press {press}: {jump}");
                 for frame in 0..60 {
                     let now = area(&render(&mut cues, active, 0.0, dt));
@@ -468,6 +488,32 @@ mod tests {
                     last = now;
                 }
             }
+        }
+    }
+
+    #[test]
+    fn first_showing_bridges_loading_and_matches_touch_fade() {
+        let mut first = Cues::new();
+        let loading = render(&mut first, Badge::Loading, 1.0, 0.0);
+        let at_zero = render(&mut first, Badge::Active, 0.0, 0.0);
+        assert!(
+            at_zero.px == loading.px,
+            "Loading->Active must continue from the loading ring instead of cutting abruptly"
+        );
+
+        let mut touched = Cues::new();
+        render(&mut touched, Badge::Active, 0.0, 0.0);
+        render(&mut touched, Badge::Active, 0.0, 40.0);
+        replay(&mut touched);
+        render(&mut touched, Badge::Active, 0.0, 0.0);
+
+        let mut elapsed = 0.0_f32;
+        for target in [1.0, 3.0, 4.0, 5.0, 10.0, 20.0, 30.0, 35.0] {
+            let dt = target - elapsed;
+            elapsed = target;
+            let a = render(&mut first, Badge::Active, 0.0, dt);
+            let b = render(&mut touched, Badge::Active, 0.0, dt);
+            assert!(a.px == b.px, "first and touch differ at {target}s");
         }
     }
 

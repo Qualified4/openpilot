@@ -724,10 +724,10 @@ mod tests {
             shot(&mut face, &mut raster, name);
             assert!(raster.px[34 * 536 + 61][3] > 0.9, "{time}s");
         }
-        face.step(0.17, &s);
+        face.step(0.26, &s);
         shot(&mut face, &mut raster, "closing");
         assert!((0.3..0.8).contains(&raster.px[34 * 536 + 51][3]));
-        face.step(0.17, &s);
+        face.step(0.10, &s);
         shot(&mut face, &mut raster, "dot");
         assert!(raster.px[34 * 536 + 42][3] > 0.9);
         for (seconds, name) in [(5, "5s"), (10, "15s"), (14, "29s")] {
