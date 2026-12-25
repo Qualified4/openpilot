@@ -203,6 +203,7 @@ pub enum Icon {
     Camera,
     Bump,
     School,
+    Toll,
     Curve { left: bool },
     Turn { left: bool },
 }
@@ -218,6 +219,7 @@ impl Icon {
             (p::I_CURVE, Self::Curve { left }),
             (p::I_UP, Self::Up),
             (p::I_DOWN, Self::Down),
+            (p::I_TOLL, Self::Toll),
         ]
         .into_iter()
         .find_map(|(prop, icon)| (tg.props[prop] > 0.0).then_some(icon))

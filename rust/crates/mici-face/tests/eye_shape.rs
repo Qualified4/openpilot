@@ -136,14 +136,167 @@ fn lead_departure_uses_71x83_r35_round_eyes_with_10px_bounce() {
     assert_eq!(tg_after.face[F::Square as usize], 0.0);
     assert_eq!(tg_after.eye_bounce_y, 0.0);
 
-    // 2. Scene::Go and Scene::Resume
-    for scene in [Scene::Go, Scene::Resume] {
-        let tg_go = targets(&frame(scene, driving_signals(), Overlays::default(), 0.20), &DAY);
-        assert_eq!(tg_go.face[F::Square as usize], 0.0, "{scene:?}");
-        assert_eq!(tg_go.face[F::Ew as usize], 71.0, "{scene:?}");
-        assert_eq!(tg_go.face[F::Eh as usize], 83.0, "{scene:?}");
-        assert_eq!(tg_go.face[F::Er as usize], 35.0, "{scene:?}");
-        assert!((tg_go.eye_bounce_y + 10.0).abs() < 1e-3, "{scene:?}");
+    // 2. Scene::Go without prior lead departure keeps normal square eyes and 0 bounce.
+    let tg_go_nolead = targets(&frame(Scene::Go, driving_signals(), Overlays::default(), 0.20), &DAY);
+    assert_eq!(tg_go_nolead.face[F::Square as usize], 1.0);
+    assert_eq!(tg_go_nolead.face[F::Ew as usize], 66.0);
+    assert_eq!(tg_go_nolead.face[F::Eh as usize], 78.0);
+    assert_eq!(tg_go_nolead.eye_bounce_y, 0.0);
+
+    // Scene::Go continuing a lead departure detected during Stop keeps round eyes without re-bouncing.
+    let ov_go_cont = Overlays {
+        depart: 0.9,
+        depart_age: Some(0.60),
+        ..Overlays::default()
+    };
+    let tg_go_cont = targets(&frame(Scene::Go, driving_signals(), ov_go_cont, 0.20), &DAY);
+    assert_eq!(tg_go_cont.face[F::Square as usize], 0.0);
+    assert_eq!(tg_go_cont.face[F::Ew as usize], 71.0);
+    assert_eq!(tg_go_cont.face[F::Eh as usize], 83.0);
+    assert_eq!(tg_go_cont.eye_bounce_y, 0.0, "must not start a second bounce in Scene::Go");
+
+    // 3. Scene::Resume
+    let tg_resume = targets(&frame(Scene::Resume, driving_signals(), Overlays::default(), 0.20), &DAY);
+    assert_eq!(tg_resume.face[F::Square as usize], 0.0);
+    assert_eq!(tg_resume.face[F::Ew as usize], 71.0);
+    assert_eq!(tg_resume.face[F::Eh as usize], 83.0);
+    assert_eq!(tg_resume.face[F::Er as usize], 35.0);
+    assert!((tg_resume.eye_bounce_y + 10.0).abs() < 1e-3);
+}
+
+#[test]
+fn lead_departure_regressions_no_false_go_no_double_bounce_no_1_7s_height_snap() {
+    use openpilot_mici_face::director::Director;
+    let dt = 1.0 / 60.0;
+
+    // Regression 1a: Stop 6s with NO lead -> Go must stay square with 0 bounce.
+    {
+        let mut d = Director::new();
+        let mut rig = Rig::new();
+        let mut s = driving_signals();
+        s.started_time = 10.0;
+        s.face_detected = true;
+        s.standstill = true;
+        s.v_ego = 0.0;
+        s.lead = false;
+        let mut now = 10.0;
+        for i in 0..360 {
+            now += dt;
+            let out = d.step(now, s);
+            rig.update(if i == 0 { 0.0 } else { dt as f32 }, now as f32, targets(&out, &DAY));
+        }
+        s.standstill = false;
+        s.v_ego = 2.0;
+        let mut saw_go = false;
+        for _ in 0..90 {
+            now += dt;
+            let out = d.step(now, s);
+            if out.scene == Scene::Go {
+                saw_go = true;
+            }
+            let tg = targets(&out, &DAY);
+            assert_eq!(tg.eye_bounce_y, 0.0, "no-lead Go must never bounce");
+            assert_eq!(tg.face[F::Square as usize], 1.0, "no-lead Go must stay square");
+        }
+        assert!(saw_go, "fixture must enter Scene::Go");
+    }
+
+    // Regression 1b: Lead departs while stopped, ego follows at 0.3s -> only ONE bounce peak.
+    {
+        let mut d = Director::new();
+        let mut s = driving_signals();
+        s.started_time = 10.0;
+        s.face_detected = true;
+        s.standstill = true;
+        s.v_ego = 0.0;
+        s.lead = true;
+        s.lead_track = 7;
+        s.lead_d = 5.0;
+        s.lead_v = 0.0;
+        let mut now = 10.0;
+        let mut rf = 1i64;
+        for _ in 0..180 {
+            now += dt;
+            rf += 1;
+            s.radar_frame = Some(rf);
+            d.step(now, s);
+        }
+        // Lead pulls away (3+ frames rising lead_d)
+        let mut bounce_entries = 0usize;
+        let mut was_bouncing = false;
+        let mut saw_go = false;
+        for i in 0..120 {
+            now += dt;
+            rf += 1;
+            s.radar_frame = Some(rf);
+            s.lead_d += 0.12;
+            s.lead_v = 3.0;
+            if i == 20 {
+                // Ego starts moving ~0.3s after lead departure
+                s.standstill = false;
+                s.v_ego = 1.5;
+            }
+            let out = d.step(now, s);
+            if out.scene == Scene::Go {
+                saw_go = true;
+            }
+            let tg = targets(&out, &DAY);
+            let bouncing = tg.eye_bounce_y < -0.5;
+            if bouncing && !was_bouncing {
+                bounce_entries += 1;
+            }
+            was_bouncing = bouncing;
+        }
+        assert!(saw_go, "fixture must enter Scene::Go");
+        assert_eq!(bounce_entries, 1, "must bounce exactly once across Stop->Go");
+    }
+
+    // Regression 2: Lead departs while ego stays stopped past 1.7s -> no 7px single-frame Eh snap.
+    {
+        let mut d = Director::new();
+        let mut rig = Rig::new();
+        let mut s = driving_signals();
+        s.started_time = 10.0;
+        s.face_detected = true;
+        s.standstill = true;
+        s.v_ego = 0.0;
+        s.lead = true;
+        s.lead_track = 9;
+        s.lead_d = 5.0;
+        s.lead_v = 0.0;
+        let mut now = 10.0;
+        let mut rf = 1i64;
+        for i in 0..180 {
+            now += dt;
+            rf += 1;
+            s.radar_frame = Some(rf);
+            let out = d.step(now, s);
+            rig.update(if i == 0 { 0.0 } else { dt as f32 }, now as f32, targets(&out, &DAY));
+        }
+        let mut prev_eh = rig.v(F::Eh);
+        let mut max_eh_step = 0.0_f32;
+        let mut saw_depart = false;
+        for _ in 0..180 {
+            now += dt;
+            rf += 1;
+            s.radar_frame = Some(rf);
+            s.lead_d += 0.12;
+            s.lead_v = 3.0;
+            let out = d.step(now, s);
+            if out.overlays.depart_age.is_some() {
+                saw_depart = true;
+            }
+            let tg = targets(&out, &DAY);
+            rig.update(dt as f32, now as f32, tg);
+            let eh = rig.v(F::Eh);
+            max_eh_step = max_eh_step.max((eh - prev_eh).abs());
+            prev_eh = eh;
+        }
+        assert!(saw_depart, "fixture must trigger lead departure in Stop");
+        assert!(
+            max_eh_step < 2.0,
+            "Eh must ease smoothly into resting Stop at 1.7s, got max frame step {max_eh_step:.2}px"
+        );
     }
 }
 
@@ -208,11 +361,12 @@ fn everyday_parking_and_side_look_scenes_keep_new_square_eyes() {
 
 #[test]
 fn arrival_pin_starts_and_ends_with_new_square_eye() {
-    assert!((arrival_eye_pose(0.2).square - 1.0).abs() < 1e-4);
-    assert!(arrival_eye_pose(0.90).square < 0.05);
-    assert!(arrival_eye_pose(2.10).square < 0.05);
-    assert!((arrival_eye_pose(2.40).square - 1.0).abs() < 1e-4);
-    assert!((arrival_eye_pose(3.00).square - 1.0).abs() < 1e-4);
+    use openpilot_mici_face::mood::DriveMood;
+    assert!((arrival_eye_pose(0.2, DriveMood::Normal).square - 1.0).abs() < 1e-4);
+    assert!(arrival_eye_pose(0.90, DriveMood::Normal).square < 0.05);
+    assert!(arrival_eye_pose(2.10, DriveMood::Normal).square < 0.05);
+    assert!((arrival_eye_pose(2.40, DriveMood::Normal).square - 1.0).abs() < 1e-4);
+    assert!((arrival_eye_pose(3.00, DriveMood::Normal).square - 1.0).abs() < 1e-4);
 }
 
 #[cfg(feature = "raster")]

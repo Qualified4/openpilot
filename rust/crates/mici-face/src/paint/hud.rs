@@ -297,6 +297,7 @@ impl Painter {
                 Icon::Camera => camera(pen, fx, pal, al),
                 Icon::Bump => bump(pen, fx, pal, al),
                 Icon::School => school(pen, fx, pal, al),
+                Icon::Toll => toll(pen, fx, pal, al),
                 Icon::Curve { left } => {
                     let m = side(left);
                     let s = 15.0;
@@ -436,6 +437,20 @@ fn school(pen: &mut Pen<'_>, fx: f32, pal: &Palette, al: f32) -> Result<(), Erro
     pen.text("어린이", Font::Pretendard, 22.0, fx, 31.0, BLACK, 1.0)
 }
 
+fn toll(pen: &mut Pen<'_>, fx: f32, pal: &Palette, al: f32) -> Result<(), Error> {
+    let cy = 30.0;
+    pen.rrect(fx - 22.0, cy - 13.0, 44.0, 9.0, 4.5, pal.warn, al)?;
+    pen.rrect(fx - 18.0, cy - 7.0, 6.0, 20.0, 3.0, pal.warn, al)?;
+    pen.rrect(fx + 12.0, cy - 7.0, 6.0, 20.0, 3.0, pal.warn, al)?;
+    pen.line(
+        (fx - 8.0, cy + 10.0),
+        (fx + 6.5, cy + 2.5),
+        4.5,
+        pal.warn,
+        al,
+    )
+}
+
 const SIGN: (f32, f32) = (492.0, 46.0);
 
 pub(super) fn limit_sign(pen: &mut Pen<'_>, rig: &Rig) -> Result<(), Error> {
@@ -535,8 +550,9 @@ pub fn arrival_hides_eyes(age: f32) -> bool {
 }
 
 /// Computes the arrival eye pose for `paint.rs` (`eye_mesh`) so eyes flatten under the pin,
-/// disappear while the pin stands/hops, then spring back up from the flattened bar to blink and smile.
-pub fn arrival_eye_pose(age: f32) -> ArrivalEyePose {
+/// disappear while the pin stands/hops, then spring back up from the flattened bar and play the
+/// mood-specific expression (`Calm`, `Normal`, `Live`, `Rough`).
+pub fn arrival_eye_pose(age: f32, mood: crate::mood::DriveMood) -> ArrivalEyePose {
     if age < 0.98 {
         let d = if age <= 0.58 {
             0.0
@@ -590,7 +606,7 @@ pub fn arrival_eye_pose(age: f32) -> ArrivalEyePose {
         } else {
             1.0
         };
-        let h = if age <= 2.10 {
+        let mut h = if age <= 2.10 {
             9.0
         } else if age <= 2.30 {
             lerp(9.0, 90.0, d1_out((age - 2.10) / 0.20))
@@ -601,7 +617,7 @@ pub fn arrival_eye_pose(age: f32) -> ArrivalEyePose {
         } else {
             78.0
         };
-        let w = if age <= 2.10 {
+        let mut w = if age <= 2.10 {
             104.0
         } else if age <= 2.30 {
             lerp(104.0, 60.0, d1_out((age - 2.10) / 0.20))
@@ -612,7 +628,7 @@ pub fn arrival_eye_pose(age: f32) -> ArrivalEyePose {
         } else {
             66.0
         };
-        let base_y = if age <= 2.10 {
+        let mut eye_y = if age <= 2.10 {
             ARRIVAL_FLOOR + 2.0
         } else if age <= 2.32 {
             lerp(ARRIVAL_FLOOR + 2.0, 104.0, d1_out((age - 2.10) / 0.22))
@@ -623,12 +639,59 @@ pub fn arrival_eye_pose(age: f32) -> ArrivalEyePose {
         } else {
             112.0
         };
-        let hop = if age > 2.86 && age < 3.20 {
-            sin((age - 2.86) / 0.34 * PI) * 7.0
-        } else {
-            0.0
-        };
-        let blink = 1.0 - 0.94 * (1.0 - (age - 2.72).abs() / 0.08).max(0.0);
+        let blink_at = |at: f32| 1.0 - 0.94 * (1.0 - (age - at).abs() / 0.08).max(0.0);
+        let mut blink = 1.0_f32;
+        match mood {
+            crate::mood::DriveMood::Calm => {
+                blink = blink_at(2.62);
+                let nod = if age <= 3.05 {
+                    0.0
+                } else if age <= 3.38 {
+                    lerp(0.0, 7.0, d1_io((age - 3.05) / 0.33))
+                } else if age <= 3.75 {
+                    lerp(7.0, 0.0, d1_io((age - 3.38) / 0.37))
+                } else {
+                    0.0
+                };
+                eye_y += nod;
+            }
+            crate::mood::DriveMood::Normal => {
+                blink = blink_at(2.72);
+                if age > 2.86 && age < 3.20 {
+                    eye_y -= sin((age - 2.86) / 0.34 * PI) * 7.0;
+                }
+            }
+            crate::mood::DriveMood::Live => {
+                for (a, d, amp) in [
+                    (2.60_f32, 0.34_f32, 22.0_f32),
+                    (2.96, 0.32, 16.0),
+                    (3.30, 0.26, 8.0),
+                ] {
+                    if age > a && age < a + d {
+                        eye_y -= sin((age - a) / d * PI) * amp;
+                    }
+                }
+            }
+            crate::mood::DriveMood::Rough => {
+                let up = if age <= 2.52 {
+                    0.0
+                } else if age <= 2.78 {
+                    lerp(0.0, 1.0, d1_out((age - 2.52) / 0.26))
+                } else if age <= 3.15 {
+                    lerp(1.0, -1.0, d1_io((age - 2.78) / 0.37))
+                } else if age <= 3.40 {
+                    lerp(-1.0, -0.6, d1_io((age - 3.15) / 0.25))
+                } else if age <= 3.58 {
+                    lerp(-0.6, 0.0, d1_io((age - 3.40) / 0.18))
+                } else {
+                    0.0
+                };
+                eye_y += -9.0 * up;
+                h *= 1.0 + 0.07 * up;
+                w *= 1.0 - 0.04 * up;
+                blink = blink_at(3.55);
+            }
+        }
         let square = if age <= 2.10 {
             0.0
         } else if age <= 2.34 {
@@ -638,13 +701,93 @@ pub fn arrival_eye_pose(age: f32) -> ArrivalEyePose {
         };
         ArrivalEyePose {
             sep: 2.0 * lerp(46.0, 64.0, u),
-            eye_y: base_y - hop,
+            eye_y,
             w,
             h: (h * blink).max(3.0),
             alpha: 1.0,
             square,
         }
     }
+}
+
+/// Draws the arrival mood's foreground accents (sparkles for `Live`, relief puff for `Rough`)
+/// and the Korean greeting text below the eyes right after the eyes pop back out.
+pub(super) fn arrival_mood_overlay(
+    pen: &mut Pen<'_>,
+    rig: &Rig,
+    fx: f32,
+) -> Result<(), Error> {
+    let Some((GreetingKind::Arrival, age, _)) = rig.targets.greeting else {
+        return Ok(());
+    };
+    let mood = rig.targets.arrival_mood;
+    match mood {
+        crate::mood::DriveMood::Live => {
+            const SPARK_COL: Rgb = [255.0 / BLOOM, 226.0 / BLOOM, 166.0 / BLOOM];
+            for (x, y, r, start) in [
+                (128.0_f32, 62.0_f32, 13.0_f32, 2.72_f32),
+                (410.0, 48.0, 16.0, 2.80),
+                (432.0, 112.0, 9.0, 3.02),
+                (108.0, 118.0, 8.0, 3.00),
+            ] {
+                let q = clamp((age - start) / 0.75, 0.0, 1.0);
+                if q > 0.0 && q < 1.0 {
+                    let drift = d1_out(q);
+                    let sx = x + if x < fx { -12.0 } else { 12.0 } * drift;
+                    let sy = y - 8.0 * drift;
+                    let size = r * sin((q * 1.15).min(1.0) * PI);
+                    twinkle(pen, sx, sy, size, SPARK_COL, 1.0)?;
+                }
+            }
+        }
+        crate::mood::DriveMood::Rough => {
+            const PUFF_COL: Rgb = [255.0 / BLOOM, 226.0 / BLOOM, 184.0 / BLOOM];
+            let q = clamp((age - 2.90) / 0.75, 0.0, 1.0);
+            if q > 0.0 && q < 1.0 {
+                let drift = d1_out(q);
+                let al = 0.75 * sin(q * PI);
+                for (dx, dy, r) in [(0.0_f32, 0.0_f32, 7.0_f32), (13.0, -6.0, 5.0), (23.0, -13.0, 3.2)] {
+                    pen.circle(
+                        392.0 + 30.0 * drift + dx,
+                        150.0 - 8.0 * drift + dy,
+                        r * (0.6 + 0.6 * q),
+                        PUFF_COL,
+                        al,
+                    )?;
+                }
+            }
+        }
+        _ => {}
+    }
+    // Text appears right after eyes pop out (2.35..2.60s) so drivers who shut off within 4s see it.
+    let q_in = if age <= 2.35 {
+        0.0
+    } else if age <= 2.60 {
+        d1_out((age - 2.35) / 0.25)
+    } else {
+        1.0
+    };
+    let q_out = if age <= 3.92 {
+        1.0
+    } else if age <= 4.15 {
+        1.0 - d1_io((age - 3.92) / 0.23)
+    } else {
+        0.0
+    };
+    let alpha = q_in * q_out;
+    if alpha > 0.004 {
+        const TEXT_COL: Rgb = [253.0 / BLOOM, 238.0 / BLOOM, 188.0 / BLOOM];
+        pen.text(
+            mood.caption(),
+            Font::Pretendard,
+            28.0,
+            fx,
+            204.0 + (1.0 - q_in) * 8.0,
+            TEXT_COL,
+            alpha,
+        )?;
+    }
+    Ok(())
 }
 
 /// Time-of-day picture of the startup greeting in the limit sign's corner; a sign always wins. It runs

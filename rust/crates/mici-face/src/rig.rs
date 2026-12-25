@@ -874,6 +874,7 @@ impl Rig {
             p::I_SCHOOL,
             p::LIMIT,
             p::I_BUMP,
+            p::I_TOLL,
             p::CHEV,
             p::HZ,
         ] {

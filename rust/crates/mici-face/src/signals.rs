@@ -333,6 +333,10 @@ pub struct Signals {
     pub arrived: bool,
     /// Stock navigation 0x4B9 SEGMENT route state: 0 unknown/stale, 1 unguided, 2 guiding, 3 recalculating.
     pub navi_route: u8,
+    /// OEM navigation tollgate flag (`carState.naviToll`, `0x4A3 HDA_INFO_4A3.TollExist == 1`).
+    pub navi_toll: bool,
+    /// Device-frame yaw rate from `livePose.angularVelocityDevice.z` (rad/s).
+    pub pose_yaw_rate: Option<f32>,
 }
 
 impl Signals {
@@ -496,6 +500,8 @@ impl Signals {
         dm_passenger_gaze: SeatGaze::INACTIVE,
         arrived: false,
         navi_route: 0,
+        navi_toll: false,
+        pose_yaw_rate: None,
     };
 
     /// Fields missing from serialised signals.
@@ -548,6 +554,7 @@ impl Signals {
             self.started_time = 0.0;
         }
         self.live_pose = self.live_pose.filter(|pose| pose.is_finite());
+        self.pose_yaw_rate = self.pose_yaw_rate.filter(|v| v.is_finite());
         self.dm_driver_gaze.sanitize();
         self.dm_passenger_gaze.sanitize();
         for obs in &mut self.pass_obs {

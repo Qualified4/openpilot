@@ -55,8 +55,10 @@ pub mod p {
     pub const DASH: usize = 33;
     /// Soft rounded cheek blush under both eyes.
     pub const BLUSH: usize = 34;
+    /// Top-centre one-shot tollgate icon.
+    pub const I_TOLL: usize = 35;
 }
-pub const PROPS: usize = 35;
+pub const PROPS: usize = 36;
 
 /// Colour slots in `Targets::colors` / `Rig::colors`.
 pub const EYE: usize = 0;
@@ -329,6 +331,8 @@ pub struct Targets {
     pub wind: crate::wind::WindInput,
     /// Cabin tunnel lighting inputs.
     pub tunnel: crate::tunnel::TunnelInput,
+    /// Drive mood for `GreetingKind::Arrival`.
+    pub arrival_mood: crate::mood::DriveMood,
 }
 
 impl Targets {
@@ -431,6 +435,7 @@ impl Default for Targets {
             variation: None,
             wind: crate::wind::WindInput::default(),
             tunnel: crate::tunnel::TunnelInput::default(),
+            arrival_mood: crate::mood::DriveMood::Normal,
         }
     }
 }
@@ -1040,6 +1045,15 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             };
             if let Some(age) = depart_age {
                 x.lead_depart(age);
+                // Smoothly ease back to resting Stop height (76) over 1.30..1.70s so enabling
+                // `resting` at 1.70s produces no single-frame height jump.
+                if age > 1.30 {
+                    let u = ease((age - 1.30) / 0.40);
+                    x.set(F::Eh, lerp(83.0, 76.0, u));
+                    x.set(F::Ew, lerp(71.0, 66.0, u));
+                    x.set(F::Er, lerp(35.0, 31.0, u));
+                    x.set(F::Square, u);
+                }
                 x.set(F::Gy, -3.0 * ov.depart);
             } else {
                 x.o.resting = true;
@@ -1070,7 +1084,9 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
         Scene::Go => {
             if !ov.from_rest {
-                x.lead_depart(t);
+                if let Some(age) = ov.depart_age {
+                    x.lead_depart(age);
+                }
             }
         }
         Scene::PassLook => {
@@ -1338,6 +1354,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.on(p::EXCL, 1.0);
             } else {
                 x.set(F::Swirl, 1.0);
+                x.set(F::Square, 0.0);
                 x.set(F::Ew, 66.0);
                 x.set(F::Eh, 66.0);
                 x.set(F::Er, 33.0);
@@ -1477,6 +1494,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
         Scene::Fault => {
             x.set(F::Swirl, 1.0);
+            x.set(F::Square, 0.0);
             x.set(F::Ew, 66.0);
             x.set(F::Eh, 66.0);
             x.set(F::Er, 33.0);
@@ -1635,6 +1653,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 }
                 2 => {
                     x.eye(hex(0xFFB057));
+                    x.set(F::Square, 0.0);
                     x.set(F::Ew, 76.0);
                     x.set(F::Eh, 84.0);
                     x.set(F::Er, 38.0);
@@ -1784,8 +1803,84 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                     }
                 }
                 GreetingKind::Arrival => {
-                    let sm = arrival_smile(t);
-                    x.set(F::LidB, clamp(sm, 0.0, 1.0));
+                    let mood = ov.arrival_mood;
+                    match mood {
+                        crate::mood::DriveMood::Calm => {
+                            let sm = if t <= 2.65 {
+                                0.0
+                            } else if t <= 3.05 {
+                                lerp(0.0, 0.55, arrival_io((t - 2.65) / 0.40))
+                            } else if t <= 3.90 {
+                                0.55
+                            } else if t <= 4.14 {
+                                lerp(0.55, 0.0, arrival_io((t - 3.90) / 0.24))
+                            } else {
+                                0.0
+                            };
+                            x.set(F::LidB, clamp(sm, 0.0, 1.0));
+                        }
+                        crate::mood::DriveMood::Normal => {
+                            let sm = arrival_smile(t);
+                            x.set(F::LidB, clamp(sm, 0.0, 1.0));
+                        }
+                        crate::mood::DriveMood::Live => {
+                            let sm = if t <= 2.60 {
+                                0.0
+                            } else if t <= 2.78 {
+                                lerp(0.0, 1.0, arrival_back((t - 2.60) / 0.18))
+                            } else if t <= 3.90 {
+                                1.0
+                            } else if t <= 4.14 {
+                                lerp(1.0, 0.0, arrival_io((t - 3.90) / 0.24))
+                            } else {
+                                0.0
+                            };
+                            x.set(F::LidB, clamp(sm, 0.0, 1.0));
+                            let rot = if t <= 2.60 {
+                                0.0
+                            } else if t <= 2.78 {
+                                lerp(0.0, -0.10, ease((t - 2.60) / 0.18))
+                            } else if t <= 3.15 {
+                                lerp(-0.10, 0.10, arrival_io((t - 2.78) / 0.37))
+                            } else if t <= 3.50 {
+                                lerp(0.10, -0.05, arrival_io((t - 3.15) / 0.35))
+                            } else if t <= 3.70 {
+                                lerp(-0.05, 0.0, arrival_io((t - 3.50) / 0.20))
+                            } else {
+                                0.0
+                            };
+                            x.set(F::Rot, rot);
+                        }
+                        crate::mood::DriveMood::Rough => {
+                            if t < 3.55 {
+                                let lid = if t <= 2.65 {
+                                    0.0
+                                } else if t <= 2.95 {
+                                    lerp(0.0, 0.46, arrival_io((t - 2.65) / 0.30))
+                                } else {
+                                    0.46
+                                };
+                                let tilt = if t <= 2.55 {
+                                    0.0
+                                } else if t <= 2.95 {
+                                    lerp(0.0, -0.30, arrival_io((t - 2.55) / 0.40))
+                                } else {
+                                    -0.30
+                                };
+                                x.set(F::LidT, lid);
+                                x.set(F::Tilt, tilt);
+                            } else {
+                                let sm = if t <= 3.90 {
+                                    0.50
+                                } else if t <= 4.14 {
+                                    lerp(0.50, 0.0, arrival_io((t - 3.90) / 0.24))
+                                } else {
+                                    0.0
+                                };
+                                x.set(F::LidB, clamp(sm, 0.0, 1.0));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2788,6 +2883,23 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
         // carrot-man serv/tick.rs sets the school limit independently of HDA distance.
         x.o.limit = 30;
         x.on(p::LIMIT, 1.);
+    }
+    x.o.arrival_mood = ov.arrival_mood;
+    if ov.toll_icon
+        && !x.o.urgent
+        && [
+            p::I_CAM,
+            p::I_SCHOOL,
+            p::I_BUMP,
+            p::I_TURN,
+            p::I_CURVE,
+            p::I_UP,
+            p::I_DOWN,
+        ]
+        .into_iter()
+        .all(|idx| x.o.props[idx] == 0.0)
+    {
+        x.on(p::I_TOLL, 1.0);
     }
     if s.camera_braking() || s.bump_braking() || s.school_braking() {
         x.o.val = target;

@@ -2,12 +2,14 @@
 //! always-on overlays. No drawing and no messaging, so every rule here is unit tested on its own.
 use super::{
     bump::BumpWatch,
+    mood::{DriveMood, DriveMoodTracker},
     pass::{
         pass_duration, PassMode, PassTracker, CALM_STRAIGHT_SECS, DM_LOOK_GRACE_SECS,
         PASS_COOLDOWN_SECS, RESLEEP_GLYPHS,
     },
     scene::{Layer, Scene},
     signals::{Calibration, Events, Gear, Signals, Source, Wifi},
+    toll::TollWatch,
 };
 
 /// Gear debounce: P→R→N→D passes R for 0.08–0.09 s and N for 0.05–0.11 s on the real car.
@@ -270,6 +272,10 @@ pub struct Overlays {
     pub tap_react: TapReactKind,
     /// Active 24h startup greeting period (`Scene::Greeting`).
     pub greeting: GreetingKind,
+    /// Drive mood captured when `GreetingKind::Arrival` starts.
+    pub arrival_mood: DriveMood,
+    /// One-shot top-centre tollgate icon (`0x4A3 TollExist == 1`, ~3 s).
+    pub toll_icon: bool,
     /// Briefly retain the warning expression while the gauge follows live input.
     pub held_dm_level: u8,
     /// Active DM eye-contact reaction variant (`Scene::GazeMatch`).
@@ -755,8 +761,10 @@ impl MotionEdges {
             && prev.radar_frame.is_some();
         if !continuous {
             self.rising_samples = 0;
-            self.depart_at = None;
-            self.departure_seen = false;
+            if scene != Scene::Go {
+                self.depart_at = None;
+                self.departure_seen = false;
+            }
         } else if s.radar_frame != prev.radar_frame {
             let delta = s.lead_d - prev.lead_d;
             if delta > 0.0 && delta < 1.5 && s.lead_v > 0.0 {
@@ -1393,6 +1401,9 @@ pub struct Director {
     /// True once the arrival greeting has been played during the current drive.
     arrival_played: bool,
     arrival: ArrivalTracker,
+    mood: DriveMoodTracker,
+    arrival_mood: DriveMood,
+    toll: TollWatch,
     gaze_react: GazeReactKind,
     drive_break_kind: DriveBreakKind,
     drive_break_mins: u16,
@@ -1494,6 +1505,9 @@ impl Director {
             greeting_start: None,
             arrival_played: false,
             arrival: ArrivalTracker::default(),
+            mood: DriveMoodTracker::new(),
+            arrival_mood: DriveMood::Normal,
+            toll: TollWatch::new(),
             gaze_react: GazeReactKind::Driver(SeatGazeVariant::Smile),
             drive_break_kind: DriveBreakKind::Yawn,
             drive_break_mins: 30,
@@ -1919,6 +1933,9 @@ impl Director {
                 self.greeting_start = None;
                 self.arrival_played = false;
                 self.arrival.reset();
+                self.mood.reset();
+                self.arrival_mood = DriveMood::Normal;
+                self.toll.reset();
                 self.prev.started = false;
             }
         }
@@ -1934,6 +1951,7 @@ impl Director {
         let continuous =
             !reset && !session_changed && s.started && p.started && s.car_fresh && p.car_fresh;
         let arrival_rule = self.arrival.step(now, dt, &s, &p, continuous);
+        self.mood.step(dt, &s, continuous);
         // A lone wheel-flag dropout near zero must not restart the stop clock.
         // Definite motion and gear changes still release immediately.
         let pending = self.stopped.since.is_some();
@@ -2410,6 +2428,7 @@ impl Director {
             && arrival_cover
         {
             self.greeting = GreetingKind::Arrival;
+            self.arrival_mood = self.mood.classify();
             self.greeting_start = Some(now);
             self.arrival_played = true;
         }
@@ -2635,6 +2654,36 @@ impl Director {
         }
         overlays.tap_react = self.tap_react;
         overlays.greeting = self.greeting;
+        overlays.arrival_mood = self.arrival_mood;
+        let toll_slot_free = scene.layer() > Layer::P1
+            && !matches!(
+                scene,
+                Scene::Cam
+                    | Scene::Bump
+                    | Scene::School
+                    | Scene::Curve
+                    | Scene::Atc
+                    | Scene::Speedup
+                    | Scene::Limit
+                    | Scene::Sleep
+                    | Scene::Boot
+                    | Scene::Update
+                    | Scene::Calib
+                    | Scene::Recalib
+                    | Scene::RebootReq
+                    | Scene::Greeting
+                    | Scene::GearP
+                    | Scene::GearR
+                    | Scene::PEgpu
+                    | Scene::EgpuLoading
+                    | Scene::ParkWake
+                    | Scene::TouchWake
+                    | Scene::ParkProximity
+                    | Scene::ParkClear
+                    | Scene::Hazard
+                    | Scene::Wake
+            );
+        overlays.toll_icon = self.toll.step(now, &s, toll_slot_free);
         if signals.dm_level == 0 {
             overlays.held_dm_level = s.dm_level;
             display.dm_level = 0;

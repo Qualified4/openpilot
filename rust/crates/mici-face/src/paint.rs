@@ -2673,7 +2673,7 @@ impl Painter {
         };
 
         let arrival_eye = tg.greeting.and_then(|(kind, age, _)| {
-            (kind == GreetingKind::Arrival).then(|| hud::arrival_eye_pose(age))
+            (kind == GreetingKind::Arrival).then(|| hud::arrival_eye_pose(age, tg.arrival_mood))
         });
         let e_a = match arrival_eye {
             Some(ap) => e_a * ap.alpha,
@@ -3934,6 +3934,7 @@ impl Painter {
         }
         hud::limit_sign(pen, rig)?;
         hud::greeting(pen, rig, t)?;
+        hud::arrival_mood_overlay(pen, rig, fx)?;
         if a(p::MARK) > 0.01 {
             let k = v_prop(rig, p::MARK).max(0.0);
             let pul = 0.6 + 0.4 * cos(t * PI * 2.0 * 1.8);

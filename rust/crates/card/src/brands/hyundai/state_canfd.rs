@@ -280,6 +280,7 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         camera = state.navigation.pv5_camera_warning(&data.input())?;
     }
     ret.set_navi_tunnel(fresh_hda_4a3_tunnel(&state.inputs, now)?);
+    ret.set_navi_toll(fresh_hda_4a3_toll(&state.inputs, now)?);
     ret.set_parking_proximity(fresh_spas1_parking_proximity(&state.inputs, now));
     let (fcw, aeb) = fresh_stock_alerts(&state.inputs, now)?;
     ret.set_stock_fcw(fcw);
@@ -409,6 +410,14 @@ fn fresh_hda_4a3_tunnel(inputs: &super::parser_inputs::Inputs, now: u64) -> Resu
     }
     let data = inputs.values(Channel::Pt, "HDA_INFO_4A3")?;
     Ok(data.get("TunnelExist").is_some_and(|value| *value == 1.))
+}
+
+fn fresh_hda_4a3_toll(inputs: &super::parser_inputs::Inputs, now: u64) -> Result<bool, Error> {
+    if !inputs.message_fresh(Channel::Pt, "HDA_INFO_4A3", 8, now, HDA_INFO_4A3_MAX_AGE_NS) {
+        return Ok(false);
+    }
+    let data = inputs.values(Channel::Pt, "HDA_INFO_4A3")?;
+    Ok(data.get("TollExist").is_some_and(|value| *value == 1.))
 }
 
 /// Decodes 8 ultrasonic parking zones from CAN-FD `0x165 SPAS1` payload (strict DLC 24):
@@ -579,6 +588,124 @@ mod tests {
             !fresh_hda_4a3_tunnel(&ev4_inputs, t0).expect("ev4 0x364 ignored"),
             "0x364 capture key must never set 0x4A3 naviTunnel"
         );
+    }
+
+    #[test]
+    fn hda_4a3_toll_accepts_only_one_clears_on_timeout_and_ignores_0x364() {
+        let mut inputs = test_inputs();
+        let t0 = 1_000_000_000_u64;
+        let toll_frame = |val: u64| (val << 30).to_le_bytes().to_vec();
+
+        // 1. TollExist == 3 (ignition false positive) -> false.
+        receive_pt(&mut inputs, t0, 0x4A3, toll_frame(3));
+        inputs
+            .capture((Channel::Pt, "HDA_INFO_4A3", "hda_info_4a3"), false, t0)
+            .expect("capture 0x4A3");
+        assert!(
+            !fresh_hda_4a3_toll(&inputs, t0).expect("toll 3 false"),
+            "TollExist == 3 must never report naviToll=true"
+        );
+
+        // 2. TollExist == 2 -> false.
+        receive_pt(&mut inputs, t0 + 100_000_000, 0x4A3, toll_frame(2));
+        assert!(!fresh_hda_4a3_toll(&inputs, t0 + 100_000_000).expect("toll 2 false"));
+
+        // 3. TollExist == 1 -> true.
+        receive_pt(&mut inputs, t0 + 200_000_000, 0x4A3, toll_frame(1));
+        assert!(
+            fresh_hda_4a3_toll(&inputs, t0 + 200_000_000).expect("toll 1 true"),
+            "fresh 0x4A3 with TollExist=1 must report naviToll=true"
+        );
+
+        // 4. Stale > 1.0s -> false.
+        assert!(
+            !fresh_hda_4a3_toll(&inputs, t0 + 1_300_000_000).expect("stale false"),
+            "stale 0x4A3 must clear naviToll"
+        );
+
+        // 5. TollExist == 0 -> false.
+        receive_pt(&mut inputs, t0 + 1_400_000_000, 0x4A3, toll_frame(0));
+        assert!(!fresh_hda_4a3_toll(&inputs, t0 + 1_400_000_000).expect("toll 0 false"));
+
+        // 6. 0x364 capture key must never trigger 0x4A3 naviToll.
+        let mut ev4_inputs = test_inputs();
+        receive_pt(&mut ev4_inputs, t0, 0x364, vec![0xFF; 8]);
+        ev4_inputs
+            .capture(
+                (Channel::Pt, "CANFD_HDA_INFO_364", "hda_info_4a3"),
+                false,
+                t0,
+            )
+            .expect("capture 0x364");
+        assert!(
+            !fresh_hda_4a3_toll(&ev4_inputs, t0).expect("ev4 0x364 ignored"),
+            "0x364 capture key must never set 0x4A3 naviToll"
+        );
+    }
+
+    #[test]
+    fn replay_real_toll_can_logs_when_scratch_present() {
+        let path = "/tmp/orca-scratch-toll-mood/toll_replay.tsv";
+        let Ok(content) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let mut cases: Vec<(String, String, bool, Vec<(u64, Vec<u8>)>)> = Vec::new();
+        for line in content.lines() {
+            if let Some(rest) = line.strip_prefix("#CASE\t") {
+                let p: Vec<&str> = rest.split('\t').collect();
+                cases.push((p[0].to_string(), p[1].to_string(), p[2] == "1", Vec::new()));
+            } else if let Some(cur) = cases.last_mut() {
+                let p: Vec<&str> = line.split('\t').collect();
+                if p.len() == 2 {
+                    let ns: u64 = p[0].parse().unwrap();
+                    let hex = p[1].as_bytes();
+                    let bytes: Vec<u8> = (0..hex.len())
+                        .step_by(2)
+                        .map(|i| {
+                            u8::from_str_radix(std::str::from_utf8(&hex[i..i + 2]).unwrap(), 16)
+                                .unwrap()
+                        })
+                        .collect();
+                    cur.3.push((ns, bytes));
+                }
+            }
+        }
+        assert!(cases.len() >= 4, "expected >= 4 toll cases");
+        for (cid, short, expect_hit, frames) in &cases {
+            let mut inputs = test_inputs();
+            if let Some(&(first_ns, _)) = frames.first() {
+                inputs
+                    .pt
+                    .add("HDA_INFO_4A3", Some(f64::NAN), false, first_ns)
+                    .expect("add HDA_INFO_4A3");
+            }
+            let mut true_count = 0usize;
+            let mut rising_edges = 0usize;
+            let mut prev = false;
+            for &(ns, ref data) in frames {
+                receive_pt(&mut inputs, ns, 0x4A3, data.clone());
+                let hit = fresh_hda_4a3_toll(&inputs, ns).expect("fresh_hda_4a3_toll");
+                if hit {
+                    true_count += 1;
+                }
+                if hit && !prev {
+                    rising_edges += 1;
+                }
+                prev = hit;
+            }
+            if *expect_hit {
+                assert!(
+                    true_count > 0 && rising_edges >= 1,
+                    "{cid} ({short}): expected naviToll=true, got true_count={true_count} rising={rising_edges}"
+                );
+            } else {
+                assert_eq!(
+                    true_count, 0,
+                    "{cid} ({short}): false-positive TollExist==3 drive must never set naviToll=true"
+                );
+            }
+            eprintln!("TOLL_REPLAY {cid} ({short}) expect={expect_hit} frames={} true={true_count} rising={rising_edges}", frames.len());
+        }
     }
 
     #[test]

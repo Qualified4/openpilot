@@ -152,6 +152,7 @@ fn car(s: &mut Signals, sm: &State) -> Result<bool, crate::Error> {
     } else {
         0
     };
+    s.navi_toll = s.car_fresh && cs.get_navi_toll();
     Ok(s.car_fresh && cs.get_school_zone_active())
 }
 
@@ -477,6 +478,9 @@ fn pose(s: &mut Signals, sm: &State) -> Read {
     let pose = messages::live_pose(sm)?;
     let acceleration = pose.get_acceleration_device()?;
     let angular_velocity = pose.get_angular_velocity_device()?;
+    if angular_velocity.get_valid() && angular_velocity.get_z().is_finite() {
+        s.pose_yaw_rate = Some(angular_velocity.get_z());
+    }
     if acceleration.get_valid() && angular_velocity.get_valid() {
         s.live_pose = Some(PoseSample {
             mono_ns: sm.topic("livePose")?.log_mono_time,
