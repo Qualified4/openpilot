@@ -1,4 +1,6 @@
-use super::{CarrotPlanner, DrivingMode, Input, Parameters, PlannerMode, TrafficState, XState};
+use super::{
+    CarrotPlanner, DrivingMode, HeldStop, Input, Parameters, PlannerMode, TrafficState, XState,
+};
 use crate::{
     driving_mode::TrafficSample,
     following::{self, FollowingInput},
@@ -138,7 +140,8 @@ impl CarrotPlanner {
         // still planned a stop, and the car sped up again).
         let off_hold =
             detecting && approaching && self.traffic_state == TrafficState::Off && red_recent;
-        let [stop_raw, stop_rl] = self.model_stop(position, input.car.v_ego, off_hold)?;
+        let [stop_raw, stop_rl] =
+            self.model_stop(position, input.car.v_ego, (approaching, off_hold))?;
         let mut stop_model = stop_rl;
         let start_read = match signals.as_deref_mut() {
             Some(source) => Some(source.start()?),
@@ -246,19 +249,26 @@ impl CarrotPlanner {
     }
 
     /// Filtered distance of the model's path end: [raw, limited on the way down].
-    fn model_stop(&mut self, position: f64, speed: f64, off_hold: bool) -> Result<[f64; 2], Error> {
+    fn model_stop(
+        &mut self,
+        position: f64,
+        speed: f64,
+        (approaching, off_hold): (bool, bool),
+    ) -> Result<[f64; 2], Error> {
+        // Only the stop that is still being approached can be resumed. A red that
+        // cannot be that stop starts from its own frames, not from the gap's.
+        let held = self.held_stop.take().filter(|_| approaching);
         if off_hold {
-            let (first, second) = self
-                .stop_filters_at_red
-                .get_or_insert_with(|| (self.stop_filter.clone(), self.stop_filter2.clone()));
-            first.shift(-speed * 0.05);
-            second.shift(-speed * 0.05);
-        } else if let Some((first, second)) = self.stop_filters_at_red.take() {
-            if self.traffic_state == TrafficState::Red {
-                self.stop_filter = first;
-                self.stop_filter2 = second;
-                self.stop_x_rate_limited = None;
-            }
+            let mut held = held.unwrap_or_else(|| HeldStop {
+                filters: (self.stop_filter.clone(), self.stop_filter2.clone()),
+                distance: self.x_stop,
+                driven: 0.,
+            });
+            held.driven += speed * 0.05;
+            self.held_stop = Some(held);
+        } else if let (Some(held), TrafficState::Red) = (held, self.traffic_state) {
+            (self.stop_filter, self.stop_filter2) = held.resume(position).unwrap_or_default();
+            self.stop_x_rate_limited = None;
         }
         self.stop_filter.push(position);
         self.stop_filter2.push(self.stop_filter.median()?);

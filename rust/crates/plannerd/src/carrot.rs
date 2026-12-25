@@ -62,6 +62,31 @@ pub fn bump_released(reason: &str) -> Option<u32> {
     reason.strip_prefix("bump_front_over:")?.parse().ok()
 }
 
+/// The stop point as of the last red frame, while Off frames are bridged.
+#[derive(Debug)]
+struct HeldStop {
+    filters: (Window<3>, Window<15>),
+    distance: f64,
+    driven: f64,
+}
+
+impl HeldStop {
+    /// How much farther than the filtered stop one red frame can read the same
+    /// stop: 8.5 m at the 95th percentile, 60-90 m ahead, over 21 logged approaches.
+    const READING_SCATTER: f64 = 10.;
+
+    /// The filters moved closer by the distance driven, unless a red reading of
+    /// `position` is too far ahead of that point to be the same stop.
+    fn resume(mut self, position: f64) -> Option<(Window<3>, Window<15>)> {
+        if position > self.distance - self.driven + Self::READING_SCATTER {
+            return None;
+        }
+        self.filters.0.shift(-self.driven);
+        self.filters.1.shift(-self.driven);
+        Some(self.filters)
+    }
+}
+
 pub struct Input<'a> {
     pub car: &'a CarState,
     pub model: &'a Model,
@@ -95,10 +120,7 @@ pub struct CarrotPlanner {
     pub x_state: XState,
     stop_filter: Window<3>,
     stop_filter2: Window<15>,
-    /// Stop filters as of the last red frame while an Off gap is bridged, moved
-    /// closer by the distance driven. The next red resumes from them, so the
-    /// gap's farther paths never push the stop point back.
-    stop_filters_at_red: Option<(Window<3>, Window<15>)>,
+    held_stop: Option<HeldStop>,
     velocity_filter: Window<10>,
     pub fake_cruise_distance: f64,
     pub x_stop: f64,
@@ -170,7 +192,7 @@ impl CarrotPlanner {
             x_state: XState::Cruise,
             stop_filter: Window::default(),
             stop_filter2: Window::default(),
-            stop_filters_at_red: None,
+            held_stop: None,
             velocity_filter: Window::default(),
             fake_cruise_distance: 0.,
             x_stop: 0.,
@@ -617,17 +639,29 @@ mod stop_release_tests {
         settings: &mut impl Parameters,
         frames: &[(f64, f64, f64)],
     ) -> Result<Vec<(TrafficState, XState, f64)>, Error> {
+        approach_with_lead(settings, frames, None)
+    }
+
+    /// `approach` with a lead 15 m ahead on one frame.
+    fn approach_with_lead(
+        settings: &mut impl Parameters,
+        frames: &[(f64, f64, f64)],
+        lead_frame: Option<usize>,
+    ) -> Result<Vec<(TrafficState, XState, f64)>, Error> {
         let car = CarState {
             v_ego: 14.,
             ..Default::default()
         };
-        let radar = Radar::default();
+        let mut radar = Radar::default();
+        radar.lead_one.d_rel = 15.;
         let mut planner = CarrotPlanner::new(settings)?;
         let mut t = 100.;
         frames
             .iter()
-            .map(|&(x, y, end)| {
+            .enumerate()
+            .map(|(i, &(x, y, end))| {
                 t += 0.05;
+                radar.lead_one.status = lead_frame == Some(i);
                 let mut model = Model::default();
                 model.position.x = vec![x; 33];
                 model.position.y = vec![y; 33];
@@ -694,6 +728,61 @@ mod stop_release_tests {
         // stop may differ from the driven distance by that much of 12.6 m.
         for &(_, _, stop) in &seen[38..] {
             assert!((stop - seen[37].2).abs() < 2.5, "{stop} {}", seen[37].2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_red_that_cannot_be_the_held_stop_starts_from_its_own_distance() -> Result<(), Error> {
+        // (path end at the held stop, Off frames at 14 m/s, path end of the next red)
+        for (held, gap, next) in [
+            (15., 35, 50.), // the held line is already behind the car
+            (30., 50, 28.), // so is this one, though the red is not farther than it was
+            (45., 57, 50.), // about to be reached
+            (30., 20, 60.), // still ahead, but the red is much farther
+        ] {
+            let mut frames = vec![(held, 0., 3.5); 20];
+            frames.extend(vec![(95., 6., 3.5); gap]);
+            frames.extend([(next, 0., 3.5); 16]);
+            let seen = approach(&mut Settings, &frames)?;
+            assert!(seen[20 + gap - 1].2 < held, "{held}");
+            for (i, &(traffic, state, stop)) in seen[20 + gap..].iter().enumerate() {
+                assert_eq!((traffic, state), (TrafficState::Red, XState::E2eStop));
+                assert!((0.8 * next..next).contains(&stop), "{held} {i} {stop}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn one_far_reading_of_the_held_stop_does_not_push_it_back() -> Result<(), Error> {
+        // Route 00000479 segment 18: one Off frame, then a red 8 m farther.
+        let mut frames = vec![(80., 0., 3.5); 20];
+        frames.extend([(95., 6., 3.5), (88., 0., 3.5)]);
+        let seen = approach(&mut Settings, &frames)?;
+        assert_eq!(
+            (seen[20].0, seen[21].0),
+            (TrafficState::Off, TrafficState::Red)
+        );
+        assert!(seen[21].2 < seen[20].2 + 0.5, "{:?}", &seen[19..]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stop_that_was_left_does_not_shape_the_next_one() -> Result<(), Error> {
+        // The lead ends the held stop; the next frame reads a red 80 m ahead.
+        let mut frames = vec![(25., 0., 3.5); 20];
+        frames.extend([(95., 6., 3.5); 11]);
+        frames.extend([(80., 0., 3.5); 5]);
+        let seen = approach_with_lead(&mut Settings, &frames, Some(30))?;
+        assert!(seen[29].2 < 25.);
+        assert_eq!(seen[30].1, XState::Lead);
+        assert_eq!(
+            (seen[31].0, seen[31].1),
+            (TrafficState::Red, XState::E2eStop)
+        );
+        for &(_, _, stop) in &seen[31..] {
+            assert!(stop > 60., "{stop}");
         }
         Ok(())
     }
