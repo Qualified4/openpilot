@@ -1741,6 +1741,10 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                         x.on(p::BLUSH, 0.6);
                     }
                 }
+                GreetingKind::Arrival => {
+                    let sm = arrival_smile(t);
+                    x.set(F::LidB, clamp(sm, 0.0, 1.0));
+                }
             }
         }
         Scene::TapReact => {
@@ -2833,6 +2837,34 @@ fn smootherstep(x: f32) -> f32 {
 fn pulse_window(p: f32, a: f32, d: f32) -> f32 {
     if p > a && p < a + d {
         sin(PI * (p - a) / d)
+    } else {
+        0.0
+    }
+}
+
+fn arrival_io(x: f32) -> f32 {
+    let x = clamp(x, 0.0, 1.0);
+    if x < 0.5 {
+        4.0 * x * x * x
+    } else {
+        1.0 - (-2.0 * x + 2.0).powi(3) / 2.0
+    }
+}
+
+fn arrival_back(x: f32) -> f32 {
+    let x = clamp(x, 0.0, 1.0);
+    1.0 + 2.6 * (x - 1.0).powi(3) + 1.6 * (x - 1.0).powi(2)
+}
+
+fn arrival_smile(t: f32) -> f32 {
+    if t <= 2.86 {
+        0.0
+    } else if t <= 3.06 {
+        lerp(0.0, 1.0, arrival_back((t - 2.86) / 0.20))
+    } else if t <= 3.90 {
+        1.0
+    } else if t <= 4.14 {
+        lerp(1.0, 0.0, arrival_io((t - 3.90) / 0.24))
     } else {
         0.0
     }

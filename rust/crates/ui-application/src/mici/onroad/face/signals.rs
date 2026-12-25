@@ -37,6 +37,8 @@ pub fn read(ui: &UiState, sm: &State, lights: &mut signal_display::Reader) -> Si
     s.egpu_progress = ui.egpu_progress;
     s.light_sensor = ui.light_sensor as f32;
     s.local_hour = Some((chrono::Local::now().hour() % 24) as u8);
+    // Arrival trigger condition is wired in a separate task; keep off until then.
+    s.arrived = false;
     s.car_seen = sm.topic("carState").is_ok_and(|topic| topic.seen);
     let school_zone = car(&mut s, sm).unwrap_or(false);
     let _ = selfdrive(&mut s, sm, ui.started_frame);

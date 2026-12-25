@@ -490,18 +490,393 @@ fn sign_number(pen: &mut Pen<'_>, value: i32, dy: f32, a: f32) -> Result<(), Err
     pen.text(text, font, size, SIGN.0, SIGN.1 + dy, BLACK, a)
 }
 
+/// Per-frame eye pose for `GreetingKind::Arrival` (`cavin-arrival-d1.html`).
+#[derive(Clone, Copy)]
+pub struct ArrivalEyePose {
+    pub sep: f32,
+    pub eye_y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub alpha: f32,
+}
+
+const ARRIVAL_FLOOR: f32 = 166.0;
+const ARRIVAL_Z: f32 = 2.35;
+
+fn d1_io(x: f32) -> f32 {
+    let x = clamp(x, 0.0, 1.0);
+    if x < 0.5 {
+        4.0 * x * x * x
+    } else {
+        1.0 - (-2.0 * x + 2.0).powi(3) / 2.0
+    }
+}
+
+fn d1_quad(x: f32) -> f32 {
+    let x = clamp(x, 0.0, 1.0);
+    x * x
+}
+
+fn d1_out(x: f32) -> f32 {
+    let x = clamp(x, 0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
+}
+
+fn d1_back(x: f32) -> f32 {
+    let x = clamp(x, 0.0, 1.0);
+    1.0 + 2.6 * (x - 1.0).powi(3) + 1.6 * (x - 1.0).powi(2)
+}
+
+/// True during the middle hold/hop/flatten phase (`0.98..2.06s`) when only the pin is shown.
+pub fn arrival_hides_eyes(age: f32) -> bool {
+    (0.98..2.06).contains(&age)
+}
+
+/// Computes the arrival eye pose for `paint.rs` (`eye_mesh`) so eyes flatten under the pin,
+/// disappear while the pin stands/hops, then spring back up from the flattened bar to blink and smile.
+pub fn arrival_eye_pose(age: f32) -> ArrivalEyePose {
+    if age < 0.98 {
+        let d = if age <= 0.58 {
+            0.0
+        } else if age <= 0.78 {
+            d1_quad((age - 0.58) / 0.20)
+        } else {
+            1.0
+        };
+        let g = if age <= 0.80 {
+            0.0
+        } else if age <= 0.96 {
+            d1_quad((age - 0.80) / 0.16)
+        } else {
+            1.0
+        };
+        let up = if age <= 0.30 {
+            0.0
+        } else if age <= 0.50 {
+            d1_out((age - 0.30) / 0.20)
+        } else if age <= 0.62 {
+            lerp(1.0, 0.6, d1_io((age - 0.50) / 0.12))
+        } else {
+            0.6
+        };
+        let half_sep = lerp(lerp(64.0, 46.0, d), 2.0, g);
+        let eye_y = 112.0 - 5.0 * up * (1.0 - d) + (ARRIVAL_FLOOR - 110.0) * d + g;
+        let w = lerp(lerp(66.0, 104.0, d), 6.0, g);
+        let h = lerp(lerp(78.0 + 7.0 * up, 9.0, d), 3.0, g);
+        ArrivalEyePose {
+            sep: 2.0 * half_sep,
+            eye_y,
+            w,
+            h,
+            alpha: (1.0 - g.powi(5)).max(0.0),
+        }
+    } else if age < 2.06 {
+        ArrivalEyePose {
+            sep: 128.0,
+            eye_y: 112.0,
+            w: 66.0,
+            h: 78.0,
+            alpha: 0.0,
+        }
+    } else {
+        let u = if age <= 2.10 {
+            0.0
+        } else if age <= 2.42 {
+            d1_back((age - 2.10) / 0.32)
+        } else {
+            1.0
+        };
+        let h = if age <= 2.10 {
+            9.0
+        } else if age <= 2.30 {
+            lerp(9.0, 90.0, d1_out((age - 2.10) / 0.20))
+        } else if age <= 2.42 {
+            lerp(90.0, 72.0, d1_io((age - 2.30) / 0.12))
+        } else if age <= 2.52 {
+            lerp(72.0, 78.0, d1_io((age - 2.42) / 0.10))
+        } else {
+            78.0
+        };
+        let w = if age <= 2.10 {
+            104.0
+        } else if age <= 2.30 {
+            lerp(104.0, 60.0, d1_out((age - 2.10) / 0.20))
+        } else if age <= 2.42 {
+            lerp(60.0, 70.0, d1_io((age - 2.30) / 0.12))
+        } else if age <= 2.52 {
+            lerp(70.0, 66.0, d1_io((age - 2.42) / 0.10))
+        } else {
+            66.0
+        };
+        let base_y = if age <= 2.10 {
+            ARRIVAL_FLOOR + 2.0
+        } else if age <= 2.32 {
+            lerp(ARRIVAL_FLOOR + 2.0, 104.0, d1_out((age - 2.10) / 0.22))
+        } else if age <= 2.46 {
+            lerp(104.0, 114.0, d1_io((age - 2.32) / 0.14))
+        } else if age <= 2.54 {
+            lerp(114.0, 112.0, d1_io((age - 2.46) / 0.08))
+        } else {
+            112.0
+        };
+        let hop = if age > 2.86 && age < 3.20 {
+            sin((age - 2.86) / 0.34 * PI) * 7.0
+        } else {
+            0.0
+        };
+        let blink = 1.0 - 0.94 * (1.0 - (age - 2.72).abs() / 0.08).max(0.0);
+        ArrivalEyePose {
+            sep: 2.0 * lerp(46.0, 64.0, u),
+            eye_y: base_y - hop,
+            w,
+            h: (h * blink).max(3.0),
+            alpha: 1.0,
+        }
+    }
+}
+
 /// Time-of-day picture of the startup greeting in the limit sign's corner; a sign always wins. It runs
 /// on the greeting's own clock, so anything that cuts the greeting short takes it away at once.
 pub fn greeting(pen: &mut Pen<'_>, rig: &Rig, t: f32) -> Result<(), Error> {
     let Some((kind, age, left)) = rig.targets.greeting else {
         return Ok(());
     };
+    if kind == GreetingKind::Arrival {
+        return Ok(());
+    }
     if rig.cues.sign.key.is_some() {
         return Ok(());
     }
     let al = ease(age / 0.3) * ease(left / 0.4);
     let scale = pop(age, 0.7, 1.06, 0.4) * lerp(0.9, 1.0, ease(left / 0.4));
     pen.zoom(SIGN, scale, |pen| greeting_picture(pen, kind, age, t, al))
+}
+
+/// Tunable silhouette of the arrival map pin (matches `cavin-arrival-d1.html` `PINO`).
+struct PinShape {
+    head_y: f32,
+    outer_r: f32,
+    arc_end_rad: f32,
+    ctrl1: (f32, f32),
+    ctrl2: (f32, f32),
+    tip_y: f32,
+    tip_r: f32,
+    tip_end_rad: f32,
+    hole_r: f32,
+}
+
+const PIN_SHAPE: PinShape = PinShape {
+    head_y: -30.0,
+    outer_r: 20.5,
+    arc_end_rad: 0.2 * PI,
+    ctrl1: (12.7, -12.6),
+    ctrl2: (4.6, -6.0),
+    tip_y: -2.6,
+    tip_r: 2.6,
+    tip_end_rad: 0.22 * PI,
+    hole_r: 7.4,
+};
+
+/// Draws the arrival pin behind the face (`0.45..2.06s`): drops, squashes, bounces, stands still,
+/// hops, then flattens into the eye-coloured bar at `1.94..2.06s`. Zero per-frame heap allocations.
+pub fn arrival_pin_behind(pen: &mut Pen<'_>, rig: &Rig, eye_col: Rgb) -> Result<(), Error> {
+    let Some((GreetingKind::Arrival, age, _)) = rig.targets.greeting else {
+        return Ok(());
+    };
+    arrival_pin_at(pen, age, eye_col)
+}
+
+fn arrival_pin_at(pen: &mut Pen<'_>, age: f32, eye_col: Rgb) -> Result<(), Error> {
+    if !(age > 0.45 && age < 2.06) {
+        return Ok(());
+    }
+    const PIN: Rgb = [255.0 / BLOOM, 206.0 / BLOOM, 112.0 / BLOOM];
+    const ARC_STEPS: usize = 24;
+    const BEZ_STEPS: usize = 16;
+    const TIP_STEPS: usize = 8;
+    const COUNT: usize = (ARC_STEPS + 1) + BEZ_STEPS + TIP_STEPS;
+
+    let sh = &PIN_SHAPE;
+    // Right-edge outer contour from top (0, head_y - outer_r) down to bottom tip (0, 0).
+    let p0 = (
+        sh.outer_r * cos(sh.arc_end_rad),
+        sh.head_y + sh.outer_r * sin(sh.arc_end_rad),
+    );
+    let p1 = sh.ctrl1;
+    let p2 = sh.ctrl2;
+    let p3 = (
+        sh.tip_r * cos(sh.tip_end_rad),
+        sh.tip_y + sh.tip_r * sin(sh.tip_end_rad),
+    );
+
+    let mut raw = [(0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32); COUNT];
+    let mut idx = 0;
+    for i in 0..=ARC_STEPS {
+        let th = lerp(-0.5 * PI, sh.arc_end_rad, i as f32 / ARC_STEPS as f32);
+        let (c, s) = (cos(th), sin(th));
+        raw[idx] = (sh.outer_r * c, sh.head_y + sh.outer_r * s, c, s);
+        idx += 1;
+    }
+    for j in 1..=BEZ_STEPS {
+        let u = j as f32 / BEZ_STEPS as f32;
+        let m = 1.0 - u;
+        let x = m * m * m * p0.0
+            + 3.0 * m * m * u * p1.0
+            + 3.0 * m * u * u * p2.0
+            + u * u * u * p3.0;
+        let y = m * m * m * p0.1
+            + 3.0 * m * m * u * p1.1
+            + 3.0 * m * u * u * p2.1
+            + u * u * u * p3.1;
+        let tx = 3.0 * m * m * (p1.0 - p0.0)
+            + 6.0 * m * u * (p2.0 - p1.0)
+            + 3.0 * u * u * (p3.0 - p2.0);
+        let ty = 3.0 * m * m * (p1.1 - p0.1)
+            + 6.0 * m * u * (p2.1 - p1.1)
+            + 3.0 * u * u * (p3.1 - p2.1);
+        let len = (tx * tx + ty * ty).sqrt().max(1e-5);
+        raw[idx] = (x, y, ty / len, -tx / len);
+        idx += 1;
+    }
+    for m in 1..=TIP_STEPS {
+        let th = lerp(sh.tip_end_rad, 0.5 * PI, m as f32 / TIP_STEPS as f32);
+        let (c, s) = (cos(th), sin(th));
+        raw[idx] = (sh.tip_r * c, sh.tip_y + sh.tip_r * s, c, s);
+        idx += 1;
+    }
+
+    let px = 268.0;
+    if age < 1.94 {
+        let y = if age <= 0.76 {
+            lerp(-6.0, ARRIVAL_FLOOR, d1_quad((age - 0.45) / 0.31))
+        } else if age <= 0.90 {
+            lerp(ARRIVAL_FLOOR, ARRIVAL_FLOOR - 20.0, d1_out((age - 0.76) / 0.14))
+        } else if age <= 1.04 {
+            lerp(ARRIVAL_FLOOR - 20.0, ARRIVAL_FLOOR, d1_quad((age - 0.90) / 0.14))
+        } else if age <= 1.11 {
+            lerp(ARRIVAL_FLOOR, ARRIVAL_FLOOR - 5.0, d1_out((age - 1.04) / 0.07))
+        } else if age <= 1.18 {
+            lerp(ARRIVAL_FLOOR - 5.0, ARRIVAL_FLOOR, d1_quad((age - 1.11) / 0.07))
+        } else if age <= 1.62 {
+            ARRIVAL_FLOOR
+        } else if age <= 1.80 {
+            lerp(ARRIVAL_FLOOR, ARRIVAL_FLOOR - 26.0, d1_out((age - 1.62) / 0.18))
+        } else {
+            lerp(ARRIVAL_FLOOR - 26.0, ARRIVAL_FLOOR, d1_quad((age - 1.80) / 0.14))
+        };
+        let imp = |a: f32, w: f32, k: f32| k * (1.0 - (age - a).abs() / w).max(0.0);
+        let hop_sq = if age <= 1.50 {
+            0.0
+        } else if age <= 1.62 {
+            lerp(0.0, 0.20, d1_io((age - 1.50) / 0.12))
+        } else if age <= 1.72 {
+            lerp(0.20, -0.13, d1_io((age - 1.62) / 0.10))
+        } else {
+            lerp(-0.13, 0.0, d1_io((age - 1.72) / 0.22))
+        };
+        let fall_stretch = if age < 0.76 {
+            0.16 * clamp((age - 0.50) / 0.20, 0.0, 1.0)
+        } else {
+            0.0
+        };
+        let sq = imp(0.80, 0.07, 0.34) + imp(1.07, 0.06, 0.15) + hop_sq - fall_stretch;
+        let sx = ARRIVAL_Z * (1.0 + sq * 0.7);
+        let sy = ARRIVAL_Z * (1.0 - sq);
+        let alpha = clamp((age - 0.45) / 0.05, 0.0, 1.0);
+        if sx <= 0.05 || sy <= 0.05 || alpha <= 0.01 {
+            return Ok(());
+        }
+
+        let mut draw_hull = |expand: f32, col: Rgb, a: f32| -> Result<(), Error> {
+            let mut strip = [Point::default(); COUNT * 2];
+            for (i, &(lx, ly, nx, ny)) in raw.iter().enumerate() {
+                let (ox, oy) = if expand > 0.0 {
+                    let gnx = nx / sx;
+                    let gny = ny / sy;
+                    let len = (gnx * gnx + gny * gny).sqrt().max(1e-4);
+                    (expand * gnx / len, expand * gny / len)
+                } else {
+                    (0.0, 0.0)
+                };
+                let rx = (lx * sx + ox).max(0.0);
+                let py = y + ly * sy + oy;
+                strip[2 * i] = pen.pt(px + rx, py);
+                strip[2 * i + 1] = pen.pt(px - rx, py);
+            }
+            pen.strip(&strip, col, a)
+        };
+
+        for (expand, a) in [(10.0, 0.06), (6.5, 0.13), (3.2, 0.24), (1.1, 0.42)] {
+            draw_hull(expand, PIN, alpha * a)?;
+        }
+        draw_hull(0.6, PIN, alpha * 0.55)?;
+        draw_hull(0.0, PIN, alpha)?;
+
+        let hy = y + sh.head_y * sy;
+        let hrx = sh.hole_r * sx;
+        let hry = sh.hole_r * sy;
+        pen.ellipse(px, hy, hrx + 0.5, hry + 0.5, BLACK, alpha * 0.45)?;
+        pen.ellipse(px, hy, hrx, hry, BLACK, alpha)
+    } else {
+        // 1.94..2.06s: pin outer contour squashes into the flat eye-coloured bar; hole closes.
+        let m = d1_out((age - 1.94) / 0.12);
+        let col = mix(PIN, eye_col, m);
+        // Flat bar matching the two eye_mesh bars at t=2.06 (cx=±46, w=104, h=9, plus STROKE=3).
+        let bar_half_w = 101.0;
+        let bar_half_h = 7.5;
+        let bar_r = bar_half_h;
+        let bar_straight = bar_half_w - bar_r;
+        let mut morphed = [(0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32); COUNT];
+        for (i, &(lx, ly, nx, ny)) in raw.iter().enumerate() {
+            let u = i as f32 / (COUNT - 1) as f32;
+            // Right half of rounded bar from top centre (0, -h/2) -> right cap -> bottom (0, +h/2).
+            let (bx, by, bnx, bny) = if u < 0.35 {
+                let f = u / 0.35;
+                (bar_straight * f, -bar_half_h, 0.0, -1.0)
+            } else if u <= 0.65 {
+                let th = lerp(-0.5 * PI, 0.5 * PI, (u - 0.35) / 0.30);
+                let (c, s) = (cos(th), sin(th));
+                (bar_straight + bar_r * c, bar_r * s, c, s)
+            } else {
+                let f = (u - 0.65) / 0.35;
+                (bar_straight * (1.0 - f), bar_half_h, 0.0, 1.0)
+            };
+            let rx = lerp(lx * ARRIVAL_Z, bx, m);
+            let py = lerp(ARRIVAL_FLOOR + ly * ARRIVAL_Z, ARRIVAL_FLOOR + 2.0 + by, m);
+            let mnx = lerp(nx, bnx, m);
+            let mny = lerp(ny, bny, m);
+            let len = (mnx * mnx + mny * mny).sqrt().max(1e-4);
+            morphed[i] = (rx, py, mnx / len, mny / len);
+        }
+
+        let mut draw_bar = |expand: f32, a: f32| -> Result<(), Error> {
+            let mut strip = [Point::default(); COUNT * 2];
+            for (i, &(rx, py, nx, ny)) in morphed.iter().enumerate() {
+                let x = (rx + expand * nx).max(0.0);
+                let y = py + expand * ny;
+                strip[2 * i] = pen.pt(px + x, y);
+                strip[2 * i + 1] = pen.pt(px - x, y);
+            }
+            pen.strip(&strip, col, a)
+        };
+
+        for (expand, a) in [(10.0, 0.06), (6.5, 0.13), (3.2, 0.24), (1.1, 0.42)] {
+            draw_bar(expand, a)?;
+        }
+        draw_bar(0.6, 0.55)?;
+        draw_bar(0.0, 1.0)?;
+
+        let hole_k = 1.0 - clamp(m * 1.5, 0.0, 1.0);
+        if hole_k > 0.02 {
+            let hy = lerp(ARRIVAL_FLOOR + sh.head_y * ARRIVAL_Z, ARRIVAL_FLOOR, m);
+            let hrx = sh.hole_r * ARRIVAL_Z * (1.0 + m * 0.8) * hole_k.sqrt();
+            let hry = sh.hole_r * ARRIVAL_Z * hole_k * (1.0 - m);
+            if hrx > 0.3 && hry > 0.3 {
+                pen.ellipse(px, hy, hrx, hry, BLACK, 1.0)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The shapes of one picture never overlap, so it stays one picture while it is half transparent.
@@ -562,6 +937,7 @@ fn greeting_picture(
             }
             Ok(())
         }
+        GreetingKind::Arrival => Ok(()),
     }
 }
 
@@ -868,5 +1244,224 @@ mod tests {
                 assert!(uneven * 1000 <= lit, "{kind:?} at {age}: {uneven} of {lit}");
             }
         }
+    }
+
+    #[test]
+    fn arrival_pin_hides_eyes_completely_and_clears_immediately_on_cut() {
+        use crate::{
+            director::GreetingKind,
+            paint::{Pen, H, W},
+            player::FacePlayer,
+            raster::Raster,
+            scene::Scene,
+            signals::{Gear, Signals},
+        };
+        const DT: f64 = 0.05;
+        let render = |face: &mut FacePlayer| -> Raster {
+            let mut r = Raster::new(W as usize, H as usize);
+            let mut pen = Pen {
+                draw: &mut r,
+                ox: 0.0,
+                oy: 0.0,
+                s: 1.0,
+                calls: 0,
+            };
+            face.paint(&mut pen, false).unwrap();
+            r
+        };
+        let parked = Signals {
+            car_seen: true,
+            car_fresh: true,
+            started: true,
+            started_time: 10.0,
+            gear: Gear::Park,
+            standstill: true,
+            face_detected: true,
+            ..Signals::NEUTRAL
+        };
+        let count_lit_in_x = |r: &Raster, x0: usize, x1: usize| -> usize {
+            let mut n = 0;
+            for y in 0..r.h {
+                for x in x0..x1 {
+                    let px = r.px[y * r.w + x];
+                    if px[0] > 2.0 || px[1] > 2.0 || px[2] > 2.0 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+
+        // 1. Signals with arrived=false produce pixel-identical output to default neutral.
+        let mut a = FacePlayer::new();
+        let mut b = FacePlayer::new();
+        a.step(0.0, &parked);
+        b.step(0.0, &parked);
+        for _ in 0..40 {
+            a.step(DT, &parked);
+            b.step(DT, &parked);
+        }
+        let ra = render(&mut a);
+        let rb = render(&mut b);
+        assert_eq!(ra.px, rb.px, "arrived=false must be pixel-identical");
+
+        // 2. While pin holds/hops/flattens (0.98..2.06s), frame equals pin alone (0 eye pixels).
+        let mut arrived = parked;
+        arrived.arrived = true;
+        for step in 0..84 {
+            let out = a.step(DT, &arrived);
+            let age = step as f32 * DT as f32;
+            let frame = render(&mut a);
+            if out.scene == Scene::Greeting
+                && out.overlays.greeting == GreetingKind::Arrival
+                && arrival_hides_eyes(out.t)
+            {
+                let mut pin_only = Raster::new(W as usize, H as usize);
+                {
+                    let mut pen = Pen {
+                        draw: &mut pin_only,
+                        ox: 0.0,
+                        oy: 0.0,
+                        s: 1.0,
+                        calls: 0,
+                    };
+                    let eye_col = a.rig.colors.get(EYE).copied().unwrap_or(WHITE);
+                    arrival_pin_at(&mut pen, out.t, eye_col).unwrap();
+                }
+                assert_eq!(
+                    frame.px, pin_only.px,
+                    "no eye pixel may be visible while pin owns centre (t={:.2}, age={:.2})",
+                    out.t, age
+                );
+                assert!(
+                    count_lit_in_x(&frame, 180, 356) > 50,
+                    "pin must be visible at t={:.2}",
+                    out.t
+                );
+            }
+        }
+
+        // 3. Cutting mid-pin with FCW or Gear::Drive removes the pin and shows the face at once.
+        for cut_fn in [
+            |s: &mut Signals| s.fcw = true,
+            |s: &mut Signals| s.gear = Gear::Drive,
+        ] {
+            let mut p = FacePlayer::new();
+            p.step(0.0, &parked);
+            for _ in 0..40 {
+                p.step(DT, &parked);
+            }
+            for _ in 0..24 {
+                p.step(DT, &arrived);
+            }
+            assert!(p.rig.targets.greeting.is_some());
+            let mid = render(&mut p);
+            assert!(count_lit_in_x(&mid, 240, 296) > 500, "pin in centre");
+            assert_eq!(count_lit_in_x(&mid, 140, 195), 0, "left eye zone dark");
+
+            let mut cut = arrived;
+            cut_fn(&mut cut);
+            let out = p.step(DT, &cut);
+            assert_ne!(out.scene, Scene::Greeting);
+            assert!(
+                p.rig.targets.greeting.is_none(),
+                "pin target must clear immediately on cut"
+            );
+            let after = render(&mut p);
+            assert!(
+                count_lit_in_x(&after, 160, 235) > 200,
+                "left eye must reappear immediately on cut"
+            );
+            assert!(
+                count_lit_in_x(&after, 300, 375) > 200,
+                "right eye must reappear immediately on cut"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "writes arrival comparison and preview frames to ARRIVAL_EXPORT_DIR"]
+    fn export_arrival_preview() {
+        use crate::{
+            paint::{Pen, H, W},
+            player::FacePlayer,
+            raster::Raster,
+            signals::{Gear, Signals},
+        };
+        let dir = std::env::var("ARRIVAL_EXPORT_DIR").expect("ARRIVAL_EXPORT_DIR");
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir).expect("mkdir");
+        let parked = Signals {
+            car_seen: true,
+            car_fresh: true,
+            started: true,
+            started_time: 10.0,
+            gear: Gear::Park,
+            standstill: true,
+            face_detected: true,
+            ..Signals::NEUTRAL
+        };
+        let mut arrived = parked;
+        arrived.arrived = true;
+
+        // Render 110 frames at 25 fps (dt = 0.04s, total 4.4s) for the preview video.
+        let mut player = FacePlayer::new();
+        player.step(0.0, &parked);
+        for _ in 0..50 {
+            player.step(0.04, &parked);
+        }
+        for frame_idx in 0..110usize {
+            player.step(0.04, &arrived);
+            let mut r = Raster::new(W as usize, H as usize);
+            let mut pen = Pen {
+                draw: &mut r,
+                ox: 0.0,
+                oy: 0.0,
+                s: 1.0,
+                calls: 0,
+            };
+            player.paint(&mut pen, false).unwrap();
+            std::fs::write(dir.join(format!("frame_{frame_idx:03}.png")), r.png()).unwrap();
+        }
+
+        // Render exact 8 comparison timestamps at 100 Hz stepping for exact timing match.
+        let stamps = [0.64_f32, 0.80, 1.35, 1.80, 2.00, 2.24, 2.72, 3.40];
+        let mut p2 = FacePlayer::new();
+        p2.step(0.0, &parked);
+        for _ in 0..100 {
+            p2.step(0.02, &parked);
+        }
+        let mut next_stamp = 0usize;
+        for step in 0..=400usize {
+            let out = p2.step(0.01, &arrived);
+            if next_stamp < stamps.len() && (out.t - stamps[next_stamp]).abs() <= 0.006 {
+                let mut r = Raster::new(W as usize, H as usize);
+                let mut pen = Pen {
+                    draw: &mut r,
+                    ox: 0.0,
+                    oy: 0.0,
+                    s: 1.0,
+                    calls: 0,
+                };
+                p2.paint(&mut pen, false).unwrap();
+                let name = format!("rust_{:.2}.png", stamps[next_stamp]);
+                std::fs::write(dir.join(name), r.png()).unwrap();
+                next_stamp += 1;
+            }
+            let _ = step;
+        }
+        assert_eq!(next_stamp, stamps.len(), "all 8 timestamps exported");
+
+        // Render 4x zoomed pin close-up at t = 1.35s (480x480 centred on the pin).
+        let mut zr = Raster::new(480, 480);
+        let mut zpen = Pen {
+            draw: &mut zr,
+            ox: -268.0 * 4.0 + 240.0,
+            oy: -106.0 * 4.0 + 200.0,
+            s: 4.0,
+            calls: 0,
+        };
+        arrival_pin_at(&mut zpen, 1.35, [255.0, 212.0, 164.0]).unwrap();
+        std::fs::write(dir.join("rust_zoom.png"), zr.png()).unwrap();
     }
 }

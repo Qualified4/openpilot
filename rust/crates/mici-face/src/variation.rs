@@ -69,7 +69,9 @@ impl Kind {
                 Self::Ready
             }
             Scene::Go => Self::Go,
-            Scene::Greeting => Self::Greeting,
+            Scene::Greeting if ov.greeting != crate::director::GreetingKind::Arrival => {
+                Self::Greeting
+            }
             Scene::GazeMatch
                 if matches!(
                     ov.gaze_react,

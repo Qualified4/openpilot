@@ -10,6 +10,7 @@ pub mod hud;
 use super::cue;
 use super::glyphs::{self, Face};
 use super::{
+    director::GreetingKind,
     life::squash_scale,
     math::{atan2, back_out, clamp, cos, ease, ease_in, exp, lerp, sin, wrap},
     pass::Turn,
@@ -2614,6 +2615,18 @@ impl Painter {
             1.0 - ease((nm - 0.36) / 0.24)
         };
 
+        let arrival_eye = tg.greeting.and_then(|(kind, age, _)| {
+            (kind == GreetingKind::Arrival).then(|| hud::arrival_eye_pose(age))
+        });
+        let e_a = match arrival_eye {
+            Some(ap) => e_a * ap.alpha,
+            None => e_a,
+        };
+        let sep = match arrival_eye {
+            Some(ap) => ap.sep,
+            None => sep,
+        };
+
         // ---- cabin tunnel lighting (behind wind, eyes, digits, and HUD) ----
         {
             let tunnel_frame = rig.cabin_tunnel.frame();
@@ -2711,6 +2724,9 @@ impl Painter {
             ..turn
         };
         self.shown_turn = turn;
+        // ---- arrival pin (drawn behind the eyes while dropping, owns centre during 0.98..2.06s) ----
+        hud::arrival_pin_behind(pen, rig, col(EYE))?;
+
         // ---- cheek blush (soft rounded ellipses under both eyes) ----
         let blush = a(p::BLUSH);
         if blush > 0.01 && e_a > 0.01 {
@@ -2761,21 +2777,34 @@ impl Painter {
                 self.eye_breath = br;
             }
             let breath = lerp(self.eye_breath, br, ease(tg.wake_age.unwrap_or(0.0) / 0.6));
-            let eye_y = 112.0 + hop_y + breath * 1.2 + doze.breath;
+            let eye_y = match arrival_eye {
+                Some(ap) => ap.eye_y,
+                None => 112.0 + hop_y + breath * 1.2 + doze.breath,
+            };
             let (sq_w, sq_h) = squash_scale(rig.life.squash());
-            let mut w = v(F::Ew).max(8.0)
-                * sq_w
-                * (1.0 + 0.012 * breath)
-                * (1.0 + stretch)
-                * (1.0 + rot.abs() * 0.35)
-                * (1.0 + land)
-                * (1.0 + 0.4 * jolt.open.abs());
-            let mut h = v(F::Eh).max(6.0)
-                * sq_h
-                * (1.0 + 0.015 * breath)
-                * (1.0 - stretch * 0.55)
-                * (1.0 - land)
-                * (1.0 + jolt.open);
+            let mut w = match arrival_eye {
+                Some(ap) => ap.w,
+                None => {
+                    v(F::Ew).max(8.0)
+                        * sq_w
+                        * (1.0 + 0.012 * breath)
+                        * (1.0 + stretch)
+                        * (1.0 + rot.abs() * 0.35)
+                        * (1.0 + land)
+                        * (1.0 + 0.4 * jolt.open.abs())
+                }
+            };
+            let mut h = match arrival_eye {
+                Some(ap) => ap.h,
+                None => {
+                    v(F::Eh).max(6.0)
+                        * sq_h
+                        * (1.0 + 0.015 * breath)
+                        * (1.0 - stretch * 0.55)
+                        * (1.0 - land)
+                        * (1.0 + jolt.open)
+                }
+            };
             if let Some(psc) = tg.psc {
                 w *= psc * (1.0 - 0.12 * tg.pst);
                 h *= psc * (1.0 + 0.2 * tg.pst);

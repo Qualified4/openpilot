@@ -82,6 +82,7 @@ pub enum GreetingKind {
     Noon,
     Evening,
     Night,
+    Arrival,
 }
 
 impl GreetingKind {
@@ -100,6 +101,7 @@ impl GreetingKind {
             Self::Morning | Self::Evening => 3.0,
             Self::Noon => 2.4,
             Self::Night => 3.5,
+            Self::Arrival => 4.2,
         }
     }
 }
@@ -1296,6 +1298,8 @@ pub struct Director {
     greeting_due: Option<f64>,
     /// When the running greeting started; it ends on its own clock, whatever covered it meanwhile.
     greeting_start: Option<f64>,
+    /// True once the arrival greeting has been played during the current drive.
+    arrival_played: bool,
     gaze_react: GazeReactKind,
     drive_break_kind: DriveBreakKind,
     drive_break_mins: u16,
@@ -1395,6 +1399,7 @@ impl Director {
             greeting: GreetingKind::Noon,
             greeting_due: None,
             greeting_start: None,
+            arrival_played: false,
             gaze_react: GazeReactKind::Driver(SeatGazeVariant::Smile),
             drive_break_kind: DriveBreakKind::Yawn,
             drive_break_mins: 30,
@@ -1694,6 +1699,7 @@ impl Director {
             self.alarm = None;
             self.greeting_due = None;
             self.greeting_start = None;
+            self.arrival_played = false;
             self.prev.started = false;
             if !started {
                 self.last_started_time = 0.0;
@@ -1809,8 +1815,14 @@ impl Director {
             self.face_lost_since = None;
             self.park_since = None;
             self.park_signal_valid = false;
+            if self.greeting == GreetingKind::Arrival {
+                self.greeting_start = None;
+            }
             if session_changed {
                 self.drive_break.reset();
+                self.greeting_due = None;
+                self.greeting_start = None;
+                self.arrival_played = false;
                 self.prev.started = false;
             }
         }
@@ -2263,7 +2275,7 @@ impl Director {
         if let Some(due) = self.greeting_due {
             if now - due >= GREETING_WAIT_SECS {
                 self.greeting_due = None;
-            } else if greeting_cover {
+            } else if greeting_cover && self.greeting_start.is_none() {
                 if let Some(hour) = s.local_hour {
                     self.greeting = GreetingKind::from_hour(hour);
                     self.greeting_start = Some(now);
@@ -2271,17 +2283,37 @@ impl Director {
                 }
             }
         }
+        let arrival_cover = greeting_cover && signals.gear == Gear::Park;
+        if s.started
+            && s.arrived
+            && !p.arrived
+            && !self.arrival_played
+            && self.greeting_start.is_none()
+            && self.greeting_due.is_none()
+            && arrival_cover
+        {
+            self.greeting = GreetingKind::Arrival;
+            self.greeting_start = Some(now);
+            self.arrival_played = true;
+        }
         if let Some(start) = self.greeting_start {
+            let is_arrival = self.greeting == GreetingKind::Arrival;
+            let cover = if is_arrival {
+                arrival_cover
+            } else {
+                greeting_cover
+            };
             // A one-frame dropout at entry can still show the opening
-            // (two 20 Hz ticks). Never bring back the tail, even after a stall.
+            // (two 20 Hz ticks) for startup greetings. Arrival stops immediately on any cut.
             let age = now - start;
-            let interrupted = !greeting_cover || (age > 0.0 && self.scene != Scene::Greeting);
+            let interrupted = !cover || (age > 0.0 && self.scene != Scene::Greeting);
             if scene.layer() <= Layer::P1
-                || (interrupted && age > 0.1 + 1e-6)
+                || (is_arrival && interrupted)
+                || (!is_arrival && interrupted && age > 0.1 + 1e-6)
                 || age >= self.greeting.duration()
             {
                 self.greeting_start = None;
-            } else if greeting_cover {
+            } else if cover {
                 timeline = Some((start, 0.0));
                 scene = Scene::Greeting;
             }
@@ -2953,6 +2985,7 @@ impl Director {
             self.alarm = None;
             self.greeting_due = None;
             self.greeting_start = None;
+            self.arrival_played = false;
             self.park_since = None;
             self.park_signal_valid = false;
             self.park_cycle_at = None;

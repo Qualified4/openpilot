@@ -329,6 +329,8 @@ pub struct Signals {
     pub dm_driver_gaze: SeatGaze,
     /// Passenger-side seat gaze (`rightDriverData` on LHD, `leftDriverData` on RHD).
     pub dm_passenger_gaze: SeatGaze,
+    /// Destination arrival signal while parked (rising edge plays the arrival greeting once per drive).
+    pub arrived: bool,
 }
 
 impl Signals {
@@ -490,6 +492,7 @@ impl Signals {
         dm_gaze_fresh: false,
         dm_driver_gaze: SeatGaze::INACTIVE,
         dm_passenger_gaze: SeatGaze::INACTIVE,
+        arrived: false,
     };
 
     /// Fields missing from serialised signals.
