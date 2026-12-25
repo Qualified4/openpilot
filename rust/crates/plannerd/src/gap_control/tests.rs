@@ -917,6 +917,33 @@ fn a_car_that_cuts_in_is_braked_for_at_least_as_hard_as_without_the_curve() {
     assert!(with > without - 0.1, "{with} m, {without} m without");
 }
 
+#[test]
+fn a_car_that_cut_in_is_not_driven_at_when_the_radar_loses_it() {
+    // The radar shows it for a third of a second, then the standing lead 3 m behind it again.
+    let mut gc = GapControl::default();
+    gc.reset(-0.5);
+    let none = Lead::default();
+    let (mut gap, mut v, mut a) = (4.5, 2.9, -0.5);
+    for k in 0..400 {
+        let shown = if (6..13).contains(&k) { gap } else { gap + 3. };
+        let l = lead(shown, 0., 0.);
+        let mut i = input([&l, &none], v, 1.);
+        i.ego_accel = a;
+        let out = gc.update(&i).unwrap();
+        a += (out.accel - a) * 0.05 / 0.3;
+        v = (v + a * 0.05).max(0.);
+        gap -= v * 0.05;
+    }
+    assert!(gap > 0.5, "{gap} m");
+    // The lead drives off: so does the car.
+    let l = lead(gap + 6., 3., 1.);
+    let mut accel = 0.;
+    for _ in 0..40 {
+        accel = gc.update(&input([&l, &none], 0., 1.)).unwrap().accel;
+    }
+    assert!(accel > 0.2, "{accel}");
+}
+
 /// Roll to a stop line `left` metres ahead while the plan brakes evenly for it. Returns the brakes'
 /// shares from the first time they light the lamps to rest, and the distance left at rest.
 fn line_stop(left: f64, v: f64, pitch: f64) -> (Vec<f64>, f64) {

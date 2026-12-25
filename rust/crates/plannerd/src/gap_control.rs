@@ -755,7 +755,9 @@ impl GapControl {
         let stopped_lead = lead.v_lead < 0.5;
         // A car already standing a little further back stays there; it does not creep up.
         let settled = v < 0.05 || self.landing.settles();
-        let close = lead.d_rel < desired + if settled { 1.8 } else { 1. };
+        // Nor does it drive at a car that cut in and that the radar has lost again.
+        let blocked = self.landing.blocked(desired);
+        let close = blocked || lead.d_rel < desired + if settled { 1.8 } else { 1. };
         let held = self.hold;
         // Well above the entry speed, so that a noisy wheel speed does not end it.
         let hold_speed = t.roll_speed + 0.2;
@@ -765,11 +767,14 @@ impl GapControl {
             / (t.release_accel - t.release_accel_low))
             .clamp(0., 1.);
         let release = t.release_speed * (2. - pull);
+        if lead.v_lead > release || v > t.late_speed {
+            self.landing.clear();
+        }
         self.hold = if held {
-            v < hold_speed && lead.v_lead <= release && lead.d_rel < desired + 2.
+            v < hold_speed && lead.v_lead <= release && (blocked || lead.d_rel < desired + 2.)
         } else {
             let roll_out = v * v / (2. * -t.roll_accel) + t.roll_room;
-            let arrived = settled || lead.d_rel - stop < roll_out;
+            let arrived = settled || blocked || lead.d_rel - stop < roll_out;
             let starts = v < t.roll_speed && arrived && a0 + j0 * dt <= 0.05;
             // The plan's own stop may end before the hold is due. The car already owns that stop,
             // so the hold takes it over at once instead of letting it be asked for twice. That

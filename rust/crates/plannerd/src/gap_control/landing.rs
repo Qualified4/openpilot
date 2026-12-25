@@ -78,6 +78,8 @@ pub struct Landing {
     stood: Option<f64>,
     /// Another car cut in since the last start.
     nearer: bool,
+    /// Where that car is (m) if it stands; kept when the radar goes back to the one behind it.
+    cut_in: Option<f64>,
     /// Speed of the lead `lead_ahead` from now, smoothed.
     lead_soon: f64,
     /// The same over a longer time, while it counts as standing.
@@ -90,6 +92,16 @@ impl Landing {
     /// The car ends its stop where it is, not at the exact distance.
     pub fn settles(&self) -> bool {
         self.lamps && self.lead_soon < 0.3
+    }
+
+    /// A car that cut in stands within `room` (m), seen now or not.
+    pub fn blocked(&self, room: f64) -> bool {
+        self.cut_in.is_some_and(|distance| distance < room)
+    }
+
+    /// The lead drives off, and with it whatever stood before it.
+    pub fn clear(&mut self) {
+        self.cut_in = None;
     }
 
     /// How surely the lead stands or is about to (0..1).
@@ -168,6 +180,12 @@ impl Landing {
         }
         self.anew = self.anew && a0 < -t.lamp_off - slope;
         self.nearer = v > 0.02 && there > 0. && (self.nearer || self.jumped < -1.5 * dt);
+        self.cut_in = match self.cut_in.map(|last| last - v * dt) {
+            Some(last) if i.distance > last + t.left_step => Some(last),
+            Some(_) => Some(i.distance),
+            None if self.nearer => Some(i.distance),
+            None => None,
+        };
         if self.jumped <= -t.left_step_time {
             self.seen = Some(i.distance);
             self.jumped = 0.;
