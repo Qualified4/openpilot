@@ -13,7 +13,7 @@ use super::{
     scene::Scene,
     signals::{Gear, Signals, Source, Wifi, NO_ENTRY_GENERIC},
 };
-use openpilot_mici_face::variation::Variation;
+use openpilot_mici_face::{mood::DriveMood, tunnel::FADE_OUT_SECS, variation::Variation};
 use std::{
     fs,
     io::Read,
@@ -40,6 +40,10 @@ const TICKLE_SECS: f64 = 2.5;
 const TUNNEL_DAY_SECS: f64 = 3.0;
 const TUNNEL_NIGHT_IN_SECS: f64 = 2.4;
 const TUNNEL_NIGHT_OUT_SECS: f64 = 2.1;
+/// Drive on inside after the entry: the ceiling lamps take 1.8 s to fade in fully.
+const TUNNEL_IN_SECS: f64 = 5.5;
+/// Time inside the tunnel before the exit begins.
+const TUNNEL_INSIDE_SECS: f64 = 2.5;
 /// Driving scenes and HUD graphics: long enough for a full cycle of their motion.
 const HUD_SECS: f64 = 5.0;
 /// Set speed between demos as well, so the corner number never counts from or to 0.
@@ -79,6 +83,7 @@ pub enum DemoAction {
     GreetDay,
     GreetEvening,
     GreetNight,
+    Arrive(DriveMood),
     TapWink,
     TapSmile,
     TapSurprise,
@@ -157,6 +162,10 @@ impl DemoAction {
             "greet_day" => Some(Self::GreetDay),
             "greet_evening" => Some(Self::GreetEvening),
             "greet_night" => Some(Self::GreetNight),
+            "arrive_calm" => Some(Self::Arrive(DriveMood::Calm)),
+            "arrive_normal" => Some(Self::Arrive(DriveMood::Normal)),
+            "arrive_live" => Some(Self::Arrive(DriveMood::Live)),
+            "arrive_rough" => Some(Self::Arrive(DriveMood::Rough)),
             "tap_wink" => Some(Self::TapWink),
             "tap_smile" => Some(Self::TapSmile),
             "tap_surprise" => Some(Self::TapSurprise),
@@ -277,6 +286,7 @@ impl DemoAction {
                 | Self::GreetDay
                 | Self::GreetEvening
                 | Self::GreetNight
+                | Self::Arrive(_)
                 | Self::Pdw1
                 | Self::Pdw2
                 | Self::Pdw3
@@ -296,6 +306,13 @@ impl DemoAction {
         self.parked() || matches!(self, Self::Disengage)
     }
 
+    const fn tunnel(self) -> bool {
+        matches!(
+            self,
+            Self::TunnelDayIn | Self::TunnelDayOut | Self::TunnelNightIn | Self::TunnelNightOut
+        )
+    }
+
     const fn starts_at_kph(self) -> f32 {
         match self {
             Self::SpeedUp => SPEED_UP[0],
@@ -310,6 +327,7 @@ impl DemoAction {
             Self::GreetDay => GreetingKind::Noon.duration(),
             Self::GreetEvening => GreetingKind::Evening.duration(),
             Self::GreetNight => GreetingKind::Night.duration(),
+            Self::Arrive(_) => GreetingKind::Arrival.duration(),
             Self::TapWink => TapReactKind::Wink.duration(),
             Self::TapSmile => TapReactKind::Smile.duration(),
             Self::TapSurprise => TapReactKind::Wow.duration(),
@@ -326,9 +344,9 @@ impl DemoAction {
             Self::EyeBothAlt => GazeReactKind::BothAlternate.duration(),
             Self::EyeBothShy => GazeReactKind::BothShy.duration(),
             Self::EyeBothBlink2 => GazeReactKind::BothBlink.duration(),
-            Self::TunnelDayIn | Self::TunnelDayOut => TUNNEL_DAY_SECS,
-            Self::TunnelNightIn => TUNNEL_NIGHT_IN_SECS,
-            Self::TunnelNightOut => TUNNEL_NIGHT_OUT_SECS,
+            Self::TunnelDayIn | Self::TunnelNightIn => TUNNEL_IN_SECS,
+            Self::TunnelDayOut => TUNNEL_INSIDE_SECS + TUNNEL_DAY_SECS,
+            Self::TunnelNightOut => TUNNEL_INSIDE_SECS + TUNNEL_NIGHT_OUT_SECS,
             Self::ParkSleepWake => PARK_SLEEP_PHASE_SECS + PARK_WAKE_SECS,
             Self::DriveYawn => DriveBreakKind::Yawn.duration(),
             Self::DriveCheer => DriveBreakKind::Cheer.duration(),
@@ -887,6 +905,11 @@ impl FaceDemo {
             overlays.eye_on = !cur.action.ends_off();
             signals.enabled = overlays.eye_on;
             signals.lat_active = overlays.eye_on;
+            if cur.action.tunnel() && idle_t < FADE_OUT_SECS {
+                // The lamps keep moving while they fade out behind an entry.
+                signals.car_fresh = true;
+                signals.v_ego = CRUISE_KPH / 3.6;
+            }
             return Output {
                 scene: if overlays.eye_on {
                     Scene::Cruise
@@ -940,6 +963,13 @@ impl FaceDemo {
             }
             DemoAction::GreetNight => {
                 overlays.greeting = GreetingKind::Night;
+                Scene::Greeting
+            }
+            DemoAction::Arrive(mood) => {
+                signals.gear = Gear::Park;
+                signals.standstill = true;
+                overlays.greeting = GreetingKind::Arrival;
+                overlays.arrival_mood = mood;
                 Scene::Greeting
             }
             DemoAction::TapWink => {
@@ -1028,21 +1058,32 @@ impl FaceDemo {
                 overlays.gaze_react = GazeReactKind::BothBlink;
                 Scene::GazeMatch
             }
-            DemoAction::TunnelDayIn => {
-                overlays.tunnel_day = true;
-                Scene::TunnelEntry
+            DemoAction::TunnelDayIn | DemoAction::TunnelNightIn => {
+                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                overlays.in_tunnel = true;
+                overlays.tunnel_day = cur.action == DemoAction::TunnelDayIn;
+                let entry = if overlays.tunnel_day {
+                    TUNNEL_DAY_SECS
+                } else {
+                    TUNNEL_NIGHT_IN_SECS
+                };
+                if elapsed < entry {
+                    Scene::TunnelEntry
+                } else {
+                    t = (elapsed - entry) as f32;
+                    Scene::Cruise
+                }
             }
-            DemoAction::TunnelDayOut => {
-                overlays.tunnel_day = true;
-                Scene::TunnelExit
-            }
-            DemoAction::TunnelNightIn => {
-                overlays.tunnel_day = false;
-                Scene::TunnelEntry
-            }
-            DemoAction::TunnelNightOut => {
-                overlays.tunnel_day = false;
-                Scene::TunnelExit
+            DemoAction::TunnelDayOut | DemoAction::TunnelNightOut => {
+                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                overlays.in_tunnel = elapsed < TUNNEL_INSIDE_SECS;
+                if overlays.in_tunnel {
+                    Scene::Cruise
+                } else {
+                    overlays.tunnel_day = cur.action == DemoAction::TunnelDayOut;
+                    t = (elapsed - TUNNEL_INSIDE_SECS) as f32;
+                    Scene::TunnelExit
+                }
             }
             DemoAction::ParkSleepWake => {
                 signals.gear = Gear::Park;
@@ -1721,16 +1762,19 @@ mod tests {
             demo.sync_at(30.0, NOW_MS + 3000, false, false),
             DemoTransition::Activate
         );
-        let tun_out = demo.step(30.8);
+        let inside = demo.step(30.8);
+        assert_eq!(inside.scene, Scene::Cruise);
+        assert!(inside.overlays.in_tunnel);
+        let tun_out = demo.step(33.3);
         assert_eq!(tun_out.scene, Scene::TunnelExit);
-        assert!(tun_out.overlays.tunnel_day);
+        assert!(tun_out.overlays.tunnel_day && !tun_out.overlays.in_tunnel);
 
         write_cmd(&path, "eye_both_alt", 7, NOW_MS + 4000);
         assert_eq!(
-            demo.sync_at(31.0, NOW_MS + 4000, false, false),
+            demo.sync_at(34.0, NOW_MS + 4000, false, false),
             DemoTransition::Activate
         );
-        let gaze_out = demo.step(31.4);
+        let gaze_out = demo.step(34.4);
         assert_eq!(gaze_out.scene, Scene::GazeMatch);
         assert_eq!(gaze_out.overlays.gaze_react, GazeReactKind::BothAlternate);
     }

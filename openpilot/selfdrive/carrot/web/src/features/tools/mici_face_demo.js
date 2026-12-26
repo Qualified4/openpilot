@@ -12,6 +12,16 @@ export const FACE_DEMO_CATEGORIES = Object.freeze([
     ]),
   }),
   Object.freeze({
+    id: "arrival",
+    title: "도착 인사",
+    items: Object.freeze([
+      Object.freeze({ action: "arrive_calm", label: "얌전함", durationMs: 4400 }),
+      Object.freeze({ action: "arrive_normal", label: "보통", durationMs: 4400 }),
+      Object.freeze({ action: "arrive_live", label: "신남", durationMs: 4400 }),
+      Object.freeze({ action: "arrive_rough", label: "거침", durationMs: 4400 }),
+    ]),
+  }),
+  Object.freeze({
     id: "tap",
     title: "한 번 터치",
     items: Object.freeze([
@@ -66,10 +76,10 @@ export const FACE_DEMO_CATEGORIES = Object.freeze([
     id: "env",
     title: "터널 · 주차 후 기상",
     items: Object.freeze([
-      Object.freeze({ action: "tunnel_day_in", label: "주간 터널 진입", durationMs: 3200 }),
-      Object.freeze({ action: "tunnel_day_out", label: "주간 터널 진출", durationMs: 3200 }),
-      Object.freeze({ action: "tunnel_night_in", label: "야간 터널 진입", durationMs: 2600 }),
-      Object.freeze({ action: "tunnel_night_out", label: "야간 터널 진출", durationMs: 2300 }),
+      Object.freeze({ action: "tunnel_day_in", label: "주간 터널 진입", durationMs: 5700 }),
+      Object.freeze({ action: "tunnel_day_out", label: "주간 터널 진출", durationMs: 5700 }),
+      Object.freeze({ action: "tunnel_night_in", label: "야간 터널 진입", durationMs: 5700 }),
+      Object.freeze({ action: "tunnel_night_out", label: "야간 터널 진출", durationMs: 4800 }),
       Object.freeze({ action: "park_sleep_wake", label: "수면 후 도리도리 기상", durationMs: 4800 }),
     ]),
   }),

@@ -7248,7 +7248,7 @@ fn normal_driving_eyes_and_smile_transitions_have_no_top_step() {
         rig.targets.colors[EYE] = DAY.eye_on;
         rig.targets.body_active = true;
         rig.targets.suppress_blink = true;
-        rig.targets.props = [0.0; p::BLUSH + 1];
+        rig.targets.props = [0.0; openpilot_mici_face::targets::PROPS];
         let mut painter = Painter::new();
         let mut raster = Raster::new(536, 240);
         let mut pen = Pen {

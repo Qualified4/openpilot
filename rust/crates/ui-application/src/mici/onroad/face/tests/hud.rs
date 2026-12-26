@@ -32,11 +32,15 @@ const RECT: Rect = Rect {
     height: H,
 };
 /// Every demo button (the Carrot Web test checks `DemoAction::parse` against the page).
-const DEMOS: [&str; 109] = [
+const DEMOS: [&str; 113] = [
     "greet_morning",
     "greet_day",
     "greet_evening",
     "greet_night",
+    "arrive_calm",
+    "arrive_normal",
+    "arrive_live",
+    "arrive_rough",
     "tap_wink",
     "tap_smile",
     "tap_surprise",
@@ -968,6 +972,92 @@ fn vision_gauge_demo_fills_warns_and_recovers_before_the_demo_ends() {
     let recovery = advance(40);
     assert!(recovery.dm_m == 0.0 && recovery.dm_n > 0.0 && recovery.dm_n < 6.0);
     assert_eq!(advance(12).props[p::DMG], 0.0);
+}
+
+#[test]
+fn tunnel_demos_fade_the_moving_ceiling_lamps_in_and_out() {
+    let mut player = Player::new();
+    let mut null = Host::over(Null);
+    for (action, exit_scene) in [
+        ("tunnel_day_in", None),
+        ("tunnel_night_in", None),
+        ("tunnel_day_out", Some(Scene::TunnelExit)),
+        ("tunnel_night_out", Some(Scene::TunnelExit)),
+    ] {
+        // Each one starts from the calm face with the lamps off.
+        player.face.stop_demo();
+        player.press(action);
+        let mut frames = Vec::new();
+        for _ in 0..((demo_secs(action) + 1.5) / 0.05) as usize {
+            player.draw(0.05, &mut null);
+            let out = player.face.output.expect("frame");
+            let lamps = player.face.player.rig.cabin_tunnel.frame();
+            frames.push((out.scene, out.overlays.in_tunnel, lamps));
+        }
+        assert!(frames[0].2.k < 0.05, "{action} fades in");
+        let full = frames.iter().filter(|f| f.2.k > 0.99).count();
+        let want = if exit_scene.is_some() { 12 } else { 60 };
+        assert!(full >= want, "{action}: {full} frames at full light");
+        assert!(frames.last().expect("frames").2.k < 0.003, "{action}");
+        for pair in frames.windows(2) {
+            let ((_, inside, a), (_, _, b)) = (pair[0], pair[1]);
+            assert!(
+                !inside || b.k >= a.k || !pair[1].1,
+                "{action} only rises inside"
+            );
+            if a.k > 0.003 && b.k > 0.003 {
+                assert_ne!(a.lamp_frac, b.lamp_frac, "{action}: lamps stand still");
+            }
+        }
+        let first = frames[0].0;
+        if let Some(scene) = exit_scene {
+            assert_eq!(first, Scene::Cruise, "{action}");
+            let at = frames.iter().position(|f| f.0 == scene).expect("exit");
+            assert!((48..=51).contains(&at), "{action} exits at frame {at}");
+            assert!(!frames[at].1 && frames[at].2.k > 0.9, "{action}");
+            assert!(frames[at + 17].2.k < 0.003, "{action} is dark after 0.8 s");
+        } else {
+            assert_eq!(first, Scene::TunnelEntry, "{action}");
+        }
+    }
+}
+
+#[test]
+fn arrival_demos_play_their_own_mood_and_caption() {
+    use openpilot_mici_face::mood::DriveMood;
+    let mut player = Player::new();
+    let mut raster = Raster::new(W as usize, H as usize);
+    let mut captions: Vec<Vec<[f32; 4]>> = Vec::new();
+    for (action, mood, caption) in [
+        ("arrive_calm", DriveMood::Calm, "편안하게 도착했어요"),
+        ("arrive_normal", DriveMood::Normal, "도착했어요"),
+        ("arrive_live", DriveMood::Live, "신나게 달려왔어요"),
+        ("arrive_rough", DriveMood::Rough, "휴, 무사히 도착했어요"),
+    ] {
+        assert_eq!(mood.caption(), caption);
+        player.press(action);
+        for i in 1..(demo_secs(action) * 20.0) as usize {
+            raster.px.fill([0.0, 0.0, 0.0, 1.0]);
+            let tg = player.draw(0.05, &mut raster);
+            let out = player.face.output.expect("frame");
+            assert_eq!(out.scene, Scene::Greeting, "{action}");
+            assert_eq!(out.overlays.greeting, GreetingKind::Arrival, "{action}");
+            assert_eq!(tg.arrival_mood, mood, "{action}");
+            // The caption row, before the pin lands and while the smile is held.
+            let row = &raster.px[200 * raster.w..232 * raster.w];
+            let lit = row.iter().filter(|px| px[1] > 100.0).count();
+            if i == 4 {
+                assert_eq!(lit, 0, "{action} has no caption yet");
+            } else if i == 66 {
+                assert!(lit > 200, "{action}: {lit} caption pixels");
+                assert!(
+                    !captions.iter().any(|c| c == row),
+                    "{action} has its own caption"
+                );
+                captions.push(row.to_vec());
+            }
+        }
+    }
 }
 
 #[test]
