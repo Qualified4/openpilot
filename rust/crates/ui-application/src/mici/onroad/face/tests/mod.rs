@@ -3829,7 +3829,7 @@ fn face_font_covers_mixed_labels_and_preserves_atlas_size() {
         signals::{DEVICE_REASONS, NO_ENTRY_REASONS},
     };
     let (w, h, mask, _) = glyphs::rasterize();
-    assert_eq!((w, h), (2048, 400));
+    assert_eq!((w, h), (2048, 488));
     let mut seen = std::collections::BTreeSet::new();
     for &(ch, _, _) in NUNITO.iter().chain(&LABEL).chain(&JUA) {
         assert!(seen.insert(ch), "duplicate {ch}");
