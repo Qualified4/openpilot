@@ -81,7 +81,20 @@ impl Drop for Binding<'_> {
     }
 }
 
+/// The current frame, for as long as its image is bound.
+pub struct Bound<'a> {
+    pub metadata: VisionMetadata,
+    /// Bound `GL_TEXTURE_EXTERNAL_OES` texture. `None` when the frame is in `bytes`.
+    pub external: Option<u32>,
+    pub bytes: &'a [u8],
+    luma: u32,
+    chroma: Option<u32>,
+}
+
 pub(super) struct Textures {
+    /// Keep a copy of the frame's bytes every this many frames, also when it is drawn from EGL.
+    pub sample_every: Option<u32>,
+    sampled: Option<VisionMetadata>,
     pub frame: Option<VisionMetadata>,
     pub luma: Option<Box<dyn TextureResource>>,
     pub chroma: Option<Box<dyn TextureResource>>,
@@ -113,6 +126,8 @@ impl Textures {
             None
         };
         Ok(Self {
+            sample_every: None,
+            sampled: None,
             frame: None,
             luma,
             chroma: None,
@@ -154,6 +169,14 @@ impl Textures {
                 self.pending_image =
                     Some((metadata.index, layout, frame.as_fd().try_clone_to_owned()?));
             }
+            if self
+                .sample_every
+                .is_some_and(|every| metadata.frame_id % every == 0)
+            {
+                self.bytes.resize(metadata.len, 0);
+                frame.copy_into(&mut self.bytes).map_err(error)?;
+                self.sampled = Some(metadata);
+            }
         } else {
             self.bytes.resize(metadata.len, 0);
             frame.copy_into(&mut self.bytes).map_err(error)?;
@@ -172,16 +195,37 @@ impl Textures {
         self.frame = Some(metadata);
         Ok(())
     }
+    /// The bytes copied last, once per copy.
+    pub fn take_sample(&mut self) -> Option<(VisionMetadata, &[u8])> {
+        let metadata = if self.egl.is_some() {
+            self.sampled.take()?
+        } else {
+            let every = self.sample_every?;
+            self.frame.filter(|frame| frame.frame_id % every == 0)?
+        };
+        Some((metadata, &self.bytes))
+    }
     pub fn draw(
         &mut self,
         draw: impl FnOnce(u32, Option<u32>) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let Some(frame) = self.frame else {
-            return Ok(());
+        self.with_frame(|frame| match frame {
+            Some(frame) => draw(frame.luma, frame.chroma),
+            None => Ok(()),
+        })
+    }
+    /// Binds the current frame and gives it to `paint`, or `None` when there is nothing to show.
+    pub fn with_frame(
+        &mut self,
+        paint: impl FnOnce(Option<Bound<'_>>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let Some(metadata) = self.frame else {
+            return paint(None);
         };
+        let mut external = None;
         let _binding = if let Some(egl) = &self.egl {
             if let Some((index, layout, fd)) = &self.pending_image {
-                if *index == frame.index {
+                if *index == metadata.index {
                     match egl.create_owned(*layout, fd.as_fd()) {
                         Ok(image) => {
                             self.images.insert(*index, image);
@@ -189,17 +233,18 @@ impl Textures {
                         }
                         Err(error) => {
                             eprintln!("Failed to create EGL image: {error}");
-                            return Ok(());
+                            return paint(None);
                         }
                     }
                 }
             }
-            let Some(image) = self.images.get(&frame.index) else {
-                return Ok(());
+            let Some(image) = self.images.get(&metadata.index) else {
+                return paint(None);
             };
             if self.external.is_none() {
                 self.external = Some(External::new(GlesApi::open("libGLESv2.so")?)?);
             }
+            external = self.external.as_ref().map(|texture| texture.name);
             self.external
                 .as_mut()
                 .map(|texture| texture.bind(egl, image))
@@ -210,7 +255,13 @@ impl Textures {
             .luma
             .as_ref()
             .ok_or(Error::Contract("camera texture missing"))?;
-        draw(quad.id(), self.chroma.as_ref().map(|t| t.id()))
+        paint(Some(Bound {
+            metadata,
+            external,
+            bytes: &self.bytes,
+            luma: quad.id(),
+            chroma: self.chroma.as_ref().map(|t| t.id()),
+        }))
     }
     pub fn close(&mut self) {
         self.external = None;

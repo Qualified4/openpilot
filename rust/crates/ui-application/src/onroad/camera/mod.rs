@@ -16,6 +16,7 @@ use openpilot_ui_framework::{
     Error,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
+pub use textures::Bound;
 use textures::Textures;
 pub use transform::Transform;
 
@@ -153,6 +154,21 @@ impl CameraView {
                 style,
             })
         })
+    }
+    /// Keep the frame's bytes every `frames` frames for [`Self::take_sample`].
+    pub fn sample_every(&mut self, frames: u32) {
+        self.textures.sample_every = Some(frames);
+    }
+    pub fn take_sample(&mut self) -> Option<(VisionMetadata, &[u8])> {
+        self.textures.take_sample()
+    }
+    /// Gives the prepared frame to a painter that does not go through raylib.
+    pub fn with_frame(
+        &mut self,
+        paint: impl FnOnce(Option<Bound<'_>>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.prepared = false;
+        self.textures.with_frame(paint)
     }
     fn cancel_switch(&mut self) {
         if let Some(target) = self.target.take() {

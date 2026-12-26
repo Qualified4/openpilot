@@ -3,14 +3,13 @@ use crate::{
     context::Context,
     mici::onroad as compact,
     onroad,
-    paint::{self, color},
+    paint::color,
     params::Read,
     state::{messages, Status},
 };
 use num_traits::ToPrimitive;
 use openpilot_msgq::VisionStream;
 use openpilot_ui_framework::{
-    assets::Texture,
     canvas::Canvas,
     draw::{Draw, RoundedOutline},
     geometry::{Point, Rect},
@@ -24,59 +23,12 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-enum Model {
-    Big(Box<onroad::model_renderer::ModelRenderer>),
-    Compact(Box<compact::model_renderer::ModelRenderer>),
-}
-impl Model {
-    fn overlay_state(&mut self, state: crate::overlay_state::Shared) {
-        match self {
-            Self::Big(widget) => widget.set_overlay_state(state),
-            Self::Compact(widget) => widget.set_overlay_state(state),
-        }
-    }
-    fn transform(&mut self, matrix: onroad::calibration::Matrix) {
-        match self {
-            Self::Big(widget) => widget.set_transform(matrix),
-            Self::Compact(widget) => widget.set_transform(matrix),
-        }
-    }
-    fn widget(&mut self) -> &mut dyn Widget {
-        match self {
-            Self::Big(widget) => widget.as_mut(),
-            Self::Compact(widget) => widget.as_mut(),
-        }
-    }
-}
-enum Hud {
-    Big(Box<onroad::hud::Hud>),
-    Compact(Box<compact::hud::Hud>),
-}
-impl Hud {
-    fn overlay_state(&mut self, state: crate::overlay_state::Shared) {
-        match self {
-            Self::Big(widget) => widget.set_overlay_state(state),
-            Self::Compact(widget) => widget.set_overlay_state(state),
-        }
-    }
-    fn widget(&mut self) -> &mut dyn Widget {
-        match self {
-            Self::Big(widget) => widget.as_mut(),
-            Self::Compact(widget) => widget.as_mut(),
-        }
-    }
-}
-enum Alerts {
-    Big(Box<onroad::alert::Alerts>),
-    Compact(Box<compact::alert::Alerts>),
-}
-impl Alerts {
-    fn widget(&mut self) -> &mut dyn Widget {
-        match self {
-            Self::Big(widget) => widget.as_mut(),
-            Self::Compact(widget) => widget.as_mut(),
-        }
-    }
+/// What only the large screen draws. The compact one is one picture, `modern`.
+struct Large {
+    model: onroad::model_renderer::ModelRenderer,
+    hud: onroad::hud::Hud,
+    alerts: onroad::alert::Alerts,
+    driver: onroad::driver_preview::DriverPreview,
 }
 pub struct Road {
     overlay_state: crate::overlay_state::Shared,
@@ -84,14 +36,9 @@ pub struct Road {
     context: Context,
     pub camera: onroad::camera::CameraView,
     calibration: onroad::calibration::Calibration,
-    model: Model,
-    hud: Hud,
-    alerts: Alerts,
-    driver: onroad::driver_preview::DriverPreview,
-    vision: Option<compact::vision_renderer::VisionRenderer>,
-    confidence: Option<compact::confidence_ball::ConfidenceBall>,
-    traffic: Option<compact::traffic_light::TrafficLight>,
-    fade: Option<Texture>,
+    large: Option<Box<Large>>,
+    /// Built when the camera view is first shown, so the robot face does not pay for it.
+    modern: Option<compact::modern::ModernRoad>,
     label: UnifiedLabel,
     recording: Rc<Cell<bool>>,
     plot_mode: i32,
@@ -104,6 +51,25 @@ pub struct Road {
     face_touch: compact::face::FaceTouch,
     /// mici: robot face (default) or camera view; a tap switches while onroad.
     pub face_mode: bool,
+}
+fn measure(
+    values: &mut [f64; 6],
+    timing: &mut Option<crate::render_diagnostics::RenderDiagnostics>,
+    index: usize,
+    run: &mut dyn FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let start = std::time::Instant::now();
+    let result = match timing.as_mut() {
+        Some(timing) => timing
+            .call(
+                ["camera", "model", "driver_state", "hud", "alert", "border"][index],
+                || run().map_err(crate::Error::from),
+            )
+            .map_err(Error::from),
+        None => run(),
+    };
+    values[index] += start.elapsed().as_secs_f64() * 1000.0;
+    result
 }
 impl Road {
     pub fn new(
@@ -134,34 +100,20 @@ impl Road {
         } else {
             color(0, 0, 0, 255)
         });
-        let (mut model, mut hud, alerts) = if big {
-            (
-                Model::Big(Box::new(onroad::model_renderer::ModelRenderer::new(
-                    context.clone(),
-                )?)),
-                Hud::Big(Box::new(onroad::hud::Hud::new(context.clone(), canvas)?)),
-                Alerts::Big(Box::new(onroad::alert::Alerts::new(context.clone()))),
-            )
-        } else {
-            (
-                Model::Compact(Box::new(compact::model_renderer::ModelRenderer::new(
-                    context.clone(),
-                )?)),
-                Hud::Compact(Box::new(compact::hud::Hud::new(
-                    context.clone(),
-                    canvas,
-                    20.0,
-                )?)),
-                Alerts::Compact(Box::new(compact::alert::Alerts::new(
-                    context.clone(),
-                    canvas,
-                    20.0,
-                )?)),
-            )
-        };
         let overlay_state = Rc::new(RefCell::new(crate::overlay_state::State::default()));
-        model.overlay_state(overlay_state.clone());
-        hud.overlay_state(overlay_state.clone());
+        let large = if big {
+            let mut large = Large {
+                model: onroad::model_renderer::ModelRenderer::new(context.clone())?,
+                hud: onroad::hud::Hud::new(context.clone(), canvas)?,
+                alerts: onroad::alert::Alerts::new(context.clone()),
+                driver: onroad::driver_preview::DriverPreview::new(context.clone()),
+            };
+            large.model.set_overlay_state(overlay_state.clone());
+            large.hud.set_overlay_state(overlay_state.clone());
+            Some(Box::new(large))
+        } else {
+            None
+        };
         let mut label = UnifiedLabel::new("start the car to\nuse openpilot");
         label.size = 54.0;
         label.font = Font::Display;
@@ -175,20 +127,8 @@ impl Road {
             state: WidgetState::default(),
             calibration: Default::default(),
             camera,
-            model,
-            hud,
-            alerts,
-            driver: onroad::driver_preview::DriverPreview::new(context.clone()),
-            vision: (!big).then(|| compact::vision_renderer::VisionRenderer::new(context.clone())),
-            confidence: (!big).then(|| {
-                compact::confidence_ball::ConfidenceBall::new(context.clone(), 20.0, false)
-            }),
-            traffic: (!big).then(|| compact::traffic_light::TrafficLight::new(context.clone())),
-            fade: if big {
-                None
-            } else {
-                Some(canvas.texture("icons_mici/onroad/onroad_fade.png", Default::default())?)
-            },
+            large,
+            modern: None,
             context,
             recording,
             label,
@@ -303,19 +243,34 @@ impl Road {
         timing: &mut Option<crate::render_diagnostics::RenderDiagnostics>,
     ) -> Result<[f64; 6], Error> {
         let _ = now;
-        let content = if big {
-            Rect {
-                x: float(f64::from(rect.x) + 30.0),
-                y: float(f64::from(rect.y) + 30.0),
-                width: rect.width - 60.0,
-                height: rect.height - 60.0,
-            }
-        } else {
-            Rect {
-                width: rect.width - 60.0,
-                ..rect
-            }
+        let _ = started;
+        if !big {
+            return self.paint_modern(frame, draw, rect, now, timing);
+        }
+        let content = Rect {
+            x: float(f64::from(rect.x) + 30.0),
+            y: float(f64::from(rect.y) + 30.0),
+            width: rect.width - 60.0,
+            height: rect.height - 60.0,
         };
+        let Some(mut large) = self.large.take() else {
+            return Err(Error::Contract("large screen parts"));
+        };
+        let result = self.paint_large(frame, draw, rect, content, now, &mut large, timing);
+        self.large = Some(large);
+        result
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn paint_large(
+        &mut self,
+        frame: &Frame<'_>,
+        draw: &mut dyn Draw,
+        rect: Rect,
+        content: Rect,
+        now: f64,
+        large: &mut Large,
+        timing: &mut Option<crate::render_diagnostics::RenderDiagnostics>,
+    ) -> Result<[f64; 6], Error> {
         self.switch()?;
         self.calibration.update(&self.context)?;
         draw.scissor(Some(Rect {
@@ -324,183 +279,83 @@ impl Road {
             width: content.width.trunc(),
             height: content.height.trunc(),
         }))?;
-        let mode = if big { 0 } else { self.road_view_mode()? };
         let mut values = [0.0; 6];
-        let mut measure =
-            |index: usize, run: &mut dyn FnMut() -> Result<(), Error>| -> Result<(), Error> {
-                let start = std::time::Instant::now();
-                let result = match timing.as_mut() {
-                    Some(timing) => timing
-                        .call(
-                            ["camera", "model", "driver_state", "hud", "alert", "border"][index],
-                            || run().map_err(crate::Error::from),
-                        )
-                        .map_err(Error::from),
-                    None => run(),
-                };
-                values[index] += start.elapsed().as_secs_f64() * 1000.0;
-                result
-            };
+        let mut measure = |index, run: &mut dyn FnMut() -> Result<(), Error>| {
+            measure(&mut values, timing, index, run)
+        };
         measure(0, &mut || {
-            if matches!(mode, 2 | 3) {
-                draw.rounded(content, 0.0, color(0, 0, 0, 255))?;
-            } else {
-                self.camera.prepare(frame, draw)?;
-                if self.camera.frame().is_some() {
-                    let speed = f64::from(
-                        messages::car_state(&self.context.messages.borrow().state)?.get_v_ego(),
-                    );
-                    let (camera, model) =
-                        self.calibration
-                            .matrices(content, self.camera.stream(), speed, big)?;
-                    self.camera.transform = onroad::camera::Transform::Matrix(camera);
-                    self.model.transform(model);
-                }
-                Self::render_child(
-                    &mut self.camera,
-                    if big { rect } else { content },
-                    frame,
-                    draw,
-                )?;
+            self.camera.prepare(frame, draw)?;
+            if self.camera.frame().is_some() {
+                let speed = f64::from(
+                    messages::car_state(&self.context.messages.borrow().state)?.get_v_ego(),
+                );
+                let (camera, model) =
+                    self.calibration
+                        .matrices(content, self.camera.stream(), speed, true)?;
+                self.camera.transform = onroad::camera::Transform::Matrix(camera);
+                large.model.set_transform(model);
             }
-            Ok(())
+            Self::render_child(&mut self.camera, rect, frame, draw)
         })?;
         self.overlay_state.borrow_mut().update(
             &self.context.ui.borrow(),
             &self.context.messages.borrow().state,
             self.camera.overlay_camera(),
-            if big {
-                crate::overlay_state::Mode::Large
-            } else {
-                crate::overlay_state::Mode::Compact(mode)
-            },
+            crate::overlay_state::Mode::Large,
             !frame.events.is_empty(),
         )?;
-        if big || matches!(mode, 0 | 2) {
-            measure(1, &mut || {
-                Self::render_child(self.model.widget(), content, frame, draw)
-            })?;
-        }
-        if big {
-            // Under the HUD, so speeds, signs and alerts stay on top of it.
-            self.nav_map.draw(&self.context, content, now, draw)?;
-            measure(3, &mut || {
-                Self::render_child(self.hud.widget(), content, frame, draw)
-            })?;
-            measure(4, &mut || {
-                Self::render_child(self.alerts.widget(), content, frame, draw)
-            })?;
-            measure(2, &mut || {
-                let alert = match &self.alerts {
-                    Alerts::Big(alerts) => alerts.current()?.is_some(),
-                    _ => false,
-                };
-                self.driver
-                    .draw_onroad(content, alert, frame.monotonic, draw)?;
-                Ok(())
-            })?;
-        } else {
-            measure(5, &mut || {
-                if let Some(texture) = self.fade {
-                    paint::image(
-                        draw,
-                        paint::Image {
-                            texture,
-                            rect: Rect {
-                                x: content.x,
-                                y: content.y,
-                                width: texture.width,
-                                height: texture.height,
-                            },
-                            origin: Point::default(),
-                            rotation: 0.0,
-                            tint: color(255, 255, 255, 255),
-                        },
-                    )?;
-                }
-                Ok(())
-            })?;
-            let (alert, absent) = match &mut self.alerts {
-                Alerts::Compact(alerts) => alerts.will_render()?,
-                Alerts::Big(_) => return Err(Error::Contract("compact alert renderer")),
-            };
-            measure(2, &mut || {
-                self.driver
-                    .draw_onroad(rect, alert.is_some(), frame.monotonic, draw)?;
-                Ok(())
-            })?;
-            if let Hud::Compact(hud) = &mut self.hud {
-                hud.set_can_draw_top_icons(alert.is_none());
-                hud.set_wheel_critical_icon(
-                    alert
-                        .as_ref()
-                        .is_some_and(|alert| !absent && alert.visual_alert == 2),
-                );
-            }
-            measure(3, &mut || {
-                Self::render_child(self.hud.widget(), content, frame, draw)?;
-                if let Some(vision) = &mut self.vision {
-                    Self::render_child(vision, content, frame, draw)?;
-                }
-                Ok(())
-            })?;
-            if started {
-                measure(4, &mut || {
-                    Self::render_child(self.alerts.widget(), content, frame, draw)
-                })?;
-            }
-            measure(5, &mut || {
-                draw.rounded_outline(
-                    content,
-                    RoundedOutline {
-                        roundness: 0.2 * 1.02,
-                        segments: 10,
-                        thickness: 50.0,
-                        color: color(0, 0, 0, 255),
-                    },
-                )
-            })?;
-        }
+        measure(1, &mut || {
+            Self::render_child(&mut large.model, content, frame, draw)
+        })?;
+        // Under the HUD, so speeds, signs and alerts stay on top of it.
+        self.nav_map.draw(&self.context, content, now, draw)?;
+        measure(3, &mut || {
+            Self::render_child(&mut large.hud, content, frame, draw)
+        })?;
+        measure(4, &mut || {
+            Self::render_child(&mut large.alerts, content, frame, draw)
+        })?;
+        measure(2, &mut || {
+            let alert = large.alerts.current()?.is_some();
+            large
+                .driver
+                .draw_onroad(content, alert, frame.monotonic, draw)?;
+            Ok(())
+        })?;
         draw.scissor(None)?;
-        measure(5, &mut || {
-            if big {
-                self.border(draw, rect)?;
-            } else {
-                if let Some(traffic) = &mut self.traffic {
-                    Self::render_child(traffic, rect, frame, draw)?;
-                    if !traffic.visible() {
-                        if let Some(confidence) = &mut self.confidence {
-                            Self::render_child(confidence, rect, frame, draw)?;
-                        }
-                    }
-                }
-                if !started {
-                    draw.rounded(
-                        Rect {
-                            x: rect.x.trunc(),
-                            y: rect.y.trunc(),
-                            width: rect.width.trunc(),
-                            height: rect.height.trunc(),
-                        },
-                        0.0,
-                        color(0, 0, 0, 175),
-                    )?;
-                    Self::render_child(&mut self.label, content, frame, draw)?;
-                }
-                if self.recording.get() {
-                    draw.circle(
-                        Point {
-                            x: float((f64::from(content.x) + 16.0).trunc()),
-                            y: float(
-                                (f64::from(content.y) + f64::from(content.height) - 16.0).trunc(),
-                            ),
-                        },
-                        6.0,
-                        color(255, 0, 0, 220),
-                    )?;
-                }
+        measure(5, &mut || self.border(draw, rect))?;
+        Ok(values)
+    }
+    fn paint_modern(
+        &mut self,
+        frame: &Frame<'_>,
+        draw: &mut dyn Draw,
+        rect: Rect,
+        now: f64,
+        timing: &mut Option<crate::render_diagnostics::RenderDiagnostics>,
+    ) -> Result<[f64; 6], Error> {
+        self.switch()?;
+        self.calibration.update(&self.context)?;
+        let has_video = matches!(self.road_view_mode()?, 0 | 1);
+        let mut values = [0.0; 6];
+        measure(&mut values, timing, 0, &mut || {
+            if has_video {
+                self.camera.prepare(frame, draw)?;
             }
             Ok(())
+        })?;
+        let modern = match &mut self.modern {
+            Some(modern) => modern,
+            None => self.modern.insert(compact::modern::ModernRoad::new(
+                &self.context,
+                &mut self.camera,
+            )?),
+        };
+        measure(&mut values, timing, 1, &mut || {
+            modern.update(&self.context, &mut self.camera, now, self.recording.get())
+        })?;
+        measure(&mut values, timing, 3, &mut || {
+            modern.draw(draw, &mut self.camera, rect)
         })?;
         Ok(values)
     }
@@ -589,8 +444,8 @@ impl Widget for Road {
         Ok(())
     }
     fn mouse_press(&mut self, pos: Point, _: &Frame<'_>, _: &mut dyn Draw) -> Result<(), Error> {
-        if let Hud::Big(hud) = &self.hud {
-            if !hud.user_interacting() {
+        if let Some(large) = &self.large {
+            if !large.hud.user_interacting() {
                 if let Some(callback) = self.state.click.as_mut() {
                     callback();
                 }
@@ -670,6 +525,7 @@ impl Widget for Road {
         let face_mode = !big && (self.face_mode || demo_active);
         let values = if face_mode {
             self.context.ui.borrow_mut().fast_frame = true;
+            self.modern = None;
             self.paint_face(draw, rect, started, now, &mut timing)?
         } else {
             self.paint_road(frame, draw, rect, big, started, now, &mut timing)?

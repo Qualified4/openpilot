@@ -23,12 +23,12 @@ must not be replaced with screenshot assets or simplified placeholder controls.
 
 ## HUD contract
 
-Both HUDs retain the original source palettes, licensed speed/wheel/turn textures,
+The large HUD retains the original source palettes, licensed speed/wheel/turn textures,
 unit conversions, set-speed availability and persistence, cruise popup motion,
 eGPU badge priority, navigation-provider labels and gear/hold/driving-mode states.
-The compact TurnIntent uses 50x20 textures, alpha RC0.05 and rotation RC0.1 at
-the current UI frequency; pre-lane-change starts at30degrees and lane-change
-rotates out in the remembered direction. Styled HUD text retains the original
+The compact camera screen (`ShowMiciFace=0`) is one picture drawn by the `onroad-*`
+crates. Its layout, colors, type and motion come from the ajouatom/openpilot on-road
+UI; see `../onroad-view/README.md` before changing them. Styled HUD text retains the original
 eight45degree outline offsets, optional shadow, font fallback/scaling and anchor
 measurement. Text coordinates remain Float64 until final raylib Float32 narrowing.
 Display-only deceleration/navigation presentation preserves source normalization,

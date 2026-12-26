@@ -7,6 +7,9 @@ impl Translations {
     pub fn new(value: Multilang) -> Self {
         Self(Arc::new(Mutex::new(value)))
     }
+    pub fn language(&self) -> String {
+        self.update(|catalog| catalog.language().to_owned())
+    }
     pub fn tr(&self, text: &str) -> String {
         self.0
             .lock()
