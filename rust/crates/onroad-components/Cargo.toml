@@ -1,0 +1,20 @@
+[package]
+name = "openpilot-onroad-components"
+description = "Parts and layout of the modern camera screen"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "components"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[dependencies]
+arrayvec = { version = "0.7", default-features = false, features = ["std"] }
+model = { package = "openpilot-onroad-model", path = "../onroad-model" }
+scene = { package = "openpilot-onroad-scene", path = "../onroad-scene" }

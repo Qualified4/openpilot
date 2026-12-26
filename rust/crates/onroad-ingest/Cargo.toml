@@ -1,0 +1,22 @@
+[package]
+name = "openpilot-onroad-ingest"
+description = "openpilot messages to screen values"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "ingest"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[dependencies]
+arrayvec = { version = "0.7", default-features = false, features = ["std"] }
+capnp = "=0.27.2"
+model = { package = "openpilot-onroad-model", path = "../onroad-model" }
+openpilot-cereal = { path = "../cereal" }
+serde_json = { version = "1", default-features = false, features = ["std"] }

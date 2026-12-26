@@ -1,0 +1,20 @@
+[package]
+name = "openpilot-onroad-scene"
+description = "Draw list, projection and glyph layout"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "scene"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[dependencies]
+arrayvec = { version = "0.7", default-features = false, features = ["std"] }
+skrifa = "0.50"
+swash = { version = "0.2", default-features = false, features = ["std", "scale", "render"] }

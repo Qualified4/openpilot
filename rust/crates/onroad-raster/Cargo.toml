@@ -1,0 +1,22 @@
+[package]
+name = "openpilot-onroad-raster"
+description = "Draws a scene with GLES 3 or on the CPU"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "raster"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+glow = "0.18"
+png = "0.18"
+scene = { package = "openpilot-onroad-scene", path = "../onroad-scene" }
+swash = { version = "0.2", default-features = false, features = ["std", "scale", "render"] }

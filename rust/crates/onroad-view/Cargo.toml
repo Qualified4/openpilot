@@ -1,0 +1,26 @@
+[package]
+name = "openpilot-onroad-view"
+description = "Connects the modern camera screen to the UI process"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[dependencies]
+components = { package = "openpilot-onroad-components", path = "../onroad-components" }
+glow = "0.18"
+ingest = { package = "openpilot-onroad-ingest", path = "../onroad-ingest" }
+libc = "0.2"
+model = { package = "openpilot-onroad-model", path = "../onroad-model" }
+openpilot-cereal = { path = "../cereal" }
+raster = { package = "openpilot-onroad-raster", path = "../onroad-raster" }
+rustix = { version = "1", features = ["time"] }
+scene = { package = "openpilot-onroad-scene", path = "../onroad-scene" }
+
+[dev-dependencies]
+capnp = "=0.27.2"
