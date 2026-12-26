@@ -117,6 +117,25 @@ pub struct DesireHelper {
     /// Voice lane-change intent (carrot `AssistantLane`).
     #[serde(skip)]
     pub assistant: crate::indicator::assistant::AssistantLane,
+    #[serde(skip)]
+    nudge: Nudge,
+}
+
+/// Counts a steering press as a lane-change nudge only when it started after
+/// lateral control engaged. A push against the change cancels it from the raw
+/// signal, whenever that push started.
+#[derive(Clone, Copy, Debug, Default)]
+struct Nudge {
+    counted: bool,
+    was_pressed: bool,
+}
+
+impl Nudge {
+    fn update(&mut self, lateral_active: bool, pressed: bool) -> bool {
+        self.counted = lateral_active && pressed && (self.counted || !self.was_pressed);
+        self.was_pressed = pressed;
+        self.counted
+    }
 }
 
 /// The Tesla automatic-signal state of carrot's DesireHelper.
@@ -201,6 +220,7 @@ impl Default for DesireHelper {
             atc_lane_change: false,
             tesla: Tesla::default(),
             assistant: crate::indicator::assistant::AssistantLane::default(),
+            nudge: Nudge::default(),
         }
     }
 }
@@ -733,6 +753,9 @@ impl DesireHelper {
     ) -> Result<u8, InvalidModel> {
         input.validate()?;
         self.frame = self.frame.wrapping_add(1);
+        let nudged = self
+            .nudge
+            .update(input.lateral_active, input.car.steering_pressed);
         if self.frame.is_multiple_of(100) {
             self.config = config();
         }
@@ -1076,7 +1099,7 @@ impl DesireHelper {
                             if self.next_lane_change && driver_enabled && stalk_press == blinker {
                                 self.next_lane_change = false;
                             }
-                            let torque = car.steering_pressed
+                            let torque = nudged
                                 && if blinker == 1 {
                                     car.steering_torque > 0.0
                                 } else {
@@ -1192,7 +1215,7 @@ impl DesireHelper {
                         } else {
                             car.right_blindspot
                         };
-                        let pushing = car.steering_pressed
+                        let pushing = nudged
                             && (if left {
                                 car.steering_torque
                             } else {
@@ -1595,6 +1618,119 @@ mod pocket_tests {
             request.car.steering_pressed = torque;
             step(&mut helper, &request);
             assert_eq!(helper.lane_change_state, State::Starting);
+        }
+    }
+
+    /// A left request that needs a nudge, with the wheel already pushed at
+    /// `torque` while lateral control engages.
+    fn engaged_with_a_held_wheel(need_torque: i64, torque: f64) -> (DesireHelper, Input) {
+        let mut helper = DesireHelper::new(false, None);
+        helper.config.need_torque = need_torque as _;
+        let mut request = input(65., "", true);
+        request.car.steering_pressed = true;
+        request.car.steering_torque = torque;
+        request.lateral_active = false;
+        run(&mut helper, &request, 5);
+        request.lateral_active = true;
+        step(&mut helper, &request);
+        request.car.left_blinker = true;
+        (helper, request)
+    }
+
+    #[test]
+    fn a_wheel_held_through_engage_is_not_a_nudge_until_pressed_again() {
+        let (mut helper, mut request) = engaged_with_a_held_wheel(1, 1.);
+        run(&mut helper, &request, 60);
+        assert_eq!(helper.lane_change_state, State::PreLaneChange);
+        request.car.steering_pressed = false;
+        step(&mut helper, &request);
+        assert_eq!(helper.lane_change_state, State::PreLaneChange);
+        request.car.steering_pressed = true;
+        step(&mut helper, &request);
+        assert_eq!(helper.lane_change_state, State::Starting);
+    }
+
+    #[test]
+    fn a_press_after_engage_starts_without_delay_for_each_torque_setting() {
+        for (need_torque, waits, starts) in [
+            (-1, State::Off, State::Off),
+            (0, State::Starting, State::Starting),
+            (1, State::PreLaneChange, State::Starting),
+        ] {
+            let mut helper = DesireHelper::new(false, None);
+            helper.config.need_torque = need_torque;
+            let mut request = input(65., "", true);
+            step(&mut helper, &request);
+            request.car.left_blinker = true;
+            run(&mut helper, &request, 40);
+            assert_eq!(helper.lane_change_state, waits, "{need_torque}");
+            request.car.steering_pressed = true;
+            request.car.steering_torque = 1.;
+            step(&mut helper, &request);
+            assert_eq!(helper.lane_change_state, starts, "{need_torque}");
+        }
+    }
+
+    #[test]
+    fn a_push_held_through_engage_still_cancels() {
+        // The driver's own request, waiting and executing.
+        for state in [State::PreLaneChange, State::Starting] {
+            let (mut helper, request) = engaged_with_a_held_wheel(1, -1.);
+            helper.lane_change_state = state;
+            helper.lane_change_direction = 1;
+            step(&mut helper, &request);
+            assert_eq!(helper.lane_change_state, State::Off);
+            assert!(helper.blinker_ignore);
+        }
+        // An executing ATC change whose cue is already gone.
+        let (mut helper, mut request) = engaged_with_a_held_wheel(0, -1.);
+        request.car.left_blinker = false;
+        helper.atc_lane_change = true;
+        helper.lane_change_state = State::Starting;
+        helper.lane_change_direction = 1;
+        step(&mut helper, &request);
+        assert_eq!(helper.lane_change_state, State::Off);
+        assert_eq!(helper.atc_active, 2);
+    }
+
+    #[test]
+    fn a_push_held_through_engage_still_rejects_a_voice_request() {
+        for (torque, accepted) in [(-1., false), (1., true)] {
+            let root = std::env::temp_dir()
+                .join(format!("desire-voice-{}-{accepted}", std::process::id()));
+            std::fs::create_dir_all(&root).expect("directory");
+            let (mut helper, mut request) = engaged_with_a_held_wheel(0, torque);
+            helper.assistant = crate::indicator::assistant::AssistantLane::new(&root, "", false);
+            request.car.left_blinker = false;
+            request.car.can_valid = true;
+            request.indicator.assistant_valid = true;
+            request.indicator.now = 100.;
+            run(&mut helper, &request, 40);
+            let id = "v".repeat(43);
+            let command = format!(r#"{{"id": "{id}", "direction": "left", "time": 100.0}}"#);
+            std::fs::write(root.join("request.json"), command).expect("request");
+            // The first tick reads the request, the next one checks the wheel.
+            run(&mut helper, &request, 2);
+            std::fs::remove_dir_all(&root).expect("clean up");
+            assert_eq!(helper.assistant.active.is_some(), accepted, "{torque}");
+        }
+    }
+
+    #[test]
+    fn a_wheel_held_through_engage_does_not_push_through_the_blind_spot() {
+        for (held, expected) in [(true, State::PreLaneChange), (false, State::Starting)] {
+            let (mut helper, mut request) = engaged_with_a_held_wheel(0, 1.);
+            if !held {
+                request.car.steering_pressed = false;
+                step(&mut helper, &request);
+                request.car.steering_pressed = true;
+            }
+            helper.lane_change_state = State::Starting;
+            helper.lane_change_direction = 1;
+            helper.crossing.since = -1.;
+            request.car.left_blindspot = true;
+            step(&mut helper, &request);
+            assert_eq!(helper.lane_change_state, expected, "held={held}");
         }
     }
 
