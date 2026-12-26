@@ -63,6 +63,7 @@ scenes! {
     HardAccel => ("hardaccel", P2),
     HardBrake => ("hardbrake", P2),
     LeadBrake => ("lead_brake", P2),
+    BrakeRelief => ("brake_relief", P2),
     Lead => ("lead", P3),
     Stop => ("stop", P3),
     TrafficLight => ("tlight", P3),
@@ -144,6 +145,7 @@ impl Scene {
                 | Scene::BlinkTurn
                 | Scene::Fcw
                 | Scene::HardBrake
+                | Scene::BrakeRelief
                 | Scene::HardAccel
                 | Scene::TrafficLight
                 | Scene::Phone

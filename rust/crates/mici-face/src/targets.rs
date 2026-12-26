@@ -520,7 +520,7 @@ impl T {
             }
         }
     }
-    /// The FCW / AEB "휴~" breath (one-shot, 1.6 s).
+    /// The "휴~" breath after hard braking, FCW or AEB (one-shot, 1.6 s).
     fn phew(&mut self, q: f32) {
         self.on(p::PUFF, 1.0);
         self.o.puff_t = q;
@@ -1207,6 +1207,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.on(p::I_CURVE, 1.0);
             x.o.cdir = if s.steering_deg > 0.0 { -1.0 } else { 1.0 };
         }
+        Scene::BrakeRelief => x.phew(clamp(t / 1.6, 0.0, 1.0)),
         Scene::Fcw | Scene::Aeb | Scene::HardBrake => {
             let (end, fcw) = match out.scene {
                 Scene::Fcw => (2.4, 1),

@@ -252,7 +252,7 @@ impl DemoAction {
             "atc" => Some(Self::Show(Scene::Atc)),
             "setspeed_return" => Some(Self::Sequence(Sequence::SetSpeedReturn)),
             "hard_accel" => Some(Self::Show(Scene::HardAccel)),
-            "hard_brake" => Some(Self::Show(Scene::HardBrake)),
+            "hard_brake" => Some(Self::Sequence(Sequence::HardBrake)),
             "gas_override" => Some(Self::Show(Scene::GasOverride)),
             "steer_override" => Some(Self::Show(Scene::SteerOverride)),
             "personality" => Some(Self::Show(Scene::Personality)),
@@ -432,6 +432,7 @@ pub enum Sequence {
     Hold,
     GaugeDrop,
     SetSpeedReturn,
+    HardBrake,
 }
 
 struct DemoDrive {
@@ -445,7 +446,7 @@ impl Sequence {
         let stopped = match self {
             Self::Stop => elapsed >= SWITCH_AT,
             Self::Go | Self::DozeGo => elapsed < 2.0,
-            Self::GaugeDrop | Self::SetSpeedReturn => false,
+            Self::GaugeDrop | Self::SetSpeedReturn | Self::HardBrake => false,
             _ => true,
         };
         let mut s = Signals {
@@ -474,6 +475,17 @@ impl Sequence {
                 s.source = Source::Hda;
                 s.camera_limit = 60;
                 s.desired_speed = 60.0;
+            }
+            Self::HardBrake => {
+                // Brake hard behind a car, then hold the lower speed: the director breathes out.
+                const DECEL: f32 = 6.0;
+                let braked = (elapsed as f32 - 0.3).clamp(0.0, 1.7);
+                s.lead = true;
+                s.lead_d = 32.0 - 4.0 * braked;
+                s.v_ego -= DECEL * braked;
+                if braked > 0.0 && braked < 1.7 {
+                    s.a_ego = -DECEL;
+                }
             }
             Self::GaugeDrop => {
                 // Declining attention, amber, red, then full recovery. Let the director

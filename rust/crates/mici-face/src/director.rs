@@ -529,6 +529,14 @@ const HOLD_FALL: f64 = 0.3;
 const LEAD_FALL: f64 = 0.3;
 /// A target missing for less than this is the same slowdown.
 const RELEASE_HOLD: f64 = 0.3;
+/// Braking hard enough behind a car to breathe out afterwards.
+const RELIEF_ACCEL: f32 = -3.5;
+const RELIEF_BRAKE_SECS: f64 = 0.5;
+const RELIEF_SPEED_DROP: f32 = 15.0 / 3.6;
+/// Slowing harder than this after the alarm ended is still the same braking.
+const RELIEF_RESIDUAL_ACCEL: f32 = -1.0;
+/// How long the braking must be over before the breath.
+const RELIEF_SETTLE: f64 = 0.7;
 /// How long another limit must stand before it counts in the middle of a slowdown.
 const LIMIT_SETTLE: f64 = 0.1;
 /// How long a camera that stays in sight after its slowdown ended still counts as announced.
@@ -555,7 +563,8 @@ pub const fn shot_timing(scene: Scene) -> (f64, f64) {
         Scene::DmFound => (1.0, 1.8),
         Scene::HoldRefuse => (1.5, 1.9),
         Scene::Impact => (0.0, 3.6),
-        // "휴~" after FCW / AEB
+        // "휴~": the breath at the end of the FCW / AEB timelines, and on its own
+        Scene::BrakeRelief => (0.0, 1.6),
         Scene::Fcw => (2.4, 1.6),
         Scene::Aeb => (2.8, 1.6),
         _ => (0.0, 1.5),
@@ -576,7 +585,6 @@ const fn alarm_hold(scene: Scene) -> f64 {
 /// One-shots replace each other only upward (lower rank wins).
 const fn shot_rank(scene: Scene) -> u8 {
     match scene {
-        Scene::Aeb | Scene::Fcw => 0,
         Scene::Impact => 1,
         Scene::HoldRefuse | Scene::NoEngage => 2,
         Scene::Cutin | Scene::Ldw | Scene::LaneBlocked => 3,
@@ -584,7 +592,7 @@ const fn shot_rank(scene: Scene) -> u8 {
         Scene::Engage | Scene::Disengage | Scene::EgpuFail | Scene::Speedup => 5,
         Scene::ParkWake => 7,
         Scene::TouchWake => 8,
-        Scene::ParkClear => 4,
+        Scene::ParkClear | Scene::BrakeRelief => 4,
         Scene::Tickle => 8,
         Scene::TapReact => 9,
         Scene::GazeMatch => 10,
@@ -615,10 +623,6 @@ pub const SIGN_LANDED: f64 = 2.4;
 /// Keep the number fully raised between steps without replaying its entrance.
 const COUNTDOWN_HOLD: f64 = 2.0;
 
-const fn is_p0_shot(scene: Scene) -> bool {
-    matches!(scene, Scene::Fcw | Scene::Aeb | Scene::Impact)
-}
-
 const fn family(scene: Scene) -> u8 {
     match scene {
         Scene::HardBrake | Scene::LeadBrake => 1,
@@ -640,6 +644,42 @@ pub fn lead_close(s: &Signals, was: bool) -> bool {
 /// Running up to the lead: under 4 s to contact.
 pub(crate) fn lead_closing(s: &Signals) -> bool {
     s.lead && s.lead_v < -0.5 && s.lead_d / -s.lead_v < 4.0
+}
+
+/// One braking from its first alarm until the car has settled, whatever alarms it went through.
+#[derive(Clone, Copy, Debug)]
+struct BrakeEpisode {
+    start: f64,
+    end: f64,
+    v_start: f32,
+    v_end: f32,
+    a_min: f32,
+    /// A car ahead was seen while braking.
+    lead: bool,
+    /// FCW or AEB was raised.
+    collision: bool,
+}
+
+impl BrakeEpisode {
+    fn new(now: f64, s: &Signals) -> Self {
+        Self {
+            start: now,
+            end: now,
+            v_start: s.v_ego,
+            v_end: s.v_ego,
+            a_min: s.a_ego,
+            lead: false,
+            collision: false,
+        }
+    }
+
+    fn earns_relief(&self) -> bool {
+        self.collision
+            || (self.lead
+                && self.a_min <= RELIEF_ACCEL
+                && self.end - self.start >= RELIEF_BRAKE_SECS
+                && self.v_start - self.v_end >= RELIEF_SPEED_DROP)
+    }
 }
 
 #[derive(Default)]
@@ -1433,6 +1473,7 @@ pub struct Director {
     face_found: bool,
     alarm: Option<Scene>,
     alarm_start: f64,
+    braking: Option<BrakeEpisode>,
     speed_dir: i8,
     last_speed: i32,
     event_since: [f64; 32],
@@ -1536,6 +1577,7 @@ impl Director {
             face_found: false,
             alarm: None,
             alarm_start: 0.0,
+            braking: None,
             speed_dir: 1,
             last_speed: 0,
             event_since: [f64::NEG_INFINITY; 32],
@@ -1866,6 +1908,33 @@ impl Director {
         self.fire_timed(now, scene, offset, duration, force)
     }
 
+    /// Follows one braking and breathes out once, after it is really over: a short FCW must not
+    /// lose its breath to the braking that goes on after it.
+    fn brake_relief(&mut self, now: f64, s: &Signals, brake: bool, collision: bool) {
+        if !s.started || !s.car_fresh {
+            self.braking = None;
+            return;
+        }
+        let residual = s.a_ego < RELIEF_RESIDUAL_ACCEL && s.v_ego * 3.6 > 1.0;
+        if brake || collision || (self.braking.is_some() && (residual || s.critical)) {
+            let ep = self
+                .braking
+                .get_or_insert_with(|| BrakeEpisode::new(now, s));
+            ep.end = now;
+            ep.v_end = s.v_ego;
+            ep.a_min = ep.a_min.min(s.a_ego);
+            ep.lead |= s.lead;
+            ep.collision |= collision;
+        } else if let Some(ep) = self
+            .braking
+            .take_if(|ep| now - ep.end >= RELIEF_SETTLE - 1e-6)
+        {
+            if ep.earns_relief() {
+                self.fire(now, Scene::BrakeRelief, false);
+            }
+        }
+    }
+
     /// An event bit is live while set and for `min` seconds after its rising edge.
     fn event_live(&mut self, now: f64, s: &Signals, bit: u32, min: f64) -> bool {
         let i = bit.trailing_zeros() as usize;
@@ -1913,6 +1982,7 @@ impl Director {
             self.tap_count = 0;
             self.shot = None;
             self.alarm = None;
+            self.braking = None;
             self.highlight = Highlight::None;
             self.gear.since = now;
             self.dm_pose.set(false);
@@ -2076,17 +2146,13 @@ impl Director {
             None
         };
         if alarm != self.alarm {
-            // Only collision alarms have a release scene. End motion cues on the HUD edge.
-            if let Some(old @ (Scene::Fcw | Scene::Aeb)) = self.alarm {
-                if alarm.is_none() && s.started {
-                    self.fire(now, old, true);
-                }
-            }
             if alarm.is_some_and(|a| self.alarm.is_none_or(|old| family(old) != family(a))) {
                 self.alarm_start = now;
             }
             self.alarm = alarm;
         }
+        let collision = matches!(alarm, Some(Scene::Fcw | Scene::Aeb));
+        self.brake_relief(now, &s, brake, collision);
 
         // ---- driver monitoring ----
         if s.started && s.enabled && !s.face_detected && self.face_found {
@@ -2225,7 +2291,7 @@ impl Director {
         } else if let Some(alarm @ (Scene::Aeb | Scene::Fcw)) = alarm {
             timeline = Some((self.alarm_start, 0.0));
             alarm
-        } else if let Some(shot) = shot.filter(|shot| is_p0_shot(shot.scene)) {
+        } else if let Some(shot) = shot.filter(|shot| shot.scene == Scene::Impact) {
             {
                 timeline = Some((shot.start, shot.offset));
                 shot.scene

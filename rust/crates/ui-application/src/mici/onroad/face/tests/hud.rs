@@ -879,6 +879,29 @@ fn every_scene_is_reached_by_an_offroad_demo() {
 }
 
 #[test]
+fn hard_brake_demo_breathes_out_after_the_braking() {
+    let mut player = Player::new();
+    let mut null = Host::over(Null);
+    player.press("hard_brake");
+    let mut scenes = Vec::new();
+    for _ in 0..(demo_secs("hard_brake") * 20.0) as usize - 1 {
+        player.draw(0.05, &mut null);
+        let out = player.face.output.expect("frame");
+        if out.scene == Scene::HardBrake {
+            assert!(out.signals.lead);
+        }
+        if scenes.last() != Some(&out.scene) {
+            scenes.push(out.scene);
+        }
+    }
+    let order: Vec<_> = scenes
+        .into_iter()
+        .filter(|s| matches!(s, Scene::HardBrake | Scene::BrakeRelief))
+        .collect();
+    assert_eq!(order, [Scene::HardBrake, Scene::BrakeRelief]);
+}
+
+#[test]
 fn starting_a_drive_or_blocking_demos_interrupts_every_button_immediately() {
     let mut player = Player::new();
     for action in DEMOS {

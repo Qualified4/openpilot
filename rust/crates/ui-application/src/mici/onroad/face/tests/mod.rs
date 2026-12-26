@@ -161,64 +161,125 @@ fn priority_fcw_over_hard_brake_over_lead() {
     assert_eq!(o.scene, Scene::Fcw);
 }
 
+/// Drives `secs` of `s`, slowing at its own `a_ego`, then holds the speed for 4 s.
+/// Returns the braking frames and the frames after it.
+fn brake_then_settle(mut s: Signals, fcw_secs: f64, secs: f64) -> (Vec<Output>, Vec<Output>) {
+    let (mut d, mut now) = settled();
+    let mut step = |s: Signals| {
+        now += DT;
+        d.step(now, s)
+    };
+    let mut during = Vec::new();
+    for i in 0..(secs / DT).round() as usize {
+        s.v_ego = (s.v_ego + s.a_ego * DT as f32).max(0.0);
+        s.fcw = (i as f64) * DT < fcw_secs;
+        during.push(step(s));
+    }
+    s.fcw = false;
+    s.a_ego = 0.0;
+    let after = (0..(4.0 / DT) as usize).map(|_| step(s)).collect();
+    (during, after)
+}
+
+fn breathes(o: &Output) -> bool {
+    targets(o, &DAY).props[p::PUFF] > 0.0
+}
+
+/// The breath plays once, whole, starting 0.7 s after the braking ended.
+fn assert_one_relief(during: &[Output], after: &[Output], what: &str) {
+    assert!(!during.iter().any(breathes), "{what}: breath while braking");
+    let first = after.iter().position(breathes);
+    let first = first.unwrap_or_else(|| panic!("{what}: no breath"));
+    let start = first as f64 * DT;
+    assert!((0.6..=0.8).contains(&start), "{what}: starts at {start}");
+    let frames = after.iter().filter(|o| breathes(o)).count();
+    assert!(
+        (frames as f64 * DT - 1.6).abs() < 0.11,
+        "{what}: {frames} frames"
+    );
+    assert!(
+        after[first..first + frames]
+            .iter()
+            .all(|o| o.scene == Scene::BrakeRelief),
+        "{what}: one unbroken scene"
+    );
+}
+
+fn hard_braking(lead: bool) -> Signals {
+    Signals {
+        a_ego: -5.0,
+        v_ego: 25.0,
+        lead,
+        lead_d: if lead { 40.0 } else { 0.0 },
+        ..driving()
+    }
+}
+
 #[test]
-fn phew_only_after_fcw_or_aeb() {
-    let (mut d, mut now) = settled();
-    run(
-        &mut d,
-        &mut now,
-        Signals {
-            fcw: true,
-            ..driving()
-        },
-        1.0,
-    );
-    let after = run(&mut d, &mut now, driving(), 2.5);
-    let puff: Vec<_> = after
-        .iter()
-        .filter(|o| o.scene == Scene::Fcw && targets(o, &DAY).props[p::PUFF] > 0.0)
-        .collect();
-    assert!(
-        puff.len() >= 25,
-        "FCW release plays the 1.6 s breath, got {} frames",
-        puff.len()
-    );
-    assert_eq!(last(&after).scene, Scene::Cruise);
+fn hard_braking_breathes_out_only_behind_a_car() {
+    let (during, after) = brake_then_settle(hard_braking(true), 0.0, 1.5);
+    assert_eq!(last(&during).scene, Scene::HardBrake);
+    assert_one_relief(&during, &after, "lead");
 
-    let (mut d, mut now) = settled();
-    run(
-        &mut d,
-        &mut now,
-        Signals {
-            a_ego: -3.0,
-            ..driving()
-        },
-        1.0,
-    );
-    let after = run(&mut d, &mut now, driving(), 2.5);
+    let (during, after) = brake_then_settle(hard_braking(false), 0.0, 1.5);
+    assert_eq!(last(&during).scene, Scene::HardBrake);
     assert!(
-        after.iter().all(|o| targets(o, &DAY).props[p::PUFF] == 0.0),
-        "hard braking alone has no 휴~"
+        !during.iter().chain(&after).any(breathes),
+        "no car ahead, no breath"
     );
-    assert!(
-        after.iter().all(|o| o.scene != Scene::HardBrake),
-        "braking ends on the release frame"
-    );
-    assert_eq!(last(&after).scene, Scene::Cruise);
+    assert!(after.iter().all(|o| o.scene != Scene::BrakeRelief));
+}
 
-    // FCW that turns into plain hard braking keeps the FCW face and breathes out only at the very end
+#[test]
+fn relief_needs_a_hard_long_and_deep_enough_braking() {
+    for (a_ego, secs, what) in [
+        (-3.4, 2.0, "too gentle"),
+        (-12.0, 0.4, "too short"),
+        (-4.0, 0.9, "too little speed lost"),
+    ] {
+        let s = Signals {
+            a_ego,
+            ..hard_braking(true)
+        };
+        let (during, after) = brake_then_settle(s, 0.0, secs);
+        assert!(!during.iter().chain(&after).any(breathes), "{what}");
+    }
+}
+
+#[test]
+fn fcw_breath_waits_for_the_braking_that_outlasts_it() {
+    // With or without a car on the radar, and with the braking ending first or last.
+    for lead in [true, false] {
+        for (fcw, secs) in [(1.0, 1.0), (0.5, 2.0), (2.0, 2.0)] {
+            let (during, after) = brake_then_settle(hard_braking(lead), fcw, secs);
+            assert_one_relief(&during, &after, &format!("fcw {fcw} s of {secs} s"));
+        }
+    }
+    // Slowing under the hard-braking threshold still belongs to the alarm.
+    let s = Signals {
+        a_ego: -2.0,
+        ..hard_braking(false)
+    };
+    let (during, after) = brake_then_settle(s, 0.5, 3.0);
+    assert_one_relief(&during, &after, "mild braking after fcw");
+}
+
+#[test]
+fn relief_gives_way_to_a_warning() {
     let (mut d, mut now) = settled();
-    let o = last(&run(
-        &mut d,
-        &mut now,
-        Signals {
-            fcw: true,
-            a_ego: -3.0,
-            ..driving()
-        },
-        1.0,
-    ));
-    assert_eq!(o.scene, Scene::Fcw);
+    let mut s = hard_braking(true);
+    for _ in 0..(1.5 / DT) as usize {
+        s.v_ego += s.a_ego * DT as f32;
+        now += DT;
+        d.step(now, s);
+    }
+    s.a_ego = 0.0;
+    assert_eq!(
+        last(&run(&mut d, &mut now, s, 1.0)).scene,
+        Scene::BrakeRelief
+    );
+    s.critical = true;
+    assert_eq!(last(&run(&mut d, &mut now, s, DT)).scene, Scene::Takeover);
 }
 
 #[test]
@@ -3301,10 +3362,10 @@ fn camera_warning_render_trace() {
                 );
             }
         }
-        if i == 64 {
-            assert_eq!(t.props[p::PUFF], 1.);
-        }
-        if (97..170).contains(&i) {
+        // The warning ends at 64; the breath follows once the car has settled.
+        let breath = (77..110).contains(&i);
+        assert_eq!(t.props[p::PUFF] > 0., breath, "frame {i}");
+        if (111..170).contains(&i) {
             assert!(cam > 0.);
         }
         if i >= 170 {
@@ -3354,9 +3415,8 @@ fn a_camera_ending_under_a_warning_never_brings_a_number_back() {
             assert_eq!(o.scene, Scene::Fcw);
             assert_eq!(o.overlays.rolling_speed, None);
         }
-        let tail = run(&mut d, &mut now, driving(), 1.6);
-        assert!(tail.iter().all(|o| o.scene == Scene::Fcw));
-        let after = run(&mut d, &mut now, driving(), 6.);
+        let after = run(&mut d, &mut now, driving(), 7.6);
+        assert!(after.iter().any(|o| o.scene == Scene::BrakeRelief));
         assert!(after.iter().all(|o| o.overlays.rolling_speed.is_none()));
     }
 }
@@ -3396,17 +3456,20 @@ fn interrupted_camera_roll_does_not_restart_and_new_camera_gets_its_own_cue() {
     assert_eq!(r.prop(p::BORDER), 1.);
     assert_eq!(r.targets.val, 55);
     assert_eq!(r.targets.face[F::Nm as usize], 0.);
-    for frame in 45..=94 {
+    for frame in 45..=134 {
         // Change the target mid-glide and again once the number has settled.
-        let s = if (54..64).contains(&frame) || frame >= 85 {
+        let mut s = if (54..64).contains(&frame) || frame >= 125 {
             camera()
         } else {
             c
         };
+        if frame < 65 {
+            s.events = Events(Events::AEB);
+        }
         step(s, &mut r);
         assert_eq!(r.targets.val, s.desired_speed as i32);
-        if frame >= 85 {
-            // The warning is over: a target that moves now is shown again.
+        if frame >= 125 {
+            // The warning and its breath are over: a target that moves now is shown again.
             assert_eq!(r.targets.face[F::Nm as usize], 1.);
             continue;
         }
@@ -3498,22 +3561,22 @@ fn camera_sign_renders_beside_the_camera_and_clears_after_its_exit() {
         width: W,
         height: H,
     };
-    for i in 0..=132 {
+    for i in 0..=146 {
         let s = match i {
             70..=71 => Signals {
                 fcw: true,
                 ..camera()
             },
-            120 => Signals {
+            134 => Signals {
                 camera_limit: 0,
                 ..camera()
             },
             // A turn ahead leaves the camera alone.
-            122 => Signals {
+            136 => Signals {
                 atc_active: true,
                 ..camera()
             },
-            124.. => driving(),
+            138.. => driving(),
             _ => camera(),
         };
         raster.texts.clear();
@@ -3547,30 +3610,30 @@ fn camera_sign_renders_beside_the_camera_and_clears_after_its_exit() {
             "frame {i}"
         );
         match i {
-            70..=71 | 129.. => assert!(!label, "frame {i}"),
-            20..=69 | 110..=122 => assert!(label, "frame {i}"),
+            70..=71 | 143.. => assert!(!label, "frame {i}"),
+            20..=69 | 124..=136 => assert!(label, "frame {i}"),
             _ => {}
         }
         assert!(labels.next().is_none(), "duplicate sign at frame {i}");
         assert!(!raster.texts.iter().any(|text| text == "70"));
-        if matches!(i, 20 | 53 | 70 | 105 | 119..=124) {
+        if matches!(i, 20 | 53 | 70 | 119 | 133..=138) {
             println!(
                 "sign frame={i} val={} nm={:.3} cam={cam:.3} sign={sign:.3} label50={label}",
                 r.targets.val,
                 r.v(F::Nm)
             );
         }
-        if matches!(i, 70..=103 | 124..) {
+        if matches!(i, 70..=71 | 87..=116 | 138..) {
             assert_eq!((cam, sign), (0., 0.), "frame {i}");
-        } else if i == 120 {
+        } else if i == 134 {
             assert!(cam > 0.99 && sign == 0.);
-        } else if i == 122 {
+        } else if i == 136 {
             assert!(cam > 0.99 && sign > 0.);
-        } else if i < 70 || (105..120).contains(&i) {
+        } else if i < 70 || (119..134).contains(&i) {
             assert!(cam > 0. && cam == sign);
             assert_eq!((r.targets.val, r.targets.limit), (60, 50));
         }
-        if matches!(i, 20 | 53 | 119) {
+        if matches!(i, 20 | 53 | 133) {
             // Raster represents each text glyph as a solid cell. Check the
             // camera, ring, both cells and the white gap at the sign centre.
             let pixel = |x: usize, y: usize| raster.px[y * raster.w + x];
