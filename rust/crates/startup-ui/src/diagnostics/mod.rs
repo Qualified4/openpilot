@@ -3,10 +3,11 @@ pub mod fps;
 pub mod options;
 mod overlay;
 pub mod profile;
+mod raw_video;
 pub mod recording;
 use crate::{geometry::MouseEvent, number, renderer::Renderer, Error};
 pub use options::Options;
-use recording::{Encoding, Recorder};
+use recording::{Encoding, Recorder, Timing};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -44,8 +45,10 @@ impl Diagnostics {
                     width: scaled_dimensions(renderer)?.0,
                     height: scaled_dimensions(renderer)?.1,
                     fps: target_fps,
-                    capture_every: 1,
-                    speed: options.record_speed,
+                    timing: Timing::Fixed {
+                        capture_every: 1,
+                        speed: options.record_speed,
+                    },
                     quality: options.record_quality,
                     bitrate: options.record_bitrate.clone(),
                     preset: "veryfast",
@@ -110,8 +113,7 @@ impl Diagnostics {
                 width: number::integer(renderer.dimensions().0)?,
                 height: number::integer(renderer.dimensions().1)?,
                 fps: self.target_fps,
-                capture_every: self.record_every,
-                speed: 1,
+                timing: Timing::Drawn,
                 quality: 23,
                 bitrate: String::new(),
                 preset: "ultrafast",
@@ -188,7 +190,7 @@ impl Diagnostics {
                 self.recorder
                     .as_mut()
                     .ok_or(Error::Contract("recording writer missing"))?
-                    .submit(bytes)?;
+                    .submit(bytes, now)?;
             }
             if self.dynamic_recording && now - self.recording_started >= self.record_max_seconds {
                 self.stop_recording()?;

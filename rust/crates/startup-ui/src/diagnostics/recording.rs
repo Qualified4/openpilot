@@ -1,4 +1,6 @@
+use super::raw_video;
 use crate::Error;
+use num_traits::ToPrimitive;
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -11,13 +13,21 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
+/// How long each picture stays on screen when the file is played.
+#[derive(Clone, Copy, Debug)]
+pub enum Timing {
+    /// Every picture lasts equally long, whenever it was drawn.
+    Fixed { capture_every: u64, speed: u32 },
+    /// Every picture is shown at the time it was drawn, so skipped or late
+    /// pictures leave a pause instead of making the rest play too fast.
+    Drawn,
+}
 #[derive(Clone, Debug)]
 pub struct Encoding {
     pub width: i32,
     pub height: i32,
     pub fps: i32,
-    pub capture_every: u64,
-    pub speed: u32,
+    pub timing: Timing,
     pub quality: u8,
     pub bitrate: String,
     pub preset: &'static str,
@@ -30,35 +40,41 @@ impl Encoding {
                 "recording dimensions and fps must be positive",
             ));
         }
-        let output_fps = u32::try_from(self.fps)
-            .map_err(|_| Error::Contract("invalid fps"))?
-            .checked_mul(self.speed)
-            .ok_or(Error::Contract("recording fps overflow"))?;
-        let mut args = vec![
-            "-v".into(),
-            "warning".into(),
-            "-nostats".into(),
-            "-f".into(),
-            "rawvideo".into(),
-            "-pix_fmt".into(),
-            "rgba".into(),
-            "-s".into(),
-            format!("{}x{}", self.width, self.height),
-            "-r".into(),
-            capture_rate(f64::from(self.fps) / self.capture_every.max(1) as f64),
-            "-i".into(),
-            "pipe:0".into(),
-            "-vf".into(),
-            "vflip,format=yuv420p".into(),
-            "-r".into(),
-            output_fps.to_string(),
+        let fps = u32::try_from(self.fps).map_err(|_| Error::Contract("invalid fps"))?;
+        let mut args: Vec<String> = ["-v", "warning", "-nostats"].map(Into::into).into();
+        match self.timing {
+            Timing::Fixed { capture_every, .. } => args.extend([
+                "-f".into(),
+                "rawvideo".into(),
+                "-pix_fmt".into(),
+                "rgba".into(),
+                "-s".into(),
+                format!("{}x{}", self.width, self.height),
+                "-r".into(),
+                capture_rate(f64::from(self.fps) / capture_every.max(1) as f64),
+            ]),
+            Timing::Drawn => args.extend(["-f", "matroska"].map(Into::into)),
+        }
+        args.extend(["-i", "pipe:0", "-vf", "vflip,format=yuv420p"].map(Into::into));
+        match self.timing {
+            Timing::Fixed { speed, .. } => args.extend([
+                "-r".into(),
+                fps.checked_mul(speed)
+                    .ok_or(Error::Contract("recording fps overflow"))?
+                    .to_string(),
+            ]),
+            // Never encode a picture again to fill a pause. Pictures are then
+            // sparse, so ask for key pictures often enough to seek.
+            Timing::Drawn => args.extend(["-fps_mode", "vfr", "-g", "50"].map(Into::into)),
+        }
+        args.extend([
             "-c:v".into(),
             "libx264".into(),
             "-preset".into(),
             self.preset.into(),
             "-crf".into(),
             self.quality.to_string(),
-        ];
+        ]);
         if !self.bitrate.is_empty() {
             for key in ["-b:v", "-maxrate", "-bufsize"] {
                 args.push(key.into());
@@ -75,6 +91,20 @@ impl Encoding {
                 .into(),
         ]);
         Ok(args)
+    }
+    /// What the encoder reads before the first picture.
+    fn stream_header(&self) -> Result<Vec<u8>, Error> {
+        let positive = |value: i32| {
+            u32::try_from(value).map_err(|_| Error::Contract("invalid recording dimensions"))
+        };
+        Ok(match self.timing {
+            Timing::Fixed { .. } => Vec::new(),
+            Timing::Drawn => raw_video::header(
+                positive(self.width)?,
+                positive(self.height)?,
+                positive(self.fps)?,
+            ),
+        })
     }
 }
 // Python's default :g rate uses six significant digits and a locale-independent
@@ -108,15 +138,22 @@ fn capture_rate(value: f64) -> String {
         digits
     }
 }
+struct Picture {
+    prefix: Vec<u8>,
+    pixels: Vec<u8>,
+}
 pub struct Recorder {
     child: Child,
-    sender: Option<SyncSender<Vec<u8>>>,
+    sender: Option<SyncSender<Picture>>,
     done: mpsc::Receiver<Result<(), std::io::Error>>,
     worker: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
     expected_bytes: usize,
     pending: Arc<AtomicUsize>,
     capacity: usize,
+    timing: Timing,
+    /// When the first picture of this file was drawn, in monotonic seconds.
+    first_drawn: Option<f64>,
     pub output: PathBuf,
     pub accepted: u64,
     pub dropped: u64,
@@ -127,6 +164,7 @@ impl Recorder {
     }
     pub fn start(encoding: &Encoding, output: &Path) -> Result<Self, Error> {
         let args = encoding.arguments(output)?;
+        let header = encoding.stream_header()?;
         let mut child = Command::new("ffmpeg")
             .args(args)
             .stdin(Stdio::piped())
@@ -135,7 +173,7 @@ impl Recorder {
             .stdin
             .take()
             .ok_or(Error::Contract("ffmpeg stdin missing"))?;
-        let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(encoding.capacity);
+        let (sender, receiver) = mpsc::sync_channel::<Picture>(encoding.capacity);
         let (done_sender, done) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
@@ -145,11 +183,13 @@ impl Recorder {
             .name("ui-ffmpeg".into())
             .spawn(move || {
                 let result = (|| {
+                    input.write_all(&header)?;
                     loop {
                         match receiver.recv_timeout(Duration::from_secs(1)) {
-                            Ok(bytes) => {
+                            Ok(picture) => {
                                 worker_pending.fetch_sub(1, Ordering::Relaxed);
-                                input.write_all(&bytes)?;
+                                input.write_all(&picture.prefix)?;
+                                input.write_all(&picture.pixels)?;
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -196,6 +236,8 @@ impl Recorder {
             expected_bytes,
             pending,
             capacity: encoding.capacity,
+            timing: encoding.timing,
+            first_drawn: None,
             output: output.into(),
             accepted: 0,
             dropped: 0,
@@ -204,17 +246,33 @@ impl Recorder {
     pub fn can_accept(&self) -> bool {
         self.sender.is_some() && self.pending.load(Ordering::Relaxed) < self.capacity
     }
-    pub fn submit(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
-        if bytes.len() != self.expected_bytes {
+    /// Queues one picture that was drawn at `drawn`, in monotonic seconds.
+    /// A full queue drops the picture; the next one keeps its own time.
+    pub fn submit(&mut self, pixels: Vec<u8>, drawn: f64) -> Result<(), Error> {
+        if pixels.len() != self.expected_bytes {
             return Err(Error::Contract("recording frame byte length mismatch"));
         }
+        let first_drawn = self.first_drawn.unwrap_or(drawn);
+        let prefix = match self.timing {
+            Timing::Fixed { .. } => Vec::new(),
+            Timing::Drawn => raw_video::picture(
+                ((drawn - first_drawn).max(0.0) * 1000.0)
+                    .round()
+                    .to_u64()
+                    .ok_or(Error::Contract("invalid recording picture time"))?,
+                pixels.len(),
+            ),
+        };
         let sender = self
             .sender
             .as_ref()
             .ok_or(Error::Contract("recording already closed"))?;
         self.pending.fetch_add(1, Ordering::Relaxed);
-        match sender.try_send(bytes) {
-            Ok(()) => self.accepted = self.accepted.saturating_add(1),
+        match sender.try_send(Picture { prefix, pixels }) {
+            Ok(()) => {
+                self.first_drawn = Some(first_drawn);
+                self.accepted = self.accepted.saturating_add(1);
+            }
             Err(TrySendError::Full(_)) => {
                 self.pending.fetch_sub(1, Ordering::Relaxed);
                 self.dropped = self.dropped.saturating_add(1);
@@ -274,3 +332,6 @@ impl Drop for Recorder {
         }
     }
 }
+#[cfg(test)]
+#[path = "recording_tests.rs"]
+mod tests;
