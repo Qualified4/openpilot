@@ -7,14 +7,16 @@ use super::{
 use num_traits::ToPrimitive;
 use openpilot_control_policy::math::clip;
 
+/// Returns whether the packet leaves the acceleration to the driver.
 pub fn apply_stopping(
     data: &mut Values,
     state: &SccState<'_>,
     context: (Option<&mut CanfdStopping>, &AccInput, f64, bool),
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let (controller, input, jerk_u, numpy_value) = context;
+    let mode = get(data, "ACCMode")?;
     let Some(controller) = controller else {
-        return Ok(());
+        return Ok(mode != 1.);
     };
     let mut speeds = [state.v_ego, state.v_ego_raw, 0., 0., 0., 0.];
     speeds[2..].copy_from_slice(&state.wheels);
@@ -46,10 +48,10 @@ pub fn apply_stopping(
         || !state.drive
         || state.brake_hold
         || state.parking_brake;
-    let mode = get(data, "ACCMode")?;
+    let released = blocked || mode != 1.;
     let previous_phase = controller.phase;
     let command = controller.update(StopInput {
-        active: mode == 1. && !blocked,
+        active: !released,
         requested: get(data, "StopReq")? != 0.,
         speed,
         held: state.scc_hold,
@@ -61,7 +63,7 @@ pub fn apply_stopping(
         soft_hold,
         close_lead: input.close_lead,
     });
-    if blocked || mode != 1. {
+    if released {
         set(
             data,
             &[
@@ -104,7 +106,7 @@ pub fn apply_stopping(
     let value_text = source_float(get(data, "aReqValue")?);
     // The non-camera source builder retains its NumPy scalar only when the
     // stopping policy leaves the ordinary active packet unchanged.
-    let value_text = if numpy_value && !blocked && mode == 1. && command.is_none() {
+    let value_text = if numpy_value && !released && command.is_none() {
         format!("np.float64({value_text})")
     } else {
         value_text
@@ -117,7 +119,7 @@ pub fn apply_stopping(
             stop_req,source_float(get(data,"aReqRaw")?),value_text,
         ));
     }
-    Ok(())
+    Ok(released)
 }
 fn source_bool(value: bool) -> &'static str {
     if value {

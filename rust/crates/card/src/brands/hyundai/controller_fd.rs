@@ -416,15 +416,18 @@ pub fn messages(
                         && lead.d_rel.is_finite()
                         && lead.d_rel <= super::stopping::PRECHARGE_CLOSE_LEAD_DIST
                 }),
+                engaging: c.scc_release.engaging(),
             };
             if camera {
                 // Restart hand-over (stock_adopt): send nothing, so panda
                 // keeps forwarding the camera's cruising SCC until we engage.
-                if !state.stock_adopt.pending {
-                    let (frame, value) =
-                        canfd_acc::camera_acc(&mut c.writer, &scc, c.stopping.as_mut(), &i)?;
-                    c.value_last = value;
-                    if let Some(frame) = frame {
+                if state.stock_adopt.pending {
+                    c.scc_release.handed_over();
+                } else {
+                    let sent = canfd_acc::camera_acc(&mut c.writer, &scc, c.stopping.as_mut(), &i)?;
+                    c.value_last = sent.value;
+                    c.scc_release.sent(sent.released);
+                    if let Some(frame) = sent.frame {
                         result.push(frame);
                     }
                 }
