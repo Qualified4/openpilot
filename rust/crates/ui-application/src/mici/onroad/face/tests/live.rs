@@ -130,7 +130,6 @@ fn manual_steering_alerts_use_the_amber_yoke_and_respect_driver_monitoring() {
     let (mut director, mut now) = super::settled();
     let base: Vec<_> = engaged().into_iter().map(|(_, bytes)| bytes).collect();
     state.update(now, &base).unwrap();
-    let mut lights = Default::default();
     let mut frame = |status, size, visual, kind: &str, level, saturated| {
         now += super::DT;
         let alert = message(true, |e| {
@@ -154,7 +153,7 @@ fn manual_steering_alerts_use_the_amber_yoke_and_respect_driver_monitoring() {
             }
         });
         state.update(now, &[alert, dm, events]).unwrap();
-        let out = director.step(now, read(&ui, &state, &mut lights));
+        let out = director.step(now, read(&ui, &state));
         (out, targets(&out, &DAY))
     };
 
@@ -214,7 +213,6 @@ fn receive_modes() {
     names.push("longitudinalPlan");
     let mut publisher = PubMaster::isolated(&names).expect("publish");
     let mut ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui state");
-    let mut lights = Default::default();
     let mut director = Director::new();
     let mut now = 0.0;
     let mut frame = |plan: Option<Vec<u8>>| {
@@ -229,7 +227,7 @@ fn receive_modes() {
         let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).expect("input");
         ui.update(&input, &NoParams, Default::default())
             .expect("ui update");
-        let signals = read(&ui, &sub.state, &mut lights);
+        let signals = read(&ui, &sub.state);
         // a reader joins each queue at its newest position, so the very first messages may be missed
         assert!(now < 1.0 || (signals.started && signals.enabled && signals.lat_active));
         let out = director.step(now, signals);
@@ -272,7 +270,6 @@ fn receive_bump() {
     names.extend(["carState", "carrotMan", "livePose"]);
     let mut publisher = PubMaster::isolated(&names).expect("publish");
     let mut ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui state");
-    let mut lights = Default::default();
     let mut director = Director::new();
     let (mut now, mut mono) = (1.0, 1_000_000_000_u64);
     let mut frame = |acc_z: f32, gyro_y: f32, event_valid: bool, fields_valid: bool| {
@@ -307,7 +304,7 @@ fn receive_bump() {
         let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).expect("input");
         ui.update(&input, &NoParams, Default::default())
             .expect("ui update");
-        let signals = read(&ui, &sub.state, &mut lights);
+        let signals = read(&ui, &sub.state);
         let jolt = director.step(now, signals).overlays.bump_jolt;
         (signals, jolt)
     };
@@ -339,7 +336,6 @@ fn corrupt_live_pose_does_not_drop_the_ui_frame() {
             PubMaster::isolated(&["carState", "livePose", "carrotMan"]).expect("publish");
         let mut sub = SubMaster::isolated(&SERVICES, Default::default()).expect("subscribe");
         let ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui");
-        let mut lights = Default::default();
         for i in 1..=5 {
             let ns = i * 50_000_000;
             let car = message_at(ns, true, |e| e.init_car_state().set_v_ego(i as f32));
@@ -370,7 +366,7 @@ fn corrupt_live_pose_does_not_drop_the_ui_frame() {
                 },
             )
             .expect("input");
-            let signals = read(&ui, &sub.state, &mut lights);
+            let signals = read(&ui, &sub.state);
             assert_eq!(signals.v_ego, i as f32);
             assert_eq!(signals.source == Source::Bump, i != 2);
             assert_eq!(signals.bump_guided_ns, (i != 2).then_some(ns));
@@ -399,7 +395,6 @@ fn hda_school_zone_reaches_the_badge_and_worried_face() {
         let mut publisher = PubMaster::isolated(&names).expect("publish");
         let mut sub = SubMaster::isolated(&SERVICES, Default::default()).expect("subscribe");
         let mut ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui");
-        let mut lights = Default::default();
         let (mut director, mut now) = super::settled();
         for school in [false, true, false] {
             for (name, bytes) in &base {
@@ -427,7 +422,7 @@ fn hda_school_zone_reaches_the_badge_and_worried_face() {
             now += super::DT;
             let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).unwrap();
             ui.update(&input, &NoParams, Default::default()).unwrap();
-            let s = read(&ui, &sub.state, &mut lights);
+            let s = read(&ui, &sub.state);
             let out = director.step(now, s);
             assert_eq!(out.scene, if school { Scene::School } else { Scene::Cam });
             let t = targets(&out, &DAY);

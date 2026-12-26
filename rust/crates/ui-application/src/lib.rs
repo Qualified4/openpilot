@@ -22,7 +22,6 @@ pub mod runtime;
 pub mod scheduling;
 pub mod services;
 pub mod settings;
-pub mod signal_display;
 pub mod signal_status;
 pub mod state;
 pub mod vision_status;
@@ -61,5 +60,3 @@ impl From<Error> for openpilot_startup_ui::Error {
         }
     }
 }
-
-pub mod lead_brake;

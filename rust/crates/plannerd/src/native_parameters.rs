@@ -72,6 +72,8 @@ mod tests {
             "VEgoStopping",
             "AChangeCostStarting",
             "LongActuatorDelay",
+            "SignalAssistMode",
+            "LeadBrakeLights",
         ] {
             assert!(openpilot_params::metadata(key).is_none(), "{key} should be retired");
             std::fs::write(params.directory().join(key), "1").unwrap();

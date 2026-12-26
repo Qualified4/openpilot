@@ -11,7 +11,6 @@ pub struct TrafficLight {
     state: WidgetState,
     context: Context,
     current: i32,
-    signal: crate::signal_status::Status,
     green_start: Option<f64>,
     alpha_filter: Filter,
 }
@@ -21,13 +20,12 @@ impl TrafficLight {
             state: WidgetState::default(),
             context,
             current: 0,
-            signal: Default::default(),
             green_start: None,
             alpha_filter: Filter::new(0.0, 1.0, 60.0),
         }
     }
     pub fn visible(&self) -> bool {
-        self.alpha_filter.x > 0.05 || self.signal.visible
+        self.alpha_filter.x > 0.05
     }
     pub fn opacity(&self) -> f64 {
         self.alpha_filter.x
@@ -41,9 +39,7 @@ impl Widget for TrafficLight {
         &mut self.state
     }
     fn update(&mut self, _: &Frame<'_>, _: &mut dyn Draw) -> Result<(), Error> {
-        self.signal =
-            crate::signal_status::Status::from_messages(&self.context.messages.borrow().state)?;
-        if self.signal.paused {
+        if crate::signal_status::paused(&self.context.messages.borrow().state)? {
             self.current = 3;
             self.green_start = None;
             self.alpha_filter.x = 1.;
@@ -80,7 +76,7 @@ impl Widget for TrafficLight {
     }
     fn paint(&mut self, _: &Frame<'_>, draw: &mut dyn Draw) -> Result<RenderResult, Error> {
         let alpha = self.alpha_filter.x.clamp(0.0, 1.0);
-        if alpha <= 0.01 && !self.signal.visible {
+        if alpha <= 0.01 {
             return Ok(RenderResult::None);
         }
         let alpha = (255.0 * alpha)
@@ -109,7 +105,6 @@ impl Widget for TrafficLight {
             top,
             bottom,
         )?;
-        self.signal.draw_assist(draw, center_x, center_y, 24.)?;
         Ok(RenderResult::None)
     }
 }

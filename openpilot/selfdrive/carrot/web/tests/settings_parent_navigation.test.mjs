@@ -262,8 +262,8 @@ test("the related catalog contains only present, unique controls and preserves i
   const { params } = JSON.parse(readFileSync(new URL("../../carrot_settings.json", root), "utf8"));
   const catalog = new Map(params.map(item => [item.name, item]));
   const linked = params.filter(item => item.related);
-  assert.equal(linked.length, 43);
-  assert.equal(linked.flatMap(item => item.related).length, 49);
+  assert.equal(linked.length, 42);
+  assert.equal(linked.flatMap(item => item.related).length, 48);
   for (const { name, related } of linked) {
     assert.ok(related.length && new Set(related).size === related.length);
     for (const target of related) assert.ok(target !== name && catalog.has(target), target);

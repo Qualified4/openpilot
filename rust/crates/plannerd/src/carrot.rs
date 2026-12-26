@@ -21,7 +21,6 @@ mod signal;
 mod traffic;
 mod update;
 pub use config::Config;
-pub use signal::{PrepareRead, SignalSource, Signals, StartRead};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -32,7 +31,6 @@ pub enum XState {
     E2eStop,
     E2ePrepare,
     E2eStopped,
-    E2eStopPrepare,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -158,15 +156,7 @@ pub struct CarrotPlanner {
     pub stop_distance: f64,
     pub mode: PlannerMode,
     pub signal_detection_suspended: bool,
-    pub signal_observation_color: u8,
-    pub signal_green_active: bool,
     pub signal_lead_present: bool,
-    pub start_decision: Option<crate::signal::start::Decision>,
-    pub prepare_decision: Option<crate::signal::prepare::Decision>,
-    pub prepare_control_active: bool,
-    start_guard: crate::signal::start::Guard,
-    signal_stop_owned: bool,
-    stop_prepare: crate::signal::prepare::Prepare,
 }
 
 impl CarrotPlanner {
@@ -228,15 +218,7 @@ impl CarrotPlanner {
             stop_distance: 0.,
             mode: PlannerMode::Acc,
             signal_detection_suspended: false,
-            signal_observation_color: 0,
-            signal_green_active: false,
             signal_lead_present: false,
-            start_decision: None,
-            prepare_decision: None,
-            prepare_control_active: false,
-            start_guard: crate::signal::start::Guard::default(),
-            signal_stop_owned: false,
-            stop_prepare: crate::signal::prepare::Prepare::default(),
         })
     }
 
@@ -270,11 +252,6 @@ impl CarrotPlanner {
     fn add_signal_event(&mut self, event: EventName, clock: &mut impl FnMut() -> f64) {
         if !self.signal_lead_present {
             self.add_event(event, clock);
-        }
-    }
-    fn insert_signal_event(&mut self, event: EventName) {
-        if !self.signal_lead_present {
-            self.insert_event(event);
         }
     }
 }
@@ -317,14 +294,11 @@ mod signal_refresh_tests {
             calls += 1;
             10.
         });
-        planner.insert_signal_event(EventName::AudioRefuse);
         assert!(planner.events.is_empty());
         assert_eq!(calls, 0);
         planner.signal_lead_present = false;
         planner.add_signal_event(EventName::TrafficSignGreen, &mut || 10.);
-        planner.insert_signal_event(EventName::AudioRefuse);
         assert!(planner.events.contains(&EventName::TrafficSignGreen));
-        assert!(planner.events.contains(&EventName::AudioRefuse));
     }
     #[test]
     fn lead_handover_requires_positive_finite_range_and_strict_stop_boundary() {
@@ -342,68 +316,6 @@ mod signal_refresh_tests {
                 super::signal::lead_in_stop_range(present, distance, stop),
                 expected
             );
-        }
-    }
-    #[test]
-    fn following_lead_temporarily_removes_veto_without_erasing_red_memory() {
-        use crate::signal::transport::Context;
-        let mut planner = CarrotPlanner::new(&mut Settings).unwrap();
-        planner.x_state = XState::E2eStopped;
-        let car = CarState::default();
-        let model = Model::default();
-        let radar = Radar::default();
-        let input = Input {
-            car: &car,
-            model: &model,
-            radar: &radar,
-            personality: Personality::Standard,
-            navigation: None,
-            navigation_receive_time: None,
-            mode_checks: false,
-            lane_valid: false,
-            model_ns: 0,
-            radar_ns: 0,
-            pose_ns: 0,
-            pose_valid: false,
-            yaw_rate: 0.,
-        };
-        for i in 0..=4 {
-            let t = f64::from(i) * 0.2;
-            let read = StartRead {
-                context: Context {
-                    now: t,
-                    enabled: true,
-                    valid: true,
-                    drive: true,
-                },
-                observation: Some(
-                    serde_json::json!({"timestamp":t,"frame_id":i,"session":"camera","tracks":[{"box":[640,250,680,270],"raw":"red"}]}),
-                ),
-            };
-            planner.signal_start(&input, Some(&read), false);
-        }
-        assert!(planner.start_decision.as_ref().unwrap().hold);
-        for (t, following) in [(1., true), (1.2, true), (1.4, false)] {
-            let read = StartRead {
-                context: Context {
-                    now: t,
-                    enabled: true,
-                    valid: true,
-                    drive: true,
-                },
-                observation: Some(
-                    serde_json::json!({"timestamp":t,"frame_id":t*1000.,"session":"camera","tracks":[{"box":[640,250,680,270],"raw":"unknown"}]}),
-                ),
-            };
-            planner.signal_start(&input, Some(&read), following);
-            let decision = planner.start_decision.as_ref().unwrap();
-            assert_eq!(decision.hold, !following);
-            assert!(!decision.released && !decision.green_confirmed);
-            assert_eq!(planner.start_guard.snapshot()["hold"], true);
-            if following {
-                assert!(!decision.warn);
-                assert_eq!(planner.start_guard.snapshot()["warned"], false);
-            }
         }
     }
 }
@@ -471,19 +383,6 @@ mod stop_release_tests {
         lead: Option<f64>,
         suspended: bool,
     ) -> Result<(TrafficState, XState), Error> {
-        use crate::signal::{prepare::Geometry, priority::Candidate, transport::Context};
-        struct NoGeometry;
-        impl Geometry for NoGeometry {
-            fn range(&mut self, _: [f64; 4], _: bool) -> Option<[f64; 2]> {
-                None
-            }
-            fn alignment(&mut self, _: &Candidate) -> Option<[f64; 2]> {
-                None
-            }
-            fn night(&self) -> bool {
-                false
-            }
-        }
         let mut model = Model::default();
         model.position.x = vec![x; 33];
         model.position.y = vec![y; 33];
@@ -508,22 +407,6 @@ mod stop_release_tests {
             pose_valid: false,
             yaw_rate: 0.,
         };
-        let context = Context {
-            now: 100.,
-            enabled: false,
-            valid: false,
-            drive: true,
-        };
-        let mut signals = Signals {
-            suspended,
-            start: context.clone(),
-            prepare: context,
-            start_observation: None,
-            prepare_observation: None,
-            prepare_actuate: false,
-            turning: false,
-            geometry: &mut NoGeometry,
-        };
         let mut planner = CarrotPlanner::new(&mut Settings)?;
         planner.x_state = XState::E2eCruise;
         // Fill the 10-frame average with a different last sample, to distinguish
@@ -532,14 +415,14 @@ mod stop_release_tests {
             planner.velocity_filter.push(end_speed);
         }
         planner.velocity_filter.push(end_speed + 1.);
-        planner.update_with_signals(
+        planner.update(
             &input,
             70.,
             PlannerMode::Blended,
             &mut Settings,
             &mut || 100.,
             &mut || 100.,
-            Some(&mut signals),
+            suspended,
         )?;
         Ok((planner.traffic_state, planner.x_state))
     }
@@ -688,6 +571,7 @@ mod stop_release_tests {
                     settings,
                     &mut || t,
                     &mut || t,
+                    false,
                 )?;
                 Ok((
                     planner.traffic_state,
@@ -932,6 +816,7 @@ mod stop_release_tests {
                 &mut Settings,
                 &mut || now,
                 &mut || now,
+                false,
             )?;
             Ok(())
         };
@@ -1006,6 +891,7 @@ mod stop_release_tests {
                 &mut Settings,
                 &mut || now,
                 &mut || now,
+                false,
             )?;
             Ok(())
         };

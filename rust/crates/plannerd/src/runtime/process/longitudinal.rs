@@ -94,20 +94,14 @@ impl Planner {
                 0
             };
         }
-        let mut signals = super::super::signals::Source::new(
-            &mut self.signals,
-            views,
-            &decoded.model,
-            clock,
-            output,
-        );
-        let warning = self.longitudinal.update_with_signals(
+        let suspended = super::super::road_policy::suspended(views, clock.monotonic());
+        let warning = self.longitudinal.update(
             &input,
             &mut self.carrot,
             parameters,
             &mut || clock.wall(),
             &mut || clock.monotonic(),
-            Some(&mut signals),
+            suspended,
         )?;
         if let Some(status) = warning {
             output.warning(format!("Long mpc reset, solution_status: {status}"))?;

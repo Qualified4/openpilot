@@ -332,52 +332,6 @@ fn curve_needs_a_lower_target_and_a_direction_whatever_the_car_does() {
 }
 
 #[test]
-fn observation_must_be_single_fresh_and_confirmed() {
-    use super::signals::confirmed_color;
-    let red = crate::signal_display::Track {
-        id: 1,
-        bounds: [600., 200., 640., 210.],
-        state: "red".into(),
-        confirmed: true,
-        held: false,
-        age: 0.1,
-    };
-    let green = crate::signal_display::Track {
-        id: 2,
-        state: "green".into(),
-        ..red.clone()
-    };
-    for c in [0, 2, 3, 255] {
-        assert_eq!(confirmed_color(c, std::slice::from_ref(&red)), 0);
-    }
-    assert_eq!(confirmed_color(1, &[]), 0);
-    assert_eq!(confirmed_color(1, std::slice::from_ref(&red)), 1);
-    assert_eq!(confirmed_color(2, std::slice::from_ref(&green)), 2);
-    assert_eq!(confirmed_color(1, &[red.clone(), green]), 0);
-    use crate::signal_display::Track;
-    for track in [
-        Track {
-            held: true,
-            ..red.clone()
-        },
-        Track {
-            confirmed: false,
-            ..red.clone()
-        },
-        Track {
-            age: 0.351,
-            ..red.clone()
-        },
-        Track {
-            age: f64::NAN,
-            ..red
-        },
-    ] {
-        assert_eq!(confirmed_color(1, &[track]), 0);
-    }
-}
-
-#[test]
 fn stopped_lead_allows_confirmed_lights_but_hold_wins() {
     let (mut d, mut now) = settled();
     let mut s = Signals {
@@ -3632,18 +3586,6 @@ fn camera_sign_renders_beside_the_camera_and_clears_after_its_exit() {
 
 #[test]
 fn green_one_frame_before_rest_keeps_eyes_visible() {
-    let green = super::signals::confirmed_color(
-        2,
-        &[crate::signal_display::Track {
-            id: 2,
-            bounds: [600., 200., 640., 210.],
-            state: "green".into(),
-            confirmed: true,
-            held: false,
-            age: 0.1,
-        }],
-    );
-    assert_eq!(green, 2);
     let mut continuous = true;
     for hz in [20, 30] {
         let (director, start) = settled();
@@ -3661,7 +3603,7 @@ fn green_one_frame_before_rest_keeps_eyes_visible() {
             let elapsed = i as f64 / hz as f64;
             let light = i >= 20 * hz - 1;
             let s = Signals {
-                traffic: if light { green } else { 0 },
+                traffic: if light { 2 } else { 0 },
                 ..stopped(false)
             };
             raster.px.fill([0.; 4]);

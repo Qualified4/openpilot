@@ -134,7 +134,7 @@ let calls = face.render(&mut canvas, rect, true)?; // true = 투명 배경
 | `radar_frame` | 같은 조건에서 `radarState`를 받을 때마다 커지는 정수(받은 순번). 아니면 `null` |
 | `pass_obs` | 길이 8 배열. 아래 3.4 |
 | `fcw` | `longitudinalPlan.fcw` |
-| `traffic` | `standstill` && `car_fresh` && 계획 신선 && `!signalDetectionSuspended`일 때 `signalObservationColor`가 1 또는 2면 그 값. 기기는 화면용 임시 파일로 한 번 더 확인하는데 rlog에는 없으므로 **기기보다 조금 자주 켜질 수 있다** |
+| `traffic` | `standstill` && `car_fresh` && 계획 신선 && `!signalDetectionSuspended`일 때 `signalObservationColor`가 1 또는 2면 그 값. 신호보조 기능을 지운 뒤로 기기는 이 필드를 채우지 않아 새 로그에서는 항상 0이고, 예전 로그에서만 값이 나온다 |
 | `lane_change` | `modelV2.meta.laneChangeState`가 laneChangeStarting 또는 laneChangeFinishing |
 | `calibration`, `cal_perc` | `calStatus`: `Uncalibrated`, `Recalibrating`, `Invalid`, 그 밖 `Calibrated`; `calPerc` |
 | `dm_level` | `alertLevel`: none 0, one 1, two 2, three 3 |

@@ -606,8 +606,6 @@
             "en": "Traffic Light",
             "zh": "信号灯",
             "params": [
-              "SignalAssistMode",
-              "LeadBrakeLights",
               "TrafficStopDistanceAdjust"
             ]
           }

@@ -40,8 +40,7 @@ impl Hud {
         let red = man.get_traffic_state() == 1;
         let green = man.get_traffic_state() == 2;
         let (red_size, green_size) = (64.0, 64.0);
-        let signal = crate::signal_status::Status::from_messages(&sm.state)?;
-        if signal.paused {
+        if crate::signal_status::paused(&sm.state)? {
             crate::signal_status::draw_pause(draw, x, y + 270., 32.)?;
         } else if red {
             Self::image(
@@ -65,9 +64,6 @@ impl Hud {
                     green_size,
                 ],
             )?;
-        }
-        if !signal.paused {
-            signal.draw_assist(draw, x, y + 270., 32.)?;
         }
         Self::image(draw, self.speed_bg, [x - 100.0, y - 60.0, 350.0, 150.0])?;
         let speed = if self.debug_speed {

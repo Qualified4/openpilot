@@ -462,16 +462,6 @@ Other:
 - Build: a power cut during a build requests Rebuild All at the next boot. On comma four, empty object files from a failed build are removed and the build retries once without the cache.
 - panda: rejected-send debug prints are limited to once per second, and pandad reads at most one debug buffer per call, so a print flood no longer makes the panda go SILENT.
 
-## Signal Assistance Mode (Trial)
-
-`SignalAssistMode` defaults to `0`. Mode `0` disables auxiliary recognition, display and control; `1` enables recognition throughout driving, display, alerts and the stopped-red departure veto; `2` also enables moving-red preparation. Modes `1` and `2` display observations even when longitudinal control is inactive. The ring shows recognition and the centre dot shows actual assistance. Previous results dim for at most two seconds from capture, then turn unknown/gray; this display memory is never a control input.
-
-The stopped-red departure veto is limited to stopping and creeping at up to 5km/h. Above 5km/h, its previous stop memory is cleared so losing a lead after departure cannot reactivate that stop. This does not confirm green or authorize acceleration; normal model and lead control and explicit driver holds remain active.
-
-Mode `2` gradually requests acceleration toward approximately −0.5m/s² after qualifying red evidence, with no lead, pedal input or turn and a speed above 5km/h and below 82km/h. At night, at least two persistent red lamps must have compatible placement and road-direction support; inferred housing size is not used as a stopping distance.
-
-Preparation releases when red evidence disappears or conflicts with green. The existing driving model still controls stopping toward the stop line; this trial does not guarantee deceleration or stopping at every red signal.
-
 ## Safe adjustment order
 
 1. Record the current value in Carrot Web.
@@ -491,14 +481,8 @@ Open **Tools ? Nav Map / ?? ??** in Carrot Web to view the map, search/select a 
 The map is generated onroad with usable position and guidance. N16 Nav uses navigation inputs on eGPU. Flip Flop, Light speed, Light speed 2, Cinque Terre v3, Fairy Tale 2, Fairy Tale v1.1 and Behavior Conditioning (the last three eGPU only, run by the Python worker) do not support NOO; the internal model (CD210, Cheddar or POPv2, chosen in Carrot Web) and the driver-monitoring model are independent. Mapbox search, directions and tiles require network access and a suitable account/key. Search requests use Permanent Geocoding so selected destinations can be saved.
 
 Stock-navigation fallback: without an external route (Carrot navigation app, KISA or a web destination route), N16 Nav receives only the stock navigation's (ADASIS) next city left/right turn and its distance as the navigation input (`[1, 47]`). After the turn point it holds distance 0 until the stock navigation clears the turn (at most 35 m). Forks, ramps, U-turns, roundabouts and the map input (`nav_map`) are not provided; the map stays zero. While external navigation (KISA included) is connected, stock turns are not used, even during a school-zone, speed-bump or section slowdown; with the stock navigation alone they are used during those slowdowns too. Choosing N16 Nav always connects this input regardless of `AutoTurnControl`; other models are unaffected. PV5 and EV4 do not support stock-navigation turns.
-# Lead brake lamp observation (trial)
 
 The `dev-md` candidate can forward saved Wi-Fi profiles privately to a compatible host during preparation. Passwords do not enter status files or logs. Host preparation and verified legacy-model transfer run offroad and stop on cable loss.
-
-This is display/logging only, with no braking, stop or departure command.
-The new Params key requires the normal build after updating. The current road
-camera supplies 20fps. Reduced processing overhead does not establish sustained
-20Hz detection; this change does not promise 20Hz or 50Hz detection.
 
 ## Automatic turn signals (supported vehicles)
 

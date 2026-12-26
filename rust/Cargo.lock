@@ -3556,17 +3556,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "openpilot-onnx-runtime"
-version = "0.1.0"
-dependencies = [
- "cxx",
- "cxx-build",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "openpilot-opencv-runtime"
 version = "0.1.0"
 dependencies = [
@@ -3997,46 +3986,6 @@ dependencies = [
  "serde",
  "serde_json",
  "signal-hook",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "openpilot-signal-numerics"
-version = "0.1.0"
-dependencies = [
- "cc",
- "cxx",
- "cxx-build",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "openpilot-signal-observer"
-version = "0.1.0"
-dependencies = [
- "libc",
- "openpilot-beepd",
- "openpilot-calibrationd",
- "openpilot-cereal",
- "openpilot-control-policy",
- "openpilot-logging",
- "openpilot-managed-entry",
- "openpilot-messaging",
- "openpilot-model-runtime",
- "openpilot-msgq",
- "openpilot-onnx-runtime",
- "openpilot-opencv-runtime",
- "openpilot-params",
- "openpilot-plannerd",
- "openpilot-runtime-package",
- "openpilot-signal-numerics",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "signal-hook",
- "tempfile",
  "thiserror 2.0.21",
 ]
 

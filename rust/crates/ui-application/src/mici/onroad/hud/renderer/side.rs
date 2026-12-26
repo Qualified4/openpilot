@@ -174,9 +174,7 @@ impl Hud {
         Ok(())
     }
     pub(super) fn traffic_info(&self) -> Result<Option<TrafficInfo>, crate::Error> {
-        if crate::signal_status::Status::from_messages(&self.context.messages.borrow().state)?
-            .paused
-        {
+        if crate::signal_status::paused(&self.context.messages.borrow().state)? {
             return Ok(Some(("paused".into(), "0".into(), None)));
         }
         if self.debug_traffic {

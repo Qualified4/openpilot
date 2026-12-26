@@ -152,7 +152,6 @@ impl FaceTouch {
 pub struct FaceView {
     player: FacePlayer,
     demo: demo::FaceDemo,
-    lights: crate::signal_display::Reader,
     scratch: Scratch,
     supersample: Option<Supersample>,
     supersample_failed: bool,
@@ -268,7 +267,6 @@ impl FaceView {
         Self {
             player: FacePlayer::new(),
             demo: demo::FaceDemo::new(),
-            lights: Default::default(),
             scratch: Scratch::default(),
             supersample: None,
             supersample_failed: false,
@@ -371,7 +369,7 @@ impl FaceView {
         let signals = {
             let ui = context.ui.borrow();
             let messages = context.messages.borrow();
-            signals::read(&ui, &messages.state, &mut self.lights)
+            signals::read(&ui, &messages.state)
         };
         self.render_signals(signals, rect, now, draw).map(|_| ())
     }

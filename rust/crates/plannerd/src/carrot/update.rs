@@ -18,6 +18,8 @@ pub(super) const RED_EVIDENCE_FRAMES: u64 = 60;
 pub(super) const SLOW_ROLL_LINE: f64 = 5.;
 
 impl CarrotPlanner {
+    /// `suspended`: the route says this road has no traffic lights.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         input: &Input<'_>,
@@ -26,25 +28,8 @@ impl CarrotPlanner {
         parameters: &mut impl Parameters,
         clock: &mut impl FnMut() -> f64,
         mono_clock: &mut impl FnMut() -> f64,
+        suspended: bool,
     ) -> Result<f64, Error> {
-        self.update_with_signals(input, cruise_kph, mode, parameters, clock, mono_clock, None)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn update_with_signals(
-        &mut self,
-        input: &Input<'_>,
-        cruise_kph: f64,
-        mode: PlannerMode,
-        parameters: &mut impl Parameters,
-        clock: &mut impl FnMut() -> f64,
-        mono_clock: &mut impl FnMut() -> f64,
-        mut signals: Option<&mut dyn super::SignalSource>,
-    ) -> Result<f64, Error> {
-        let suspended = match signals.as_deref_mut() {
-            Some(source) => source.policy()?,
-            None => false,
-        };
         self.signal_policy(input, suspended);
         self.signal_lead_present = input.radar.lead_one.status;
         self.parameters_update(parameters)?;
@@ -65,24 +50,6 @@ impl CarrotPlanner {
         self.update_desire(input)?;
         self.events.clear();
         self.soft_hold_active = input.car.soft_hold_active;
-        // The guard may have injected E2eStopped on the previous cycle. Retiring its
-        // latch must retire that injected state too, before the normal model/lead
-        // state machine runs again. Explicit driver holds retain ownership.
-        if self.x_state != XState::E2eStopped {
-            self.signal_stop_owned = false;
-        }
-        if crate::signal::start::departed_signal_stop(input.car.v_ego)
-            && (self.signal_stop_owned || self.start_guard.holding())
-            && self.x_state == XState::E2eStopped
-            && self.soft_hold_active == 0
-            && self.user_stop_distance < 0.
-            && !self.carrot_stay_stop
-        {
-            self.x_state = XState::E2eCruise;
-            self.actual_stop_distance = 0.;
-            self.stopping_count = 0;
-            self.signal_stop_owned = false;
-        }
         self.comfort_brake = 2.4 * self.driving_mode.comfort_brake_factor();
         [self.safe_factor, self.follow_factor] = self.driving_mode.factors();
         let cruise_kph = self.eco_control(input.car.v_ego_cluster * 3.6, cruise_kph);
@@ -123,8 +90,6 @@ impl CarrotPlanner {
         if !detecting {
             self.traffic_state = TrafficState::Off;
         }
-        // Counted from the model's own reading, before the start guard below
-        // can force Red: a guard hold must not keep slow-roll hold alive.
         if self.traffic_state == TrafficState::Red {
             self.frames_since_red = 0;
         } else {
@@ -143,37 +108,17 @@ impl CarrotPlanner {
         let [stop_raw, stop_rl] =
             self.model_stop(position, input.car.v_ego, (approaching, off_hold))?;
         let mut stop_model = stop_rl;
-        let start_read = match signals.as_deref_mut() {
-            Some(source) => Some(source.start()?),
-            None => None,
-        };
-        let lead = input.radar.lead_one;
-        let lead_follow = super::signal::lead_in_stop_range(lead.status, lead.d_rel, stop_raw);
-        let start_hold = self.signal_start(input, start_read.as_ref(), lead_follow);
-        if let (Some(source), Some(decision)) = (signals.as_deref_mut(), &self.start_decision) {
-            source.record_start(decision, input.car.v_ego, stop_rl)?;
-        }
         if input.car.gas_pressed || input.car.brake_pressed {
             self.user_stop_distance = -1.;
         }
-        if start_hold {
-            self.signal_stop_owned = true;
-            self.x_state = XState::E2eStopped;
-            self.actual_stop_distance = 0.;
-            stop_model = 0.;
-            self.stopping_count = self.stopping_count.max(10);
-            cruise = 0.;
-            self.traffic_state = TrafficState::Red;
-        } else {
-            self.transition(
-                input,
-                &mut cruise,
-                [stop_raw, stop_rl],
-                &mut stop_model,
-                (previous_traffic, stop_hold, off_hold),
-                clock,
-            )?;
-        }
+        self.transition(
+            input,
+            &mut cruise,
+            [stop_raw, stop_rl],
+            &mut stop_model,
+            (previous_traffic, stop_hold, off_hold),
+            clock,
+        )?;
         // The slow-roll hold keeps its stop target through off/green frames.
         let target_kept = match self.traffic_state {
             TrafficState::Red => true,
@@ -183,8 +128,7 @@ impl CarrotPlanner {
         if !target_kept || !self.stopping() {
             stop_model = 1000.;
         }
-        if self.user_stop_distance >= 0. && !start_hold {
-            self.signal_stop_owned = false;
+        if self.user_stop_distance >= 0. {
             if self.signal_detection_suspended {
                 stop_model = 0.;
             }
@@ -196,9 +140,7 @@ impl CarrotPlanner {
                 XState::E2eStopped
             };
         }
-        self.mode = if start_hold {
-            PlannerMode::Acc
-        } else if mode == PlannerMode::Acc && self.x_state == XState::E2ePrepare {
+        self.mode = if mode == PlannerMode::Acc && self.x_state == XState::E2ePrepare {
             PlannerMode::Blended
         } else {
             mode
@@ -237,14 +179,6 @@ impl CarrotPlanner {
         }
         self.cruise_speed = cruise;
         self.stop_distance = stop;
-        let prepare_read = match signals.as_deref_mut() {
-            Some(source) => Some(source.prepare()?),
-            None => None,
-        };
-        self.signal_prepare(input, prepare_read);
-        if let (Some(source), Some(decision)) = (signals, &self.prepare_decision) {
-            source.record_prepare(decision)?;
-        }
         Ok(cruise_kph)
     }
 

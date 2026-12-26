@@ -1,10 +1,7 @@
 //! One frame of inputs for the face, copied out of the SubMaster and UI state.
 //! A topic that is missing or unreadable falls back to the neutral value: the face never fails a frame.
 use super::{bump::PoseSample, pass::PassObs};
-use crate::{
-    signal_display,
-    state::{messages, UiState},
-};
+use crate::state::{messages, UiState};
 use chrono::Timelike;
 use openpilot_cereal::{
     car_capnp::{
@@ -25,7 +22,7 @@ use openpilot_messaging::state::State;
 pub use openpilot_mici_face::signals::*;
 
 /// Reads one frame. Each source is read on its own so one bad topic only neutralises its own fields.
-pub fn read(ui: &UiState, sm: &State, lights: &mut signal_display::Reader) -> Signals {
+pub fn read(ui: &UiState, sm: &State) -> Signals {
     let mut s = Signals::NEUTRAL;
     s.started = ui.started;
     s.started_time = ui.started_time;
@@ -46,7 +43,7 @@ pub fn read(ui: &UiState, sm: &State, lights: &mut signal_display::Reader) -> Si
     let _ = radar(&mut s, sm);
     let _ = passing(&mut s, sm);
     let _ = live_tracks(&mut s, sm);
-    let _ = plan(&mut s, sm, lights);
+    let _ = plan(&mut s, sm);
     let _ = model(&mut s, sm);
     let _ = monitoring(&mut s, sm);
     let _ = driver_gaze(&mut s, sm);
@@ -298,40 +295,7 @@ fn live_tracks(s: &mut Signals, sm: &State) -> Read {
     Ok(())
 }
 
-fn fresh(sm: &State, name: &str) -> bool {
-    sm.topic(name)
-        .is_ok_and(|topic| topic.seen && topic.valid && topic.alive)
-}
-
-pub(super) fn confirmed_color(color: u8, tracks: &[signal_display::Track]) -> u8 {
-    let expected = match color {
-        1 => "red",
-        2 => "green",
-        _ => return 0,
-    };
-    // Same front region as plannerd::signal::start::front. Never reuse held boxes.
-    let mut found = false;
-    for track in tracks {
-        let [x1, y1, x2, y2] = track.bounds;
-        if track.held
-            || !(0.3..=0.75).contains(&((x1 + x2) / 2688.))
-            || !(0.08..=0.55).contains(&((y1 + y2) / 1520.))
-        {
-            continue;
-        }
-        if !track.confirmed || !(0.0..=0.35).contains(&track.age) || track.state != expected {
-            return 0;
-        }
-        found = true;
-    }
-    if found {
-        color
-    } else {
-        0
-    }
-}
-
-fn plan(s: &mut Signals, sm: &State, lights: &mut signal_display::Reader) -> Read {
+fn plan(s: &mut Signals, sm: &State) -> Read {
     let plan = messages::longitudinal_plan(sm)?;
     s.fcw = plan.get_fcw();
     // The mode is a setting, so it stays true while the plan itself is marked invalid.
@@ -340,34 +304,6 @@ fn plan(s: &mut Signals, sm: &State, lights: &mut signal_display::Reader) -> Rea
         .is_ok_and(|topic| topic.seen && topic.alive)
     {
         s.drive_mode = DriveMode::from_plan(plan.get_my_driving_mode());
-    }
-    if !fresh(sm, "longitudinalPlan") || !s.car_fresh {
-        return Ok(());
-    }
-    let color = plan.get_signal_observation_color();
-    if s.standstill
-        && !plan.get_signal_detection_suspended()
-        && matches!(color, 1 | 2)
-        && fresh(sm, "roadCameraState")
-    {
-        if let event::Which::RoadCameraState(camera) =
-            sm.topic("roadCameraState")?.event()?.which()?
-        {
-            let camera = camera?;
-            let frame = (
-                camera.get_frame_id(),
-                camera.get_timestamp_eof() as f64 * 1e-9,
-                1344,
-                760,
-                false,
-            );
-            let tracks = lights.read(
-                signal_display::monotonic(),
-                Some(frame),
-                signal_display::display_requested,
-            );
-            s.traffic = confirmed_color(color, &tracks);
-        }
     }
     Ok(())
 }

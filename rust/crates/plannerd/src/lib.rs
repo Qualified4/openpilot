@@ -48,7 +48,6 @@ pub mod radar;
 pub mod radar_decode;
 #[cfg(feature = "native-skip-miri")]
 pub mod runtime;
-pub mod signal;
 pub mod stopping_lead;
 pub mod tesla_traffic_stop;
 pub mod traffic_stop;
