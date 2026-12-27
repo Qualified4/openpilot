@@ -560,6 +560,10 @@ const POP_AT: f32 = 2.70;
 /// The lower edge of the eyes while they carry the pin.
 const LIFT_BASE: f32 = 178.0;
 
+/// How far the pin's tip rests above the eye bodies: just over their outline, so the eyes hold the pin
+/// up instead of swallowing its tip.
+const PIN_CLEARANCE: f32 = STROKE + 1.0;
+
 /// Upper lids at full strain.
 pub(crate) const LIFT_LID: f32 = 0.2;
 
@@ -641,7 +645,7 @@ fn lifted_pin(age: f32) -> (f32, f32) {
     // The straining lids lower the top of the eyes, and the tip with it.
     let on_eyes = |age: f32| {
         let top = LIFT_BASE - lift_height(age) * (1.0 - LIFT_LID * lift_strain(age));
-        (top + 4.0).min(ARRIVAL_FLOOR)
+        (top - PIN_CLEARANCE).min(ARRIVAL_FLOOR)
     };
     let sway = 0.055 * lift_strain(age) * sin((age - 1.42) * 7.5);
     let fly = (age - THROW_AT).max(0.0);
