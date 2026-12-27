@@ -593,8 +593,9 @@ fn warning_captions_are_steady_after_a_quick_pop_and_the_driving_time_fades_both
     let full = drive(1.5);
     assert_eq!(drive(0.0), 0.0);
     assert!(drive(0.1) < full * 0.7);
-    assert!(drive(3.25) < full * 0.7);
-    assert!(drive(3.395) < full * 0.05);
+    let end = openpilot_mici_face::director::DriveBreakKind::Yawn.duration() as f32;
+    assert!(drive(end - 0.15) < full * 0.7);
+    assert!(drive(end - 0.005) < full * 0.05);
 }
 
 #[test]
@@ -1202,8 +1203,12 @@ fn hud_demos_show_what_their_buttons_say() {
     // plain eyes first, then the thin drooping line
     assert_eq!(at("fed_up", 0.5).0.face[F::Droop as usize], 0.0);
     assert_eq!(at("fed_up", 2.0).0.face[F::Droop as usize], 1.0);
+    // the breath leaves: the same line, level and low, not a bent one
+    let face = at("drive_yawn", 3.2).0.face;
+    assert!(face[F::Droop as usize] == 1.0 && face[F::Level as usize] == 1.0);
+    assert!(face[F::Gy as usize] > 5.0 && face[F::Ln as usize] == 0.0);
     // it belongs to the head going back, never to the lowered eyes before and after
-    for (action, up, down) in [("drive_yawn", 1.5, [0.3, 2.2]), ("greet_morning", 1.2, [0.2, 1.5])] {
+    for (action, up, down) in [("drive_yawn", 1.8, [0.3, 4.2]), ("greet_morning", 1.2, [0.2, 1.5])] {
         let face = at(action, up).0.face;
         assert!(face[F::Droop as usize] == 1.0 && face[F::Gy as usize] < -10.0, "{action}");
         for secs in down {

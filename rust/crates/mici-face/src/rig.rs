@@ -94,8 +94,10 @@ pub enum F {
     Droop,
     /// The uneven half eyes for a car beside: -1 it is on the left, 1 on the right.
     Doubt,
+    /// The drooping line levels out to `-   -` (1) as the breath leaves.
+    Level,
 }
-pub const FACE_COUNT: usize = 35;
+pub const FACE_COUNT: usize = 36;
 /// (rest value, stiffness, damping ratio) from mockup `FACE`.
 const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (66.0, 200.0, 0.5),
@@ -133,6 +135,7 @@ const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (1.0, 520.0, 0.95),
     (0.0, 110.0, 0.9),
     (0.0, 130.0, 0.85),
+    (0.0, 110.0, 1.0),
 ];
 
 pub type Rgb = [f32; 3];
@@ -719,6 +722,7 @@ impl Rig {
         }
         add(&mut self.face, F::Rot, o.rot, -0.5, 0.5);
         add(&mut self.face, F::Droop, o.droop, 0.0, 1.0);
+        add(&mut self.face, F::Level, o.level, 0.0, 1.0);
         if let Some((gx, gy, k)) = o.seat {
             // a seat glance replaces the scan and the lead look: exactly toward the seat
             for (key, to) in [(F::Gx, gx), (F::Gy, gy)] {
@@ -781,6 +785,12 @@ impl Rig {
             }
         }
         self.live(dt, &targets);
+        // The eyes open from the line as it lies: a level one never tilts again on the way.
+        let droop = self.face[F::Droop as usize];
+        if droop.t < droop.x && droop.x > 0.02 {
+            let level = &mut self.face[F::Level as usize];
+            level.t = level.t.max(level.x);
+        }
         for (spring, target) in self.props.iter_mut().zip(targets.props) {
             spring.t = if target.is_finite() { target } else { 0.0 };
         }

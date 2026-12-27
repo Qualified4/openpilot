@@ -48,6 +48,14 @@ pub fn ease_in(x: f32) -> f32 {
     let x = clamp(x, 0.0, 1.0);
     x * x * x
 }
+/// Breathing in: gathers pace slowly and settles at the top.
+pub fn inhale(x: f32) -> f32 {
+    ease(pow(clamp(x, 0.0, 1.0), 1.4))
+}
+/// Breathing out: lets go early, then sinks ever more slowly.
+pub fn exhale(x: f32) -> f32 {
+    ease(pow(clamp(x, 0.0, 1.0), 0.6))
+}
 pub fn back_out(x: f32) -> f32 {
     let x = clamp(x, 0.0, 1.0) - 1.0;
     let s = 1.9;

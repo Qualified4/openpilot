@@ -7,7 +7,7 @@ use super::{
         SeatGazeVariant, TapReactKind, REACT_SECS, REST_AFTER, SIGN_LANDED, SPEED_LANDED,
     },
     life::LifeCue,
-    math::{clamp, ease, exp, lerp, rnd, rnd_abs, sin, wrap},
+    math::{clamp, ease, exhale, exp, inhale, lerp, rnd, rnd_abs, sin, wrap},
     pass::{sample_pass_pose, PassMode, PassPose, Turn},
     rig::{Rgb, F, FACE_COUNT},
     scene::{Layer, Scene},
@@ -495,17 +495,22 @@ impl T {
             let lid = self.get(F::LidT).max(0.35 + 0.5 * o);
             self.set(F::LidT, lid);
             self.set(F::LidB, 0.25 * o);
-            self.head_back(o, 10.0);
+            let r = (p - a) / d;
+            self.head_back(inhale(r / 0.4), 12.0);
+            self.breathe_out(exhale((r - 0.5) / 0.38), 12.0);
         }
     }
     /// The head goes back (a yawn, a stretch, a sigh) and the eyes sag into the thin line on the way
     /// up, both by `k`: `lift` is how far the gaze rises from where it is.
     fn head_back(&mut self, k: f32, lift: f32) {
         self.set(F::Droop, k);
-        let toward = |x: &Self, key, to| lerp(x.get(key), to, k);
-        self.set(F::Ew, toward(self, F::Ew, 72.0));
-        self.set(F::LidT, toward(self, F::LidT, 0.12));
+        self.set(F::Ew, lerp(self.get(F::Ew), 72.0, k));
         self.set(F::Gy, self.get(F::Gy) - lift * k);
+    }
+    /// The breath leaves: the head comes down by `lift` and the line levels out, never bending over.
+    fn breathe_out(&mut self, k: f32, lift: f32) {
+        self.set(F::Level, k);
+        self.set(F::Gy, self.get(F::Gy) + lift * k);
     }
     fn show_num(&mut self) {
         self.set(F::Nm, 1.0);
@@ -692,11 +697,11 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.set(F::LidT, 1.0);
                 x.set(F::Bend, 1.0);
                 x.set(F::Gy, 10.0);
-            } else if p < 2.5 {
+            } else if p < 2.7 {
                 x.set(F::LidT, 0.6);
                 x.set(F::Bend, 0.4);
-                x.yawn(p, 0.9, 1.5);
-            } else if p < 3.1 {
+                x.yawn(p, 0.9, 1.8);
+            } else if p < 3.2 {
                 x.set(F::Eh, 92.0);
                 x.set(F::Ew, 56.0);
                 x.set(F::Gy, -4.0);
@@ -2085,35 +2090,29 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             format_drive_break_caption(&mut x.o.caption, ov.drive_break_mins.max(30));
             match ov.drive_break {
                 DriveBreakKind::Yawn => {
-                    if t < 0.5 {
-                        x.set(F::Ew, 70.0);
-                        x.set(F::Eh, 46.0);
-                        x.set(F::Er, 23.0);
-                        x.set(F::Gy, 5.0);
-                    } else if t < 1.9 {
-                        let k = ease((t - 0.5) / 0.6);
-                        x.set(F::Eh, 46.0);
-                        x.set(F::Er, 23.0);
-                        x.set(F::Gy, 5.0);
-                        x.head_back(k, 22.0);
-                        x.set(F::Rot, -0.03 * k);
-                        if t > 1.2 {
-                            x.on(p::SWEAT, 0.75);
-                        }
-                    } else if t < 2.4 {
-                        // hold the thin line until the closed-eye stroke has taken over
-                        x.set(F::Droop, if t < 2.02 { 1.0 } else { 0.0 });
-                        x.set(F::Ew, 72.0);
-                        x.set(F::Ln, 1.0);
-                        x.set(F::Cv, 12.0);
-                        x.set(F::Gy, 7.0);
+                    // sleepy, a slow breath in with the head back, a rest at the top, the breath out
+                    // until the line lies level, and only then the eyes open, slowly
+                    let up = inhale((t - 0.45) / 1.0);
+                    let top = ease((t - 1.35) / 0.6);
+                    let down = exhale((t - 2.05) / 1.0);
+                    let open = ease((t - 3.25) / 0.75);
+                    x.set(F::Ew, 70.0);
+                    x.set(F::Eh, lerp(46.0, 82.0, open));
+                    x.set(F::Er, lerp(23.0, 32.0, open));
+                    // it sinks a little before it rises
+                    x.set(F::Gy, 5.0 + 3.0 * ease(t / 0.45));
+                    x.head_back(up, 23.0 + 3.0 * top);
+                    x.set(F::Gy, lerp(x.get(F::Gy) + 25.0 * down, 0.0, open));
+                    // the line follows the head down
+                    x.set(F::Level, exhale((t - 2.13) / 1.0));
+                    x.set(F::Droop, up * (1.0 - open));
+                    x.set(F::Rot, -0.03 * (up - down));
+                    if (1.4..2.05).contains(&t) {
+                        x.on(p::SWEAT, 0.75);
+                    }
+                    if (2.1..2.8).contains(&t) {
                         x.on(p::PUFF, 1.0);
-                        x.o.puff_t = clamp((t - 1.9) / 0.5, 0.0, 1.0);
-                    } else {
-                        x.o.blink_scale =
-                            1.0 - pulse_window(t, 2.5, 0.2).max(pulse_window(t, 2.78, 0.2));
-                        x.set(F::Eh, 84.0);
-                        x.set(F::Er, 33.0);
+                        x.o.puff_t = clamp((t - 2.1) / 0.7, 0.0, 1.0);
                     }
                 }
                 DriveBreakKind::Cheer => {
@@ -2461,7 +2460,9 @@ fn section_bored(x: &mut T, t: f32) {
         }
         6 => {
             // fed up: a sigh with the head back
-            x.head_back(ease(q / 0.6) * ease((len - q) / 0.6), 16.0);
+            x.head_back(inhale(q / 0.9), 16.0);
+            x.breathe_out(exhale((q - len + 1.6) / 0.9), 16.0);
+            x.set(F::Droop, x.get(F::Droop) * (1.0 - ease((q - len + 0.5) / 0.5)));
         }
         _ => {}
     }

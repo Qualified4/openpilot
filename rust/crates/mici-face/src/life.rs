@@ -7,7 +7,7 @@
 //! the same face the device drew. Safety scenes (P0–P2, a big number, sleep) get no offset at all and
 //! clear every transient at once.
 use super::{
-    math::{clamp, ease, exp, sin},
+    math::{clamp, ease, exhale, exp, inhale, sin},
     scene::Scene,
 };
 use core::f32::consts::{LN_2, PI};
@@ -88,6 +88,8 @@ pub struct Offsets {
     pub rot: f32,
     /// The thin drooping line (`F::Droop`).
     pub droop: f32,
+    /// How far that line has levelled out (`F::Level`).
+    pub level: f32,
     /// The faint smile's strength: the eyes ease to the compact smiling shape.
     pub smile: f32,
     /// A seat glance: (gaze x, gaze y, strength). It replaces the gaze rather than adding to it.
@@ -130,8 +132,11 @@ impl Gesture {
     /// The longest gesture (the smile).
     const LONGEST: f32 = 2.7;
 
-    const fn secs(self) -> f32 {
+    /// A stop keeps the short yawn and sigh of its own; driving gives them a whole breath.
+    const fn secs(self, stopped: bool) -> f32 {
         match self {
+            Gesture::Yawn if !stopped => 2.7,
+            Gesture::Sigh if !stopped => 2.5,
             Gesture::None => 0.0,
             Gesture::Tilt => 1.6,
             Gesture::Yawn => 1.8,
@@ -819,7 +824,7 @@ impl Life {
         // rare idle gestures
         if self.gesture != Gesture::None {
             self.gesture_age += dt;
-            if self.gesture_age >= self.gesture.secs() {
+            if self.gesture_age >= self.gesture.secs(cue.stopped) {
                 self.last_gesture = self.gesture;
                 self.gesture = Gesture::None;
                 self.deep = 0.0;
@@ -911,11 +916,15 @@ impl Life {
             let q = 1.0 - self.peek / 0.8;
             o.gy -= 4.0 * sin(PI * q);
         }
-        let d = self.gesture.secs();
+        let d = self.gesture.secs(cue.stopped);
         let a = self.gesture_age;
         // in over 30 %, out over 40 %: a held, eased bell
         let bell = ease(a / (0.3 * d)) * ease((d - a) / (0.4 * d));
         let side = self.gesture_side;
+        // back with the head, then down again on the breath, and the eyes open from there
+        let up = inhale(a / (0.36 * d));
+        let down = exhale((a - 0.46 * d) / (0.32 * d));
+        let line = up * (1.0 - ease((a - 0.82 * d) / (0.18 * d)));
         match self.gesture {
             Gesture::None => {}
             Gesture::Tilt => {
@@ -930,8 +939,9 @@ impl Life {
                 if cue.stopped {
                     o.gy -= 3.0 * y;
                 } else {
-                    o.gy -= 13.0 * bell;
-                    o.droop += bell;
+                    o.gy -= 13.0 * (up - down);
+                    o.droop += line;
+                    o.level += down;
                 }
             }
             Gesture::Sigh => {
@@ -940,8 +950,9 @@ impl Life {
                 if cue.stopped {
                     o.gy += 3.0 * bell;
                 } else {
-                    o.gy -= 13.0 * bell;
-                    o.droop += bell;
+                    o.gy -= 13.0 * (up - down);
+                    o.droop += line;
+                    o.level += down;
                 }
             }
             Gesture::Chase => {
@@ -974,6 +985,7 @@ impl Life {
             lid_b: if cue.section { 0.0 } else { o.lid_b * g },
             rot: o.rot * g,
             droop: o.droop * g,
+            level: o.level * g,
             smile: if cue.section { 0.0 } else { o.smile * g },
             seat: o.seat.map(|(x, y, k)| (x, y, k * g)),
         }

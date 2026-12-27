@@ -45,9 +45,9 @@ export const FACE_DEMO_CATEGORIES = Object.freeze([
     id: "drive_break",
     title: "장시간 주행 문구",
     items: Object.freeze([
-      Object.freeze({ action: "drive_30m", label: "30분 주행 중", durationMs: 3600 }),
+      Object.freeze({ action: "drive_30m", label: "30분 주행 중", durationMs: 4500 }),
       Object.freeze({ action: "drive_90m", label: "1시간 30분 주행 중", durationMs: 3000 }),
-      Object.freeze({ action: "drive_yawn", label: "하품", durationMs: 3600 }),
+      Object.freeze({ action: "drive_yawn", label: "하품", durationMs: 4500 }),
       Object.freeze({ action: "drive_cheer", label: "파이팅", durationMs: 3000 }),
     ]),
   }),

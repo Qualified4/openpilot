@@ -3044,6 +3044,7 @@ impl Painter {
                 let ln = clamp(v(F::Ln), 0.0, 1.0);
                 let sketch = sketch::Sketch::new(
                     v(F::Droop) * (1.0 - e1),
+                    v(F::Level),
                     v(F::Doubt) * (1.0 - e1),
                     d,
                 );
@@ -5209,9 +5210,9 @@ mod lid_b_curve_tests {
                 });
             }
             for (scene, secs, next) in [
-                (Scene::DriveBreak, 3.4, Scene::Cruise),
-                (Scene::DriveBreak, 3.4, Scene::Fcw),
-                (Scene::DriveBreak, 3.4, Scene::Lane),
+                (Scene::DriveBreak, 4.3, Scene::Cruise),
+                (Scene::DriveBreak, 4.3, Scene::Fcw),
+                (Scene::DriveBreak, 4.3, Scene::Lane),
                 (Scene::Greeting, 3.0, Scene::Cruise),
                 (Scene::Greeting, 3.0, Scene::Fcw),
                 (Scene::Wake, 4.0, Scene::Ready),
@@ -5278,7 +5279,7 @@ mod lid_b_curve_tests {
                 player.step(0.05, &cruising());
             }
             player.rig.life.pose(gesture, 0.0, 0.0);
-            for frame in 0..180 {
+            for frame in 0..240 {
                 player.step(DT, &cruising());
                 peak = peak.max(player.rig.v(F::Droop));
                 seen.look(&mut player, || format!("{gesture:?} {frame}"));
@@ -5342,11 +5343,11 @@ mod lid_b_curve_tests {
             out.overlays.section_age = Some((from - 0.6 + now) as f32);
             player.show_demo(now, &out, Default::default(), out.t);
         });
-        play("yawn", 200, &|player, now| {
+        play("yawn", 240, &|player, now| {
             let (scene, t) = match now {
                 t if t < 0.0 => (Scene::Cruise, t + 4.0),
-                t if t < 3.4 => (Scene::DriveBreak, t),
-                t => (Scene::Cruise, t - 3.4),
+                t if t < 4.3 => (Scene::DriveBreak, t),
+                t => (Scene::Cruise, t - 4.3),
             };
             player.show_demo(now, &yawning(t as f32, scene), Default::default(), t as f32);
         });

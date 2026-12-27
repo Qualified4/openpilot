@@ -167,7 +167,7 @@ pub enum DriveBreakKind {
 impl DriveBreakKind {
     pub const fn duration(self) -> f64 {
         match self {
-            Self::Yawn => 3.4,
+            Self::Yawn => 4.3,
             Self::Cheer => 2.8,
         }
     }

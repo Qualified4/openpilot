@@ -9,19 +9,23 @@ use crate::math::{clamp, lerp};
 pub(super) struct Sketch {
     /// 0 the everyday eye, 1 the drooping line.
     droop: f32,
+    /// 0 the line falls to the outside, 1 it lies level.
+    level: f32,
     /// 0 the everyday eye, 1 the wedge (this eye is on the car's side), -1 the slit.
     doubt: f32,
 }
 
-/// How far the ends of the drooping line lie from its middle: 19 degrees.
-const DROOP_FALL: f32 = 0.175;
-const DROOP_ARCH: f32 = 0.045;
+/// How far the ends of the drooping line lie from its middle and how far it bulges, with the head
+/// back and once the breath is out. Measured on the drawings.
+const DROOP_FALL: (f32, f32) = (0.255, 0.041);
+const DROOP_ARCH: (f32, f32) = (0.065, 0.005);
 
 impl Sketch {
     /// `doubt` is negative for a car on the left, positive on the right. `side` is the eye: -1 or 1.
-    pub fn new(droop: f32, doubt: f32, side: f32) -> Self {
+    pub fn new(droop: f32, level: f32, doubt: f32, side: f32) -> Self {
         Self {
             droop: clamp(droop, 0.0, 1.0),
+            level: clamp(level, 0.0, 1.0),
             doubt: clamp(doubt * side, -1.0, 1.0),
         }
     }
@@ -32,7 +36,8 @@ impl Sketch {
 
     /// How far the outer end falls and the middle rises, for the closed-eye stroke a yawn goes on with.
     pub fn droop_line(self) -> (f32, f32) {
-        (self.droop * DROOP_FALL, self.droop * DROOP_ARCH)
+        let (fall, arch) = droop_bend(self.level);
+        (self.droop * fall, self.droop * arch)
     }
 
     /// The edges of an eye `w` wide around `cy`, moved towards the drawn ones.
@@ -42,7 +47,7 @@ impl Sketch {
         };
         let mut edges = (top, bottom);
         if self.droop > 0.0 {
-            edges = mix(edges, self.droop, droop(u));
+            edges = mix(edges, self.droop, droop(u, self.level));
         }
         if self.doubt > 0.0 {
             edges = mix(edges, self.doubt, wedge(u));
@@ -53,9 +58,17 @@ impl Sketch {
     }
 }
 
-fn droop(u: f32) -> (f32, f32) {
-    let middle = DROOP_FALL * u - DROOP_ARCH * (1.0 - u * u);
-    let half = 0.052 - 0.012 * u * u;
+fn droop_bend(level: f32) -> (f32, f32) {
+    let at = |(back, out): (f32, f32)| lerp(back, out, level);
+    (at(DROOP_FALL), at(DROOP_ARCH))
+}
+
+fn droop(u: f32, level: f32) -> (f32, f32) {
+    let (fall, arch) = droop_bend(level);
+    let middle = fall * u - arch * (1.0 - u * u);
+    // as thick across the line however steep it runs
+    let slope = 2.0 * (fall + 2.0 * arch * u);
+    let half = (0.052 - 0.012 * u * u) * (1.0 + slope * slope).sqrt();
     (
         middle - half + corner(u, 0.034),
         middle + half - corner(u, 0.034),
@@ -105,7 +118,7 @@ mod tests {
             for l in -20..=20 {
                 for i in 0..=80 {
                     let u = i as f32 / 40.0 - 1.0;
-                    let s = Sketch::new(k as f32 / 20.0, l as f32 / 20.0, 1.0);
+                    let s = Sketch::new(k as f32 / 20.0, (i % 5) as f32 / 4.0, l as f32 / 20.0, 1.0);
                     let (top, bottom) = s.blend(u, (-1.0, 1.0), 0.0, 66.0);
                     assert!(bottom - top > 0.5, "{k} {l} {u}: {top} {bottom}");
                 }
@@ -116,7 +129,7 @@ mod tests {
     /// Both eyes droop alike, a car on the other side mirrors the pair.
     #[test]
     fn sides_mirror() {
-        let at = |side, eye, u| Sketch::new(0.0, side, eye).blend(u, (-39.0, 39.0), 0.0, 66.0);
+        let at = |side, eye, u| Sketch::new(0.0, 0.0, side, eye).blend(u, (-39.0, 39.0), 0.0, 66.0);
         for u in [-1.0, -0.4, 0.3, 1.0] {
             assert_eq!(at(-1.0, -1.0, u), at(1.0, 1.0, u));
             assert_eq!(at(-1.0, 1.0, u), at(1.0, -1.0, u));
