@@ -121,8 +121,11 @@ impl Weights {
                     * (1. - smoothstep((-measured - 0.65) / 1.2));
             }
         }
-        self.jerk_factor *= (1. - severe * 0.26) * (1. - 0.3 * demand) * gain;
-        self.change_cost_factor = self.change_cost_factor.min(1. - 0.5 * lift)
+        // Following a lead, damp jerk twice as much and tie the plan to the last one half as much:
+        // less overshoot after the lead's brake. A hard-braking lead takes the extra damping away.
+        self.jerk_factor *= 2. * (1. - severe * 0.63) * (1. - 0.3 * demand) * gain;
+        self.change_cost_factor = 0.5
+            * self.change_cost_factor.min(1. - 0.5 * lift)
             * (1. - severe * 0.6)
             * (1. - 0.86 * demand);
         lift
