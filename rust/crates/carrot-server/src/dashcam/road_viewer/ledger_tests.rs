@@ -701,3 +701,58 @@ async fn ignition_during_salvage_removes_staged_file_before_job_finishes() {
     assert_eq!(std::fs::read_dir(&stage).unwrap().count(), 0);
     assert_eq!(snapshot_sources(&segment), before);
 }
+
+#[test]
+fn large_ledger_is_saved_with_few_write_calls() {
+    // Counts only this thread, so parallel tests do not disturb it.
+    fn write_calls() -> u64 {
+        std::fs::read_to_string("/proc/thread-self/io")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("syscw: "))
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("rlog.zst");
+    std::fs::write(&source, b"source").unwrap();
+    let fingerprint = source::identity(&source.metadata().unwrap()).unwrap();
+    let credentials: Credentials = serde_json::from_value(
+        json!({"url":"https://localhost","device_id":"1".repeat(32),"device_secret":"2".repeat(64)}),
+    )
+    .unwrap();
+    let path = temp.path().join("state/ledger.json");
+    let segment = format!("{ROAD}--0");
+    let names: Vec<_> = (0..5200).map(|i| format!("camera-{i}.hevc")).collect();
+
+    let store = ledger::Store::new(path.clone());
+    let calls = write_calls();
+    let started = std::time::Instant::now();
+    store
+        .record(
+            &credentials,
+            &segment,
+            names.iter().map(|name| (name.clone(), fingerprint)),
+        )
+        .unwrap();
+    let elapsed = started.elapsed();
+    let calls = write_calls() - calls;
+    let size = path.metadata().unwrap().len();
+    println!("ledger save: {size} bytes, {calls} write calls, {elapsed:?}");
+
+    assert!(size > 700_000, "{size}");
+    assert!(calls < 10, "{calls} write calls for {size} bytes");
+    // The temporary file must have become the ledger.
+    assert_eq!(
+        std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+        1
+    );
+    let saved: Json = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved["segments"][&segment].as_object().unwrap().len(),
+        names.len()
+    );
+    assert!(ledger::Store::new(path).read().matches(&credentials));
+}

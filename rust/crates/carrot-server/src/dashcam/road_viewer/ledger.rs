@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
@@ -114,7 +114,8 @@ impl Ledger {
         let parent = path.parent().expect("ledger path has a state directory");
         fs::create_dir_all(parent)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(&mut file, self)?;
+        // Writing straight to the file would make one system call per JSON token.
+        file.write_all(&serde_json::to_vec(self)?)?;
         file.as_file().sync_all()?;
         file.persist(path)?;
         File::open(parent)?.sync_all()
