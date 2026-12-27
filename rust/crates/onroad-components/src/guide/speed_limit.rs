@@ -14,6 +14,9 @@ use crate::{FittedNumber, Hold, Look, Stay, Ui, round};
 /// 이보다 오래 표지판이 없었으면 넘은 기억을 잊는다(초).
 const MEMORY: f64 = 0.5;
 
+/// C4 에는 표지판 위에 자리가 없어 `CAM`을 표지판 아래 테두리에 겹친다. 글자 크기와 기준선이다.
+const C4_CAM: (f32, f32) = (17.0, speed_limit::c4::Y + 36.0);
+
 /// 제한속도 근처에서 색이 오락가락하지 않게 넘은 상태를 붙잡는다.
 #[derive(Clone, Copy, Debug, Default)]
 struct Over {
@@ -78,6 +81,9 @@ impl SpeedLimit {
         if ui.is_c3() {
             let at = Point::new(center.x, center.y - t.radius * t.label_lift);
             self.draw_label(ui, p, shown, over, limit.camera, at);
+        } else if limit.camera {
+            let (size, y) = C4_CAM;
+            ui.badge(p, "CAM", center.x, y, Look::value(size, t.label).centered());
         }
     }
 
@@ -140,6 +146,7 @@ mod tests {
     use crate::layout::Memory;
     use crate::ui::testing::{fonts, ui};
     use model::{Device, SpeedLimits, UiSnapshot};
+    use scene::{Item, Scene};
 
     const MARGIN: f32 = speed_limit::C3.over;
 
@@ -184,6 +191,23 @@ mod tests {
             assert_eq!(limit(camera, device), Some((60, true)));
             assert_eq!(limit(SpeedLimits { camera_kph: 0.0, ..camera }, device), Some((80, false)));
             assert_eq!(limit(SpeedLimits::default(), device), None);
+        }
+    }
+
+    #[test]
+    fn only_a_camera_limit_carries_the_word() {
+        let fonts = fonts();
+        let texts = |device, camera_kph| {
+            let mut now = UiSnapshot::default();
+            now.navigation.speed_limits = SpeedLimits { camera_kph, camera_kind: 0, road_kph: 100.0 };
+            let ui = ui(&now, device, 0.0, &fonts);
+            let layout = Layout::new(&ui, &mut Memory::default());
+            let mut scene = Scene::default();
+            SpeedLimit::default().draw(&ui, &layout, &mut Painter::new(&mut scene));
+            scene.items.iter().filter(|item| matches!(item, Item::Text(_))).count()
+        };
+        for device in [Device::C3, Device::C4] {
+            assert_eq!([texts(device, 0.0), texts(device, 100.0)], [1, 2]);
         }
     }
 }

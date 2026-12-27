@@ -77,6 +77,50 @@ fn turn_guide_needs_a_turn_or_a_goal() {
 }
 
 #[test]
+fn the_stock_navigation_names_its_camera() {
+    let mut bench = Bench::driving();
+    let man = |bench: &mut Bench, camera: i32, remote: &str| {
+        bench.send(Service::CarrotMan, |e| {
+            let mut m = e.init_carrot_man();
+            m.set_n_road_limit_speed(100);
+            m.set_x_spd_type(if camera > 0 { 1 } else { -1 });
+            m.set_x_spd_limit(camera);
+            m.set_remote(remote);
+        });
+    };
+    man(&mut bench, 0, "");
+    for (limit, distance, section, school, shown) in [
+        (0.0, 0.0, false, false, 0.0),
+        (60.0, 1200.0, false, false, 60.0),
+        // 구간 안: 거리는 1 m 에 머물거나 사라진다.
+        (100.0, 1.0, true, false, 100.0),
+        (0.0, 0.0, true, false, 100.0),
+        (30.0, 50.0, false, true, 0.0),
+        (f32::NAN, 50.0, false, false, 0.0),
+    ] {
+        bench.car_state(|mut m| {
+            m.set_speed_limit(limit);
+            m.set_speed_limit_distance(distance);
+            m.set_vehicle_navi_section_active(section);
+            m.set_vehicle_navi_speed(100.0);
+            m.set_school_zone_active(school);
+        });
+        let limits = bench.next().navigation.speed_limits;
+        assert_eq!((limits.camera_kph, limits.road_kph), (shown, 100.0), "{limit} {distance} {section}");
+    }
+    // 휴대폰 내비가 이어지면 그쪽 값만 쓴다.
+    let camera = |m: &mut crate::car_capnp::car_state::Builder| {
+        m.set_speed_limit(60.0);
+        m.set_speed_limit_distance(300.0);
+    };
+    for (sent, remote, shown) in [(0, "phone", 0.0), (80, "phone", 80.0), (0, "", 60.0)] {
+        man(&mut bench, sent, remote);
+        bench.car_state(|mut m| camera(&mut m));
+        assert_eq!(bench.next().navigation.speed_limits.camera_kph, shown);
+    }
+}
+
+#[test]
 fn junction_reads_like_the_legacy_badge() {
     let mut bench = Bench::driving();
     for (kind, distance, text) in [

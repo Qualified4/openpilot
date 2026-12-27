@@ -464,6 +464,79 @@ mod tests {
     }
 
     #[test]
+    fn a_section_shows_its_camera_and_limit_all_the_way() {
+        let icons = [
+            crate::targets::p::I_CAM,
+            crate::targets::p::LIMIT,
+            crate::targets::p::I_UP,
+            crate::targets::p::I_DOWN,
+        ];
+        let shown = |s: &Signals, out: &Output| {
+            let tg = targets(out, &DAY);
+            assert_eq!(
+                tg.limit,
+                s.camera_limit.max(s.navi_posted),
+                "{:?}",
+                out.scene
+            );
+            icons.map(|prop| tg.props[prop] > 0.0)
+        };
+        // The camera distance can also be gone while the section goes on, and the car may stop.
+        let passed = Signals {
+            camera_limit: 0,
+            navi_posted: 60,
+            ..section()
+        };
+        let stopped = Signals {
+            v_ego: 0.0,
+            v_ego_cluster: 0.0,
+            standstill: true,
+            ..section()
+        };
+        for s in [section(), passed, stopped] {
+            let (mut face, _) = player(&s, 5.0);
+            for _ in 0..(20.0 / DT) as usize {
+                assert_eq!(shown(&s, &face.step(DT, &s)), [true, true, false, false]);
+            }
+        }
+        // A new average speed target rolls through the centre under the same camera.
+        let (mut face, _) = player(&section(), 5.0);
+        let moved = Signals {
+            desired_speed: section().desired_speed + 6.0,
+            ..section()
+        };
+        let mut rolled = false;
+        for _ in 0..(8.0 / DT) as usize {
+            let out = face.step(DT, &moved);
+            rolled |= out.scene == Scene::Speedup;
+            assert_eq!(shown(&moved, &out), [true, true, false, false]);
+        }
+        assert!(rolled);
+        // It leaves with the section and gives way to a warning.
+        let after = Signals {
+            section_hold: false,
+            section_active: false,
+            ..driving()
+        };
+        let tg = targets(&player_after(&section(), &after, 2.0), &DAY);
+        assert_eq!(icons.map(|prop| tg.props[prop] > 0.0), [false; 4]);
+        let warned = Signals {
+            fcw: true,
+            ..section()
+        };
+        let tg = targets(&player_after(&section(), &warned, 0.5), &DAY);
+        assert_eq!(icons.map(|prop| tg.props[prop] > 0.0), [false; 4]);
+    }
+
+    fn player_after(first: &Signals, then: &Signals, secs: f64) -> Output {
+        let (mut face, mut out) = player(first, 5.0);
+        for _ in 0..(secs / DT) as usize {
+            out = face.step(DT, then);
+        }
+        out
+    }
+
+    #[test]
     fn a_section_looks_bored_and_now_and_then_glances_aside() {
         let (mut face, out) = player(&section(), 2.0);
         assert_eq!(out.scene, Scene::Cruise);

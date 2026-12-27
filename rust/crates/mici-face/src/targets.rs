@@ -924,12 +924,17 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 if let Some(icon) = sign {
                     x.num(pal.down);
                     x.on(icon, 1.0);
-                } else if out.speed_dir > 0 {
-                    x.num(pal.ok);
-                    x.on(p::I_UP, 1.0);
                 } else {
-                    x.num(pal.down);
-                    x.on(p::I_DOWN, 1.0);
+                    let (ink, arrow) = if out.speed_dir > 0 {
+                        (pal.ok, p::I_UP)
+                    } else {
+                        (pal.down, p::I_DOWN)
+                    };
+                    x.num(ink);
+                    // Section control keeps its camera in the arrow's slot.
+                    if !s.section_active {
+                        x.on(arrow, 1.0);
+                    }
                 }
             }
         }
@@ -2183,6 +2188,21 @@ fn parking(x: &mut T, out: &Output) {
     };
 }
 
+/// Whether something already holds the top-centre icon slot.
+fn top_icon(x: &T) -> bool {
+    [
+        p::I_CAM,
+        p::I_SCHOOL,
+        p::I_BUMP,
+        p::I_TURN,
+        p::I_CURVE,
+        p::I_UP,
+        p::I_DOWN,
+    ]
+    .into_iter()
+    .any(|icon| x.o.props[icon] > 0.0)
+}
+
 /// Owner rule: section control never smiles. Whatever scene plays during it (a gaze match, a
 /// reaction, a tap), the lower lids and the blush stay down; only the cheer after it may smile.
 fn no_smile_in_section(x: &mut T, out: &Output) {
@@ -2924,22 +2944,27 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
         // carrot-man serv/tick.rs sets the school limit independently of HDA distance.
         x.o.limit = 30;
         x.on(p::LIMIT, 1.);
+    } else if s.section_active
+        && !ov.toll_icon
+        && !x.o.urgent
+        && (scene.layer() >= Layer::P3 || scene == Scene::Speedup)
+        && s.gear != Gear::Reverse
+        && scene != Scene::Hazard
+        && !top_icon(x)
+    {
+        // Between its cameras a section holds a speed without a camera scene of its own.
+        x.on(p::I_CAM, 1.);
+        x.o.limit = if s.camera_limit > 0 {
+            s.camera_limit
+        } else {
+            s.navi_posted
+        };
+        if (10..=200).contains(&x.o.limit) {
+            x.on(p::LIMIT, 1.);
+        }
     }
     x.o.arrival_mood = ov.arrival_mood;
-    if ov.toll_icon
-        && !x.o.urgent
-        && [
-            p::I_CAM,
-            p::I_SCHOOL,
-            p::I_BUMP,
-            p::I_TURN,
-            p::I_CURVE,
-            p::I_UP,
-            p::I_DOWN,
-        ]
-        .into_iter()
-        .all(|idx| x.o.props[idx] == 0.0)
-    {
+    if ov.toll_icon && !x.o.urgent && !top_icon(x) {
         x.on(p::I_TOLL, 1.0);
     }
     if s.camera_braking() || s.bump_braking() || s.school_braking() {

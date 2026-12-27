@@ -17,5 +17,6 @@ generated from `tokens.json` upstream; do not edit either by hand. These parts d
 | Part | Difference |
 |---|---|
 | `ingest` | Reads `openpilot-cereal` events the UI already decoded. Without the Parallax steering, OBD and road-camera curve speed fields, which our schema does not have. The junction label comes from `carState` and never states a side. |
+| `ingest`, `components` | The camera limit of the stock navigation comes from `carState` when `carrotMan` has none and no phone navigation is connected. The compact sign carries `CAM` on its lower edge for a camera limit. |
 | `raster` | Without the screen recorder, panel color correction and WebGL. |
 | Not ported | `app`, `platform`, `recorder`, `replay`, `webgl`: the UI process owns the display, touch and recording. |

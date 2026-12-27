@@ -30,6 +30,11 @@ pub(crate) fn update(out: &mut Navigation, frame: &Frame) {
         camera_kind: man.camera_kind,
         road_kph: man.road_kph as f32,
     };
+    // `carrotMan`의 카메라 칸은 휴대폰 내비만 채운다. 순정 내비의 카메라는 `carState`에 있다.
+    if man.camera_kph <= 0 && !external && frame.link.healthy(S::CarState) {
+        out.speed_limits.camera_kph = frame.msg.car.camera_kph;
+        out.speed_limits.camera_kind = 0;
+    }
     set_text(&mut out.road_name, road_name(man));
     junction(&mut out.junction, frame);
     turn(&mut out.turn, man);

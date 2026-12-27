@@ -47,6 +47,8 @@ pub(crate) struct CarState {
     /// 순정 내비가 알린 갈림길(1)과 합류(2), 거기까지의 거리(m)
     pub junction_kind: u8,
     pub junction_distance: f32,
+    /// 순정 내비가 알린 단속 카메라나 구간단속의 제한속도. 없으면 0
+    pub camera_kph: f32,
     /// 앞 왼쪽 · 앞 오른쪽 · 뒤 왼쪽 · 뒤 오른쪽
     pub tires: [Option<f32>; 4],
 }
@@ -76,10 +78,25 @@ impl CarState {
         self.lane_kinds = [m.get_left_lane_line().into(), m.get_right_lane_line().into()];
         self.junction_kind = m.get_vehicle_navi_junction_type();
         self.junction_distance = finite(m.get_vehicle_navi_junction_distance()).unwrap_or_default();
+        self.camera_kph = camera_kph(m);
         let tires = m.get_tpms()?;
         self.tires = [tires.get_fl(), tires.get_fr(), tires.get_rl(), tires.get_rr()].map(finite);
         Ok(())
     }
+}
+
+/// 구간 안에서는 카메라까지의 거리가 없어도 단속이 이어진다. 어린이보호구역은 카메라로 적지 않는다.
+fn camera_kph(m: car_state::Reader) -> f32 {
+    let section = m.get_vehicle_navi_section_active();
+    let limit = if m.get_speed_limit_distance() > 0.0 {
+        m.get_speed_limit()
+    } else if section {
+        m.get_vehicle_navi_speed()
+    } else {
+        0.0
+    };
+    let shown = (10.0..=200.0).contains(&limit) && (section || !m.get_school_zone_active());
+    if shown { limit } else { 0.0 }
 }
 
 const fn gear(raw: car_state::GearShifter) -> Gear {
