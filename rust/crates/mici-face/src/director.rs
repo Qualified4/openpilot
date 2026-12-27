@@ -225,6 +225,8 @@ impl Badge {
 pub struct Overlays {
     pub bsd_left: bool,
     pub bsd_right: bool,
+    /// Seconds the blind spots have been as they are: the one side taken, or both at once.
+    pub bsd_age: f32,
     /// Blinker arrows while an engaged scene plays: -1 left, 1 right.
     pub blinker: i8,
     /// Direction captured at the start of a lane manoeuvre or blocked warning.
@@ -1207,6 +1209,27 @@ impl DriveBreakState {
     }
 }
 
+/// When each side's blind spot was taken.
+#[derive(Clone, Copy, Default)]
+struct BsdWatch {
+    since: [Option<f64>; 2],
+}
+
+impl BsdWatch {
+    /// Age of the look: both sides count from the later one, and a side left over keeps its own time.
+    fn step(&mut self, now: f64, taken: [bool; 2]) -> f32 {
+        for (since, taken) in self.since.iter_mut().zip(taken) {
+            *since = taken.then(|| since.filter(|at| *at <= now).unwrap_or(now));
+        }
+        let from = self.since.into_iter().flatten().fold(f64::NEG_INFINITY, f64::max);
+        if from.is_finite() {
+            (now - from) as f32
+        } else {
+            0.0
+        }
+    }
+}
+
 /// A smaller move of the target is the same slowdown going on, so only the corner follows it.
 const NEW_TARGET_KPH: i32 = 5;
 
@@ -1417,6 +1440,7 @@ pub struct Director {
     target: Readout,
     countdown: Readout,
     bump: BumpWatch,
+    bsd: BsdWatch,
     motion: MotionEdges,
     pass: PassWatch,
     tunnel: TunnelState,
@@ -1528,6 +1552,7 @@ impl Director {
             target: Readout::default(),
             countdown: Readout::default(),
             bump: BumpWatch::new(),
+            bsd: BsdWatch::default(),
             motion: MotionEdges::default(),
             pass: PassWatch::new(),
             tunnel: TunnelState::default(),
@@ -1975,6 +2000,7 @@ impl Director {
             self.motion = MotionEdges::default();
             self.pass.reset(now);
             self.bump.reset(now);
+            self.bsd = BsdWatch::default();
             self.tunnel.reset(now);
             self.park_prox.reset();
             self.gaze.reset_holds();
@@ -2767,6 +2793,7 @@ impl Director {
         overlays.section_cheer = section_cheer;
         overlays.section_cheer_cut = section_cheer_cut;
         overlays.section_age = section_age;
+        overlays.bsd_age = self.bsd.step(now, [overlays.bsd_left, overlays.bsd_right]);
         self.prev = s;
         if s.started_time > 0.0 && s.started_time != self.variety_drive {
             self.variety_drive = s.started_time;

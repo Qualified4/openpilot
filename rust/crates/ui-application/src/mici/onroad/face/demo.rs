@@ -122,8 +122,6 @@ pub enum DemoAction {
     LaneLeft,
     LaneRight,
     PassLook,
-    BsdLeft,
-    BsdRight,
     LeadClose,
     HandsWarn,
     EyesWarn,
@@ -204,8 +202,11 @@ impl DemoAction {
             "lane_left" => Some(Self::LaneLeft),
             "lane_right" => Some(Self::LaneRight),
             "pass_look" => Some(Self::PassLook),
-            "bsd_left" => Some(Self::BsdLeft),
-            "bsd_right" => Some(Self::BsdRight),
+            "bsd_left" => Some(Self::Sequence(Sequence::Bsd(BsdDemo::Left))),
+            "bsd_right" => Some(Self::Sequence(Sequence::Bsd(BsdDemo::Right))),
+            "bsd_long_left" => Some(Self::Sequence(Sequence::Bsd(BsdDemo::LongLeft))),
+            "bsd_long_right" => Some(Self::Sequence(Sequence::Bsd(BsdDemo::LongRight))),
+            "bsd_both" => Some(Self::Sequence(Sequence::Bsd(BsdDemo::Both))),
             "lead_close" => Some(Self::LeadClose),
             "hands_warn" => Some(Self::HandsWarn),
             "eyes_warn" => Some(Self::EyesWarn),
@@ -390,8 +391,6 @@ impl DemoAction {
             | Self::CurveSlow
             | Self::LaneLeft
             | Self::LaneRight
-            | Self::BsdLeft
-            | Self::BsdRight
             | Self::LeadClose
             | Self::HandsWarn
             | Self::EyesWarn
@@ -433,6 +432,17 @@ pub enum Sequence {
     GaugeDrop,
     SetSpeedReturn,
     HardBrake,
+    Bsd(BsdDemo),
+}
+
+/// Which blind spot a car is in. The long ones start with a car that has been there for a while.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BsdDemo {
+    Left,
+    Right,
+    LongLeft,
+    LongRight,
+    Both,
 }
 
 struct DemoDrive {
@@ -446,7 +456,7 @@ impl Sequence {
         let stopped = match self {
             Self::Stop => elapsed >= SWITCH_AT,
             Self::Go | Self::DozeGo => elapsed < 2.0,
-            Self::GaugeDrop | Self::SetSpeedReturn | Self::HardBrake => false,
+            Self::GaugeDrop | Self::SetSpeedReturn | Self::HardBrake | Self::Bsd(_) => false,
             _ => true,
         };
         let mut s = Signals {
@@ -475,6 +485,12 @@ impl Sequence {
                 s.source = Source::Hda;
                 s.camera_limit = 60;
                 s.desired_speed = 60.0;
+            }
+            Self::Bsd(demo) => {
+                let long = matches!(demo, BsdDemo::LongLeft | BsdDemo::LongRight);
+                let here = elapsed >= if long { -4.5 } else { 0.0 };
+                s.left_blindspot = here && !matches!(demo, BsdDemo::Right | BsdDemo::LongRight);
+                s.right_blindspot = here && !matches!(demo, BsdDemo::Left | BsdDemo::LongLeft);
             }
             Self::HardBrake => {
                 // Brake hard behind a car, then hold the lower speed: the director breathes out.
@@ -1244,14 +1260,6 @@ impl FaceDemo {
                     mode: PASS_MODE,
                 });
                 Scene::PassLook
-            }
-            DemoAction::BsdLeft | DemoAction::BsdRight => {
-                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
-                signals.left_blindspot = cur.action == DemoAction::BsdLeft;
-                signals.right_blindspot = !signals.left_blindspot;
-                overlays.bsd_left = signals.left_blindspot;
-                overlays.bsd_right = signals.right_blindspot;
-                Scene::Bsd
             }
             DemoAction::LeadClose => {
                 cruise_at(&mut signals, &mut overlays, 60.0);

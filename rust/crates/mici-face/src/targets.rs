@@ -1,5 +1,6 @@
 //! Scene → rig targets (port of mockup.html `targets()`). Where the mockup cycles demo values (DM level,
 //! curve direction, refusal reason, calibration %, …) the real signal is used instead.
+use crate::paint::bsd::Mood;
 use super::{
     bump::JoltPose,
     director::{
@@ -269,6 +270,7 @@ pub struct Targets {
     pub chev_side: i8,
     pub allow_arrow_exit: bool,
     pub bsd: (bool, bool),
+    pub bsd_mood: Mood,
     pub wind_dir: f32,
     pub dm_n: f32,
     pub dm_m: f32,
@@ -390,6 +392,7 @@ impl Default for Targets {
             chev_side: 0,
             allow_arrow_exit: false,
             bsd: (false, false),
+            bsd_mood: Mood::default(),
             wind_dir: 0.0,
             dm_n: 0.0,
             dm_m: 0.0,
@@ -901,17 +904,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
         Scene::Bsd if !(ov.bsd_left || ov.bsd_right) => cruise(&mut x, t),
         Scene::Bsd => {
-            x.on(p::BSD, 1.0);
-            if ov.bsd_left && ov.bsd_right {
-                x.set(F::LidT, 0.38);
-                x.set(F::LidB, 0.16);
-                x.set(F::Tilt, 0.38);
-                x.set(F::Gy, -2.0);
-            } else {
-                x.set(F::Gy, -1.0);
-                x.set(F::LidT, 0.3);
-                x.set(F::Tilt, 0.12);
-            }
+            // `finish` poses the eyes, so that following a car shows the same look.
         }
         Scene::Speedup => {
             if let Some(speed) = ov.rolling_speed {
@@ -2656,6 +2649,70 @@ fn dm_gauge(x: &mut T, out: &Output, pal: &Palette) {
     }
 }
 
+/// How long a car stays beside before the face doubts it: a third of the blind spots in the drive logs.
+const BSD_DOUBT_AT: f32 = 6.0;
+/// The doubt ends here, and the look starts over with the glances.
+const BSD_CYCLE: f32 = 11.0;
+
+/// The look at a car in the blind spot on `side` (0: both), `age` seconds in. One side: glance, check
+/// ahead, glance again, then the steady watch; a car that stays gets level lids and a question mark.
+/// Both sides: left, right, left, then ahead with a bead of sweat.
+fn bsd_look(x: &mut T, side: f32, age: f32) {
+    for (key, value) in [
+        (F::Ew, 66.0),
+        (F::Eh, 78.0),
+        (F::Er, 31.0),
+        (F::Square, 1.0),
+        (F::LidT, 0.0),
+        (F::LidB, 0.0),
+        (F::Tilt, 0.0),
+        (F::Bend, 0.0),
+        (F::Gy, 0.0),
+    ] {
+        x.set(key, value);
+    }
+    // The gaze turns the head a little and slides it the rest of the way: a large turn alone
+    // would narrow the nearer eye.
+    let look = |x: &mut T, turn: f32, slide: f32| {
+        x.set(F::Gx, turn);
+        x.set(F::Sx, slide);
+    };
+    if side == 0.0 {
+        x.set(F::Ew, 60.0);
+        x.set(F::Eh, 71.0);
+        x.set(F::Er, 28.0);
+        let turn = match age {
+            t if t < 0.5 => -17.0,
+            t if t < 0.85 => 17.0,
+            t if t < 1.2 => -17.0,
+            _ => 0.0,
+        };
+        look(x, turn, 0.0);
+        x.o.bsd_mood.drop = age >= 1.35;
+        return;
+    }
+    match age % BSD_CYCLE {
+        t if t >= BSD_DOUBT_AT => {
+            let t = t - BSD_DOUBT_AT;
+            x.o.suppress_blink = true;
+            x.o.bsd_mood = Mood {
+                side,
+                lids: if t < 0.7 { 0.5 } else { 1.0 },
+                question: t >= 1.0,
+                drop: false,
+            };
+            look(x, 15.0 * side, if t < 0.7 { 12.0 } else { 24.0 } * side);
+        }
+        t if t >= 2.4 => {
+            x.set(F::Gy, -1.0);
+            x.set(F::LidT, 0.3);
+            x.set(F::Tilt, 0.12);
+        }
+        t if (0.85..1.55).contains(&t) => look(x, 0.0, 0.0),
+        _ => look(x, 16.0 * side, 20.0 * side),
+    }
+}
+
 /// Shared tail of mockup `targets()`: eGPU badge, blinker arrows, steering lean, Wi-Fi and the corner speed.
 fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
     let s = &out.signals;
@@ -2740,6 +2797,10 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
     {
         let side = i8::from(ov.bsd_right) - i8::from(ov.bsd_left);
         x.set(F::Gx, 30.0 * f32::from(side));
+        let following = scene == Scene::Lead && ov.blinker == 0 && ov.acquire == 0.0;
+        if scene == Scene::Bsd || following {
+            bsd_look(x, f32::from(side), ov.bsd_age);
+        }
     } else if s.started
         && !matches!(
             scene,

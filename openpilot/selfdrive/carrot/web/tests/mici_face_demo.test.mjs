@@ -18,7 +18,7 @@ test("face demo catalog has unique labelled actions with durations in every cate
     ["greeting", "arrival", "tap", "touch", "drive_break", "pdw", "gaze", "env", "speed", "driving",
       "stopping", "monitor", "safety", "traffic", "control", "parking", "system", "hud"]
   );
-  assert.equal(FACE_DEMO_ACTIONS.length, 113);
+  assert.equal(FACE_DEMO_ACTIONS.length, 116);
   assert.equal(new Set(FACE_DEMO_ACTIONS).size, FACE_DEMO_ACTIONS.length);
   for (const { items } of FACE_DEMO_CATEGORIES) {
     for (const item of items) {

@@ -32,7 +32,7 @@ const RECT: Rect = Rect {
     height: H,
 };
 /// Every demo button (the Carrot Web test checks `DemoAction::parse` against the page).
-const DEMOS: [&str; 113] = [
+const DEMOS: [&str; 116] = [
     "greet_morning",
     "greet_day",
     "greet_evening",
@@ -81,6 +81,9 @@ const DEMOS: [&str; 113] = [
     "pass_look",
     "bsd_left",
     "bsd_right",
+    "bsd_long_left",
+    "bsd_long_right",
+    "bsd_both",
     "lead_close",
     "hands_warn",
     "eyes_warn",
@@ -1188,6 +1191,13 @@ fn hud_demos_show_what_their_buttons_say() {
     assert_eq!(at("pass_look", 3.4).2.pass.map(|p| p.dir), Some(1));
     assert_eq!(at("bsd_left", 1.0).0.bsd, (true, false));
     assert_eq!(at("bsd_right", 1.0).0.bsd, (false, true));
+    for (action, side) in [("bsd_long_left", -1.0), ("bsd_long_right", 1.0)] {
+        assert_eq!(at(action, 0.5).0.face[F::LidT as usize], 0.3, "the steady watch");
+        let mood = at(action, 4.0).0.bsd_mood;
+        assert!(mood.question && mood.lids == 1.0 && mood.side == side);
+    }
+    let both = at("bsd_both", 3.0).0;
+    assert!(both.bsd == (true, true) && both.bsd_mood.drop);
     assert!(at("lead_close", 1.0).0.props[p::I_LEAD] > 0.0);
     assert_eq!(at("hands_warn", 3.0).0.yoke_level, 2);
     assert_eq!(at("eyes_warn", 4.0).0.caption.as_str(), "전방 주시");

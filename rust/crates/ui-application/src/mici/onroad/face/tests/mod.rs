@@ -2578,14 +2578,24 @@ fn sustained_blind_spot_owns_gaze_through_turns_side_changes_and_release() {
                 }
             );
             let t = targets(o, &DAY);
-            assert_eq!(t.face[F::Gx as usize], want);
+            let gx = t.face[F::Gx as usize];
+            // Checking ahead between glances, or looking left and right for cars on both sides, moves
+            // the gaze. It never points away from the only car.
+            if left != right {
+                let ahead = (0.85..1.55).contains(&o.overlays.bsd_age);
+                assert!(if ahead { gx == 0. } else { gx * want >= 15. * 30. });
+            } else if !left {
+                assert_eq!(gx, 0.);
+            }
             rig.update(DT as f32, o.t, t);
             if i == 0 && prev != 0. {
                 assert!((rig.v(F::Gx) - prev).abs() < 15.);
             }
         }
-        // released, plain cruising adds life's sub-pixel fixation drift (item #823)
-        let tolerance = if left || right { 0.1 } else { 0.7 };
+        let want = if left == right { 0. } else { rig.targets.face[F::Gx as usize] };
+        // released, plain cruising adds life's sub-pixel fixation drift (item #823); taken, the gaze may
+        // still be settling after a glance
+        let tolerance = 0.7;
         assert!((rig.v(F::Gx) - want).abs() < tolerance, "{}", rig.v(F::Gx));
     }
 }
@@ -2614,7 +2624,12 @@ fn blind_spot_overrides_ordinary_lead_gaze_but_yields_to_dm_and_fcw() {
         assert_eq!(o.scene, scene);
         let gx = targets(&o, &DAY).face[F::Gx as usize];
         if scene == Scene::Lead {
-            assert_eq!(gx, -30.);
+            // The same look as on a free road, 1 s in: a glance, then a check ahead.
+            let free = last(&run(&mut settled().0, &mut settled().1, b, 1.));
+            let mut want = targets(&free, &DAY).face;
+            want[F::Lead as usize] = targets(&o, &DAY).face[F::Lead as usize];
+            assert_eq!(targets(&o, &DAY).face, want);
+            assert_eq!(o.overlays.bsd_age, free.overlays.bsd_age);
         } else {
             let mut control = o;
             control.overlays.bsd_left = false;
