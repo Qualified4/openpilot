@@ -11,6 +11,11 @@ is under the OFL next to it.
 `onroad-view` is ours. It draws into a texture with the GL context raylib opened and restores
 the GL state it changed. Without GLES 3 it draws the same picture on the CPU.
 
+Later display fixes come from upstream pull request #662 (integrated there as `6bf76e6`):
+`b49fcb9`, `86494d9`, `f5cafea`, `fb0d8f7` and `6486915`. Two of its display commits are left out.
+`ea0b8a2` only moves the lead box on a C3 layout narrower than the device, and this screen is always
+C4. `0068c38` only relaxes the check of a prebuilt library, and this screen is linked into the UI.
+
 Take a later upstream change by applying the diff of the same file. `components/src/tokens.rs` is
 generated from `tokens.json` upstream; do not edit either by hand. These parts differ on purpose:
 

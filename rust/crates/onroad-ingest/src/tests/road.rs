@@ -8,6 +8,11 @@ use crate::{Brightness, Service};
 
 const X: [f32; 4] = [0.0, 10.0, 20.0, 60.0];
 
+/// 차선은 칠한 선의 가운데로 조금 옮겨 그린다.
+fn near(shown: f32, seen: f32) -> bool {
+    (shown - seen).abs() < 0.1
+}
+
 fn model(bench: &mut Bench, fill: impl FnOnce(model_data_v2::Builder)) {
     bench.send(Service::ModelV2, |e| {
         let mut m = e.init_model_v2();
@@ -35,7 +40,10 @@ fn geometry_needs_calibration_and_a_valid_car() {
     let mut bench = Bench::driving();
     model(&mut bench, |_| {});
     let road = &bench.next().road;
-    assert_eq!((road.path.len(), road.lanes[3][1].y, road.lane_probs[1]), (4, 3.0, 0.9));
+    assert_eq!((road.path.len(), road.lane_probs[1]), (4, 0.9));
+    assert!(near(road.lanes[3][1].y, 3.0));
+    // 차선의 바닥에 놓인다. 화면은 길을 카메라 높이만큼 내려 그린다.
+    assert!(road.path.iter().all(|point| (point.z + 1.22).abs() < 0.001));
     assert_eq!(road.calibration.rpy, Some([0.0, 0.01, 0.02]));
     bench.send_marked(Service::CarState, false, |e| {
         e.init_car_state();
