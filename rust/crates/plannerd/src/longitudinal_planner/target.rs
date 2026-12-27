@@ -13,7 +13,6 @@ impl LongitudinalPlanner {
         input: &Input<'_>,
         carrot: &CarrotPlanner,
         reset: bool,
-        follow: bool,
     ) -> Result<(), Error> {
         for (i, time) in TIMES[..17].iter().enumerate() {
             self.speed_trajectory[i] = interp(*time, &longitudinal_mpc::TIMES, &self.mpc.speed)?;
@@ -46,8 +45,7 @@ impl LongitudinalPlanner {
             && !reset
             && !car.gas_pressed
             && !car.brake_pressed
-            && !tesla_active
-            && !follow;
+            && !tesla_active;
         let request = preview::request(PreviewInput {
             lead_status: preview_enabled && lead.status && lead.radar && lead.radar_track_id >= 0,
             lead_acceleration: lead.a_lead_k,

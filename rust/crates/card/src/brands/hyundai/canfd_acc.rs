@@ -1,6 +1,6 @@
 use super::{
     fd_stopping::apply_stopping,
-    stopping::{CanfdStopping, OBJECT_SPEED},
+    stopping::{CanfdStopping, ENTRY_SPEED},
     wire::{boolean, get, set, values, CanWriter, Values},
     Error,
 };
@@ -31,10 +31,6 @@ pub struct AccInput {
     pub pitch_rad: f64,
     #[serde(default)]
     pub close_lead: bool,
-    /// The driver had the car long enough for this packet to be a new
-    /// engagement (`Release::engaging`).
-    #[serde(default)]
-    pub engaging: bool,
 }
 
 pub struct SccState<'a> {
@@ -65,56 +61,6 @@ pub fn jerk_limit(accel: f64, previous: f64, limits: [f64; 2]) -> f64 {
     )
 }
 
-/// Deepest aReqValue an engagement may start from, m/s2. The deepest one in 221
-/// minutes of logs started at -1.28; how the ECU takes a larger step is untested.
-pub const ENGAGE_START_LIMIT: f64 = 1.5;
-/// Released packets (50 Hz) that make the next one an engagement. A pedal or
-/// CAN flag that flickers for less keeps the ramp from 0, so the start step
-/// cannot repeat packet by packet.
-const ENGAGE_RELEASED_PACKETS: u8 = 10;
-
-/// How long the packets sent have left the acceleration to the driver.
-#[derive(Clone, Copy, Debug)]
-pub struct Release(u8);
-
-impl Default for Release {
-    fn default() -> Self {
-        Self(ENGAGE_RELEASED_PACKETS)
-    }
-}
-
-impl Release {
-    pub fn sent(&mut self, released: bool) {
-        self.0 = if released {
-            self.0.saturating_add(1)
-        } else {
-            0
-        };
-    }
-
-    /// No packet was sent: the stock camera has the car.
-    pub fn handed_over(&mut self) {
-        *self = Self::default();
-    }
-
-    pub fn engaging(self) -> bool {
-        self.0 >= ENGAGE_RELEASED_PACKETS
-    }
-}
-
-/// The aReqValue an engagement goes on from.
-///
-/// The car follows aReqValue, so a ramp from 0 lets go of braking that is
-/// already there. The start is never above 0, never deeper than the request
-/// and never deeper than `ENGAGE_START_LIMIT`: it reaches the ECU as one step.
-fn engage_value(a_ego: f64, accel: f64) -> f64 {
-    if a_ego.is_finite() && accel.is_finite() {
-        a_ego.max(accel).max(-ENGAGE_START_LIMIT).min(0.)
-    } else {
-        0.
-    }
-}
-
 /// A low-speed signal-stop CAN object, never a radar/planner observation.
 /// Returns whether the final, already-interlocked packet contains the object.
 fn apply_signal_stop_object(
@@ -135,7 +81,7 @@ fn apply_signal_stop_object(
         || state.brake_hold
         || state.parking_brake
         || !speeds.iter().all(|value| value.is_finite())
-        || speeds.iter().any(|value| value.abs() > OBJECT_SPEED)
+        || speeds.iter().any(|value| value.abs() > ENTRY_SPEED)
         || input.has_lead
     {
         return Ok(false);
@@ -154,19 +100,12 @@ fn apply_signal_stop_object(
     Ok(true)
 }
 
-pub struct CameraAcc {
-    pub frame: Option<Frame>,
-    pub value: f64,
-    /// The packet leaves the acceleration to the driver.
-    pub released: bool,
-}
-
 pub fn camera_acc(
     writer: &mut CanWriter,
     state: &SccState<'_>,
     mut controller: Option<&mut CanfdStopping>,
     input: &AccInput,
-) -> Result<CameraAcc, Error> {
+) -> Result<(Option<Frame>, f64), Error> {
     if let Some(controller) = controller.as_deref_mut() {
         controller.stop_object_active = false;
     }
@@ -174,11 +113,7 @@ pub fn camera_acc(
         if let Some(controller) = controller {
             controller.reset();
         }
-        return Ok(CameraAcc {
-            frame: None,
-            value: input.value_last,
-            released: true,
-        });
+        return Ok((None, input.value_last));
     };
     let has_controller = controller.is_some();
     let interlock = state.brake_hold || state.parking_brake;
@@ -194,12 +129,7 @@ pub fn camera_acc(
         1.
     };
     let mut accel = input.accel;
-    let last = if input.engaging && !matches!(input.carrot_cruise, 1 | 2) {
-        engage_value(state.a_ego, accel)
-    } else {
-        input.value_last
-    };
-    let mut previous = last;
+    let mut previous = input.value_last;
     match input.carrot_cruise {
         1 => {
             mode = if enabled { 4. } else { 0. };
@@ -269,12 +199,8 @@ pub fn camera_acc(
             },
         );
     }
-    let stopping_input = AccInput {
-        accel,
-        value_last: last,
-        ..*input
-    };
-    let released = apply_stopping(
+    let stopping_input = AccInput { accel, ..*input };
+    apply_stopping(
         &mut data,
         state,
         (controller.as_deref_mut(), &stopping_input, jerk_u, false),
@@ -294,11 +220,11 @@ pub fn camera_acc(
         }
         controller.stop_object_active = apply_signal_stop_object(&mut data, state, input)?;
     }
-    Ok(CameraAcc {
-        value: get(&data, "aReqValue")?,
-        frame: Some(writer.frame("SCC_CONTROL", input.bus, &data, None)?),
-        released,
-    })
+    let value = get(&data, "aReqValue")?;
+    Ok((
+        Some(writer.frame("SCC_CONTROL", input.bus, &data, None)?),
+        value,
+    ))
 }
 
 pub fn acc(

@@ -117,12 +117,6 @@ Range 400–1000 cm, step 10 cm. The code divides by 100 and uses it as the fixe
 
 It is therefore not the actual moving following distance. Its direct effect is clearest near zero speed behind a stopped lead. During longitudinal control, MPC gives gap error more weight on the final low-speed approach when that lead determines the stop. When there is no active `leadOne` but the camera model consistently associates a stationary vehicle with the E2E stop endpoint, the planner first corrects that endpoint toward the inferred vehicle position and then applies this fixed clearance. No SCC/radar object is created.
 
-When stopping behind a lead this value is the target. If the car arrives so late that meeting it would take more than about 0.9 m/s² of braking, it rolls in to as little as 60% of the setting and stops gently instead (2.1 m for 3.5 m, 2.4 m for 4.0 m). Braking to avoid a collision, for a lead that stops suddenly or cuts in, takes priority.
-
-Hyundai, Kia and Genesis cars that use the CAN-FD stopping control hand the stop to the car below about 0.2 m/s, and slow down at about 0.38 m/s² on level road until then. The car brakes harder by itself after that, so a late handover makes the final halt softer. Behind a lead that stops, the car starts braking late, presses once and eases to about 0.38 m/s² by the time it stands, so that the brake lamps stay on. It does the same at a signal with no lead ahead. Uphill it brakes harder by the share of the slope, which the car's own accelerometer measures, so the halt is firmer there. On hills steeper than about 4 degrees this would stop the car far short, so it is not used and the lamps may go out before the car stands. The car itself decides when its brake lamps light.
-
-When a lead at road speed slows down moderately and there is about a second or more of room beyond the target distance, the car first slows down lightly and uses that room. It brakes harder at once when the lead brakes hard or the room shrinks. There is no setting for this.
-
 ### `StoppingAccel` · Stopping acceleration
 
 Default `-50`, range `-100 to -50`, step `10`. `-50` means `-0.50 m/s²`; `-100` means `-1.00 m/s²`. It is used across brands when openpilot controls longitudinal motion and does not directly control stock ACC longitudinal operation.
@@ -209,28 +203,19 @@ Changes apply on the next gap-button press. If the current level is outside the 
 
 On supported HDA1 vehicles, the selected level and the speed set the distance to the lead. This applies to eligible leads with openpilot longitudinal control. The values per level are fixed and have no separate setting. The former `LeadDecelGap1`–`LeadDecelGap4` values are no longer used.
 
-The table shows the calculated distance in metres at the lead's speed with a stop distance (`StopDistanceCarrot`) of 3.5 m. On the road the car keeps about 0.5–1.0 m more, and the gap can grow further while closing in on a lead or when the lead slows. It also depends on the driving mode.
+The table shows the calculated distance in metres at the lead's speed with a stop distance (`StopDistanceCarrot`) of 3.5 m. The gap can grow further while closing in on a lead or when the lead slows. It also depends on the driving mode.
 
 | Speed | Level 1 | Level 2 | Level 3 | Level 4 |
 |---|---:|---:|---:|---:|
-| 20 km/h | 6.7 | 7.7 | 8.7 | 9.6 |
-| 40 km/h | 9.8 | 12.7 | 15.6 | 18.3 |
-| 60 km/h | 13.0 | 18.5 | 24.3 | 29.6 |
-| 80 km/h | 16.2 | 25.2 | 34.9 | 43.4 |
-| 100 km/h | 19.3 | 32.8 | 47.1 | 59.8 |
+| 20 km/h | 7.9 | 8.7 | 10.0 | 10.7 |
+| 40 km/h | 12.4 | 15.5 | 19.4 | 21.8 |
+| 60 km/h | 16.8 | 23.8 | 31.9 | 36.7 |
+| 80 km/h | 21.6 | 33.6 | 47.2 | 55.5 |
+| 100 km/h | 27.2 | 45.0 | 65.6 | 78.1 |
 
-| Level | Assumed lead braking (m/s²) | Time beyond the reaction time (s) |
-|---|---:|---:|
-| 1 | 4.00 | 0.05 |
-| 2 | 4.50 | 0.15 |
-| 3 | 5.20 | 0.25 |
-| 4 | 6.00 | 0.35 |
-
-The reaction time is 0.52 s and the car's own assumed braking is 4.0 m/s² at every level. A lower level leaves less room when the lead brakes hard. The following distance is not a safety guarantee; always be ready to brake.
+At matched speeds, level 1 uses a time gap of at least 0.80 s. Lead braking and relative speed affect the actual gap. Always be ready to brake.
 
 The removed `TFollowGap1`–`TFollowGap4` and `SpeedTFFactor` are discarded on startup. Cruise, traffic stops and the time-gap fallback use 1.10 / 1.30 / 1.45 / 1.60 s internally, plus existing driving-mode and deceleration adjustments.
-
-At level 1, the shortest gap, the car follows a lead that keeps speeding up and slowing down more smoothly instead of copying each swing. A single slowdown, firm braking and low-speed stops are answered as before. There is no separate setting.
 
 ### Target following-distance marker
 
@@ -269,7 +254,7 @@ At `TFollowDecelBoost=50`, the addition is approximately 0.03 s at -0.3 m/s², 0
 
 Uses the lead braking the driving model sees, ahead of radar. Not yet validated on Light Speed 2. Default is off (`0`).
 
-Radar predicts that mild lead braking (weaker than about -0.5 m/s²) will soon end (`aLeadTau` 1.5). When on, and the radar lead and the driving-model lead (`modelV2.leadsV3`, probability above 0.5, distance within 4 m or 15%) are the same car, the radar lead is braking and the model sees harder braking, the lead acceleration given to the MPC moves toward the model's value: from -0.6 m/s², fully at -1.2 m/s², with the braking-persistence prediction (`aLeadTau`) moved toward 0.4. While the same lead is followed, the correction comes in and goes out over up to about 0.5 s when these conditions start or stop holding. Once radar `aLeadTau` falls to 0.3 or below (radar already sees the braking), nothing changes.
+Radar predicts that mild lead braking (weaker than about -0.5 m/s²) will soon end (`aLeadTau` 1.5). When on, and the radar lead and the driving-model lead (`modelV2.leadsV3`, probability above 0.5, distance within 4 m or 15%) are the same car, the radar lead is braking and the model sees harder braking, the lead acceleration given to the MPC moves toward the model's value: from -0.6 m/s², fully at -1.2 m/s², with the braking-persistence prediction (`aLeadTau`) moved toward 0.4. Once radar `aLeadTau` falls to 0.3 or below (radar already sees the braking), nothing changes.
 
 When a lead slows gradually to a stop, the car slows a little earlier and less hard braking piles up late. Off predicts from radar only (previous behavior). Displayed and radar values and the controller input are unchanged. A change while driving applies within about 5 seconds.
 

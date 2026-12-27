@@ -17,7 +17,6 @@ pub mod publication;
 mod readiness;
 pub mod roll_ff;
 pub mod sanitize;
-mod slope;
 pub mod suspend;
 pub mod torque_neural;
 mod unified_long;

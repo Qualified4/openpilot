@@ -1,13 +1,17 @@
 use super::{
-    cost::curve_tracking,
+    cost::{curve_tracking, release_weights},
+    lead_jerk::CurrentLead,
     safety_gap::{Geometry, SafetyGap},
+    stop_gap::{stop_speed_weight, StopGapSample},
     trajectory, Input, LongitudinalMpc, MpcSource, PlannerMode, Weights, TIMES,
 };
 use crate::{
+    lead_response::{self, ResponseInput},
     solver::{Field, Statistic},
+    standstill_planning::low_speed_lead_creep_suppress,
     Error,
 };
-use openpilot_control_policy::math::{interp, maximum};
+use openpilot_control_policy::math::{interp, maximum, uphill_gravity};
 
 impl LongitudinalMpc {
     pub fn update(
@@ -59,8 +63,8 @@ impl LongitudinalMpc {
             && brake > 0.
             && self.dt > 0.;
         let safe = if enabled {
-            Some(SafetyGap::for_personality(
-                input.personality.index(),
+            Some(SafetyGap::update(
+                input.carrot.config.lead_decel[input.personality.index()],
                 self.dt,
                 brake,
                 acceleration,
@@ -77,60 +81,40 @@ impl LongitudinalMpc {
         } else {
             safe
         };
-        let cruise = self.stop_grace.cruise(
-            safety_response,
-            input.grace_radar,
-            speed,
-            stop,
-            cruise,
-            self.dt,
-        );
-        let prev_x = self.x;
-        let demand = super::engine::LongitudinalDemand {
-            mode,
-            ego_speed: speed,
-            measured_accel: input.measured_acceleration,
-            following,
-            brake,
-            stop,
-            safe,
-            safety_response,
-            lead_tuning_enabled: input.lead_tuning_enabled,
-            leads: [
-                super::engine::LeadDemand {
-                    lead: leads[0],
-                    track_frames: input.track_frames[0],
-                    trajectory: &lead0,
-                    speed0,
-                },
-                super::engine::LeadDemand {
-                    lead: leads[1],
-                    track_frames: input.track_frames[1],
-                    trajectory: &lead1,
-                    speed0: speed1,
-                },
-            ],
-            predicted_speed,
-            previous_x: &prev_x,
-            danger_factor: self.danger_factor,
-            emergency: input.emergency,
-            predecel: input.predecel,
-            reset: input.reset,
-            lane_change_active: input.carrot.lane_change_active,
-            curve_tracking: 1.,
-            following_jerk_factor: input.carrot.following.jerk_factor,
+        let cruise = self
+            .stop_grace
+            .cruise(safety_response, radar, speed, stop, cruise, self.dt);
+        let per_lead = leads.map(|lead| {
+            safe.filter(|_| lead.valid_for_tuning()).map(|gap| {
+                if safety_response {
+                    gap.for_lead(speed, lead)
+                } else {
+                    gap
+                }
+            })
+        });
+        let lead_following = if per_lead.iter().any(Option::is_some) {
+            safe.map_or(following, |gap| gap.following(speed))
+        } else {
+            following
         };
-        let env = super::engine::compute_envelope(&demand);
-        let per_lead = env.per_lead;
-        let lead_following = env.lead_following;
+        let a_lamp = -0.30 - uphill_gravity(input.pitch_rad);
         let trajectories = [lead0, lead1];
         let cost = [cost0, cost1];
         let geometry = Geometry {
             safe: per_lead,
             predicted_speed,
-            reaction: std::array::from_fn(|_node| {
+            reaction: std::array::from_fn(|node| {
                 std::array::from_fn(|index| {
-                    per_lead[index].map_or(SafetyGap::REACTION, |gap| gap.reaction)
+                    if let Some(gap) = per_lead[index].filter(|_| safety_response) {
+                        gap.stopping_reaction(
+                            predicted_speed[node],
+                            trajectories[index][node][1],
+                            acceleration,
+                        )
+                    } else {
+                        SafetyGap::REACTION
+                    }
                 })
             }),
             mode,
@@ -140,7 +124,13 @@ impl LongitudinalMpc {
             stop,
         };
         self.gap_predicted_speed = predicted_speed;
-        self.base_desired_distances = env.base_desired;
+        self.base_desired_distances = std::array::from_fn(|index| {
+            let lead_speed = [speed0, speed1][index];
+            geometry.safe[index].map_or_else(
+                || trajectory::scalar_desired_distance(speed, lead_speed, following, brake, stop),
+                |gap| gap.desired(speed, lead_speed, stop),
+            )
+        });
         self.cutin_credit.update(
             geometry.safe[0].map(|_| leads[0]),
             input.sample_ns,
@@ -183,12 +173,103 @@ impl LongitudinalMpc {
             &geometry,
             [&lead0.map(|row| row[1]), &lead1.map(|row| row[1])],
         )?;
-        let node0_lead = (obstacles.binding[0] < 2).then_some(obstacles.binding[0]);
+        self.approach.update(
+            geometry.safe[0]
+                .filter(|_| mode == PlannerMode::Acc)
+                .map(|_| leads[0]),
+            lead0[12][1],
+            speed,
+            stop,
+            self.dt,
+        );
+        let lead_index = usize::from(self.source == MpcSource::Lead1);
+        let response_lead = leads[lead_index];
+        // The response path keeps the source's 4 m default. Only the
+        // extrapolation and settle cap use the configured stop distance.
+        let response_creep = if response_lead.status {
+            low_speed_lead_creep_suppress(
+                speed,
+                response_lead.d_rel,
+                response_lead.v_lead,
+                response_lead.a_lead_k,
+                4.,
+            )
+        } else {
+            0.
+        };
+        let request = lead_response::request(ResponseInput {
+            level: input.carrot.lead_response,
+            enabled: mode == PlannerMode::Acc
+                && input.response_enabled
+                && input.track_frames[lead_index] >= 3,
+            allow_opening: input.lead_tuning_enabled && response_lead.valid_for_tuning(),
+            source: self.source,
+            lead_status: response_lead.status
+                && response_lead.radar
+                && response_lead.radar_track_id >= 0,
+            lead_acceleration: response_lead.a_lead_k * (1. - response_creep),
+            ego_acceleration: input.measured_acceleration,
+            relative_speed: response_lead.v_rel,
+            gap_margin: if response_lead.status {
+                response_lead.d_rel - self.base_desired_distances[lead_index]
+            } else {
+                -1.
+            },
+            speed_error: cruise - speed,
+        });
+        let request = self
+            .response_state
+            .update(request, self.dt, response_lead.radar_track_id)?;
+        self.response_active = request.active;
+        self.response_level = if request.active { request.level } else { 0 };
+        // Use the lead binding at the end of the actual ACC horizon, which can
+        // differ from the source selected at node zero.
         let end = &obstacles.targets[12];
-        let end_lead_weights = super::engine::compute_end_lead_weights(
-            [end[0], end[1]],
-            [leads[0].status, leads[1].status],
-            trajectory::numpy_min(&end[2..obstacles.columns]),
+        let stop_index = trajectory::argmin(&end[..2]);
+        let stop_lead = leads[stop_index];
+        let valid_stop_lead = stop_lead.valid_for_tuning();
+        if valid_stop_lead {
+            self.stop_gap
+                .select_lead((stop_index, stop_lead.radar, stop_lead.radar_track_id));
+        }
+        let obstacle_cost_factor = self.stop_gap.update(&StopGapSample {
+            enabled: mode == PlannerMode::Acc
+                && input.lead_tuning_enabled
+                && !input.reset
+                && !tesla_stop,
+            lead_status: valid_stop_lead,
+            lead_sets_stop: end[stop_index] <= trajectory::numpy_min(end) + 1e-6,
+            v_ego: speed,
+            lead_end_speed: [lead0[12][1], lead1[12][1]][stop_index],
+            gap_excess: stop_lead.d_rel - self.base_desired_distances[stop_index],
+            dt: self.dt,
+            a_lamp,
+        });
+        let lead_jerk_scale = self.lead_jerk.scale(
+            mode == PlannerMode::Acc && !input.reset && geometry.safe[0].is_some(),
+            &input.radar.lead_one,
+            std::array::from_fn(|index| {
+                leads[index].status.then(|| CurrentLead {
+                    // This frame's lead path (its aLeadK included) against the plan so far, from
+                    // now to 3 s, the same span as the predicted danger margin plus node zero.
+                    margin: TIMES
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, time)| **time < 3.)
+                        .map(|(i, _)| {
+                            let (position, ego) = if i == 0 {
+                                (0., speed)
+                            } else {
+                                (self.x[i][0], self.x[i][1])
+                            };
+                            physical[i][index]
+                                - position
+                                - geometry.danger(index, ego, self.danger_factor)
+                        })
+                        .fold(f64::INFINITY, f64::min),
+                    a_lead: leads[index].a_lead_k,
+                })
+            }),
         );
         let curve_tracking =
             if mode == PlannerMode::Acc && !input.reset && !tesla_stop && input.carrot.vision_curve
@@ -197,34 +278,37 @@ impl LongitudinalMpc {
             } else {
                 1.
             };
-        let mut demand = demand;
-        demand.curve_tracking = curve_tracking;
-        let unified = super::engine::compute_costs(
-            &demand,
-            &env,
-            super::engine::BindingContext {
-                node0_lead,
-                end_lead_weights,
-            },
-        );
-        self.response_active = unified.recovery_open > 0.05;
-        self.response_level = i32::from(self.response_active);
-        let weights = Weights {
+        let mut weights = Weights {
             previous_accel_constraint: input.previous_accel_constraint,
-            jerk_factor: unified.jerk_factor,
+            jerk_factor: input.carrot.following.jerk_factor * lead_jerk_scale,
             change_cost_starting: input.change_cost_starting,
-            change_cost_factor: unified.change_cost_factor,
-            jerk_cost_factor: unified.jerk_cost_factor,
-            obstacle_cost_factor: unified.obstacle_cost_factor,
+            change_cost_factor: request.a_change_cost_factor,
+            jerk_cost_factor: request.jerk_cost_factor,
+            obstacle_cost_factor: obstacle_cost_factor * self.approach.cost() * curve_tracking,
         };
-        self.set_plan_weights(weights, unified.stop_speed_weight, &[0.; 12])?;
-        self.apply_unified_margins(
+        // ACC clears the speed and acceleration references in obstacles().
+        // Weight those zero targets only while the corresponding lead binds.
+        let lift = if safety_response && per_lead[lead_index].is_some() {
+            let margin =
+                physical[0][lead_index] - geometry.danger(lead_index, speed, self.danger_factor);
+            weights.tune_lead(&input, lead_index, speed, acceleration, margin)
+        } else {
+            0.
+        };
+        let release = release_weights(&obstacles.binding, lead_index, cruise > speed + 0.5, lift);
+        let stop_weight =
+            if safety_response && valid_stop_lead && obstacles.binding[12] == stop_index {
+                stop_speed_weight(speed, stop, stop_lead)
+            } else {
+                0.
+            };
+        self.set_plan_weights(weights, stop_weight, &release)?;
+        let comfort_reliefs = self.gaps(
             &input,
             &geometry,
             &trajectories,
             &physical,
             &obstacles,
-            &env.comfort_margins,
             &cost_shifts,
         );
         for (index, row) in self.reference.iter_mut().enumerate() {
@@ -255,45 +339,83 @@ impl LongitudinalMpc {
         }
         self.following_time = lead_following;
         self.solve_failed = false;
-        let warning = self.run(clock)?;
-        if mode == PlannerMode::Acc {
-            self.predicted_danger_margin = 1000.;
-            let mut min_margin = f64::INFINITY;
-            for (index, lead) in leads.iter().enumerate() {
-                if !lead.status || !super::engine::lead_kinematics_finite(lead) {
-                    continue;
+        let mut warning = self.run(clock)?;
+        if comfort_reliefs.iter().flatten().any(|v| *v != 0.)
+            && self.solution_status == 0
+            && self.comfort_states.iter().any(|state| state.relief > 0.)
+        {
+            let reserve_ok = [lead0, lead1].iter().enumerate().all(|(index, lead)| {
+                if !comfort_reliefs.iter().any(|row| row[index] != 0.) {
+                    return true;
                 }
-                for (i, time) in TIMES.iter().enumerate() {
-                    if *time > 0.2 && *time < 3. {
-                        let raw_pos =
-                            super::engine::raw_lead_position(lead, &trajectories[index], i);
-                        let raw_phys =
-                            raw_pos + geometry.equivalence(index, trajectories[index][i][1]);
-                        let margin = raw_phys
-                            - self.x[i][0]
-                            - geometry.danger(index, self.x[i][1], self.danger_factor);
-                        if margin.is_finite() {
-                            min_margin = min_margin.min(margin);
-                        }
+                let gaps = std::array::from_fn(|i| lead[i][0] - self.x[i][0]);
+                let danger = std::array::from_fn(|i| {
+                    physical[i][index]
+                        - self.x[i][0]
+                        - geometry.danger(index, self.x[i][1], self.danger_factor)
+                });
+                crate::braking_gap::has_reserve(&self.speed, &gaps, &danger, &TIMES, stop)
+            });
+            if !reserve_ok {
+                for (row, relief) in self.gap_margins.iter_mut().zip(comfort_reliefs) {
+                    for i in 0..2 {
+                        row[i] += relief[i];
                     }
                 }
-            }
-            if min_margin.is_finite() {
-                self.predicted_danger_margin = min_margin;
+                for state in &mut self.comfort_states {
+                    state.relief = 0.;
+                }
+                // Admission used the preceding solution, not the just-computed trial.
+                let predicted_speed = self.gap_predicted_speed;
+                self.gap_reference(&predicted_speed, &obstacles);
+                self.displayed_gap(&input, &physical, &obstacles, &geometry, [speed0, speed1]);
+                for stage in 0..12 {
+                    self.solver
+                        .set(stage, Field::Reference, &self.reference[stage])?;
+                }
+                self.solver
+                    .set(12, Field::Reference, &self.reference[12][..5])?;
+                let trial_times = self.times;
+                warning = self.run(clock)?.or(warning);
+                for (value, trial) in self.times.iter_mut().zip(trial_times) {
+                    *value += trial;
+                }
             }
         }
-        let crashed = leads.iter().enumerate().any(|(index, lead)| {
-            lead.status
-                && lead.model_prob > 0.9
-                && super::engine::lead_kinematics_finite(lead)
-                && TIMES.iter().enumerate().any(|(i, time)| {
-                    *time < 5.
-                        && super::engine::raw_lead_position(lead, &trajectories[index], i)
+        if mode == PlannerMode::Acc {
+            self.predicted_danger_margin = 1000.;
+            if input.radar.lead_one.status {
+                let margins: Vec<_> = TIMES
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, time)| **time > 0.2 && **time < 3.)
+                    .map(|(i, _)| {
+                        physical[i][0]
                             - self.x[i][0]
-                            < 0.25
-                })
-        });
-        self.crash_count = if crashed { self.crash_count + 1 } else { 0 };
+                            - geometry.danger(0, self.x[i][1], self.danger_factor)
+                    })
+                    .collect();
+                self.predicted_danger_margin = trajectory::numpy_min(&margins);
+            }
+        }
+        if mode == PlannerMode::Acc
+            && !input.reset
+            && !self.solve_failed
+            && input.radar.lead_one.status
+            && geometry.safe[0].is_some()
+        {
+            self.lead_jerk
+                .record(self.predicted_danger_margin, &input.radar.lead_one);
+        }
+        let crashed = TIMES
+            .iter()
+            .enumerate()
+            .any(|(i, time)| *time < 5. && lead0[i][0] - self.x[i][0] < 0.25);
+        self.crash_count = if crashed && input.radar.lead_one.model_prob > 0.9 {
+            self.crash_count + 1
+        } else {
+            0
+        };
         if self.mode == PlannerMode::Blended {
             let close = |index| {
                 (0..13).any(|i| {

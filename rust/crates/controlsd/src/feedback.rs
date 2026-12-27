@@ -10,22 +10,17 @@ impl Controls {
         }
         if let Some(pose) = &input.pose {
             let rotation = openpilot_calibrationd::orientation::rotation(self.calibration);
-            let mut orientation =
-                openpilot_calibrationd::orientation::compose(pose.orientation, self.calibration);
-            self.slope.pitch = std::mem::take(&mut orientation[1]);
             self.pose = Some(Pose {
-                orientation,
+                orientation: openpilot_calibrationd::orientation::compose(
+                    pose.orientation,
+                    self.calibration,
+                ),
                 angular: std::array::from_fn(|i| {
                     rotation[0][i] * pose.angular[0]
                         + rotation[1][i] * pose.angular[1]
                         + rotation[2][i] * pose.angular[2]
                 }),
             });
-        }
-        // Poses come less often than this runs.
-        let pitch = self.slope.update(&input.car);
-        if let Some(pose) = &mut self.pose {
-            pose.orientation[1] = pitch;
         }
     }
     pub fn feedback(&mut self, input: &Inputs, command: &Command) {

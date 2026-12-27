@@ -44,8 +44,7 @@ impl CarrotPlanner {
             model_x < distance - 3.
                 && model_x < interp(first_v * 3.6, &[60., 80.], &[120., 150.])?
                 && (model_v < 3. || model_v < first_v * 0.7)
-                // A wider path on a curve needs a planned stop, not just a slower turn.
-                && (y.abs() < 5. || (model_v < 3. && y.abs() < 0.15 * model_x))
+                && y.abs() < 5.
                 && !(cruise != 0. && self.x_state == XState::E2eCruise && input.car.a_ego < -1.)
         } else {
             false
@@ -72,7 +71,7 @@ impl CarrotPlanner {
         cruise: &mut f64,
         stop: [f64; 2],
         stop_model: &mut f64,
-        (previous_traffic, stop_hold, off_hold): (TrafficState, bool, bool),
+        (previous_traffic, stop_hold): (TrafficState, bool),
         clock: &mut impl FnMut() -> f64,
     ) -> Result<(), Error> {
         let [stop_raw, stop_rl] = stop;
@@ -141,7 +140,7 @@ impl CarrotPlanner {
                                         0.1 * (hold - self.actual_stop_distance);
                                 }
                             }
-                        } else if !off_hold && stop > 10. {
+                        } else if stop > 10. {
                             self.actual_stop_distance = stop;
                         }
                         *stop_model = 0.;

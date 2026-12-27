@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use crate::{lead::Lead, radar::Radar};
 use openpilot_control_policy::math::smoothstep;
 
