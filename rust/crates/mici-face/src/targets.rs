@@ -504,7 +504,6 @@ impl T {
     /// up, both by `k`: `lift` is how far the gaze rises from where it is.
     fn head_back(&mut self, k: f32, lift: f32) {
         self.set(F::Droop, k);
-        self.set(F::Ew, lerp(self.get(F::Ew), 72.0, k));
         self.set(F::Gy, self.get(F::Gy) - lift * k);
     }
     /// The breath leaves: the head comes down by `lift` and the line levels out, never bending over.
@@ -2096,7 +2095,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                     let top = ease((t - 1.35) / 0.6);
                     let down = exhale((t - 2.05) / 1.0);
                     let open = ease((t - 3.25) / 0.75);
-                    x.set(F::Ew, 70.0);
                     x.set(F::Eh, lerp(46.0, 82.0, open));
                     x.set(F::Er, lerp(23.0, 32.0, open));
                     // it sinks a little before it rises

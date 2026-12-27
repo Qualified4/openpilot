@@ -2917,6 +2917,7 @@ impl Painter {
                 w *= psc * (1.0 - 0.12 * tg.pst);
                 h *= psc * (1.0 + 0.2 * tg.pst);
             }
+            w = lerp(w, sketch::DROOP_WIDTH, clamp(v(F::Droop), 0.0, 1.0));
             let (dw, dh) = (CW * 0.62, CAP * 0.62);
             let sq = sin(PI * e1);
             // Open below the flying digits from the first warning frame.

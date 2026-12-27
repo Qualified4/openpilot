@@ -15,6 +15,8 @@ pub(super) struct Sketch {
     doubt: f32,
 }
 
+/// Width of the drooping line: the everyday eye (66) shut, not stretched sideways.
+pub(super) const DROOP_WIDTH: f32 = 56.0;
 /// How far the ends of the drooping line lie from its middle and how far it bulges, with the head
 /// back and once the breath is out. Measured on the drawings.
 const DROOP_FALL: (f32, f32) = (0.255, 0.041);
@@ -68,10 +70,10 @@ fn droop(u: f32, level: f32) -> (f32, f32) {
     let middle = fall * u - arch * (1.0 - u * u);
     // as thick across the line however steep it runs
     let slope = 2.0 * (fall + 2.0 * arch * u);
-    let half = (0.052 - 0.012 * u * u) * (1.0 + slope * slope).sqrt();
+    let half = (0.067 - 0.015 * u * u) * (1.0 + slope * slope).sqrt();
     (
-        middle - half + corner(u, 0.034),
-        middle + half - corner(u, 0.034),
+        middle - half + corner(u, 0.044),
+        middle + half - corner(u, 0.044),
     )
 }
 
