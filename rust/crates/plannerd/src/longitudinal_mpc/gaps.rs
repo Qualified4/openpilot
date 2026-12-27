@@ -3,7 +3,7 @@ use super::{
     TIMES,
 };
 use crate::gap_recovery::{GapForecast, GapSample};
-use openpilot_control_policy::math::maximum;
+use openpilot_control_policy::math::{maximum, smoothstep};
 
 impl LongitudinalMpc {
     pub(super) fn gaps(
@@ -56,6 +56,23 @@ impl LongitudinalMpc {
                 base_tf: following,
                 stop_distance: input.carrot.config.stop_distance,
             });
+            // Reduce only the cost of closing a surplus, never the stopping constraint.
+            // Use the measured surplus for the whole horizon so a forecast error
+            // cannot create its own clearance. Keep the full margin on fast approaches.
+            let (weight, budget, taper) = if eligible && geometry.safe[index].is_some() {
+                let slack = lead.d_rel - geometry.stop - speed * following;
+                let closing = (speed - lead.v_lead).max(0.);
+                let weight = smoothstep((lead.v_lead - 14.) / 6.)
+                    * smoothstep(slack / 6.)
+                    * (1. - smoothstep(-lead.a_lead_k / 1.5));
+                (
+                    weight,
+                    (1.2 * slack.max(0.)).min(14.),
+                    1. - smoothstep((closing - 1.) / 2.),
+                )
+            } else {
+                (0., 0., 0.)
+            };
             let lead_speeds = trajectories[index].map(|row| row[1]);
             let distances =
                 std::array::from_fn(|i| trajectories[index][i][0] - predicted_distance[i]);
@@ -104,6 +121,9 @@ impl LongitudinalMpc {
             for (i, margin) in margins.into_iter().enumerate() {
                 let ego = predicted_speed[i];
                 let comfort_margin = geometry.comfort(index, ego, lead_speeds[i]);
+                let closing = (comfort_margin - 0.20 * ego).max(0.);
+                let comfort_margin =
+                    comfort_margin - weight * budget.min(closing + 0.15 * ego) * taper;
                 let approach = if index == 0 && obstacles.binding[i] == 0 {
                     self.approach.margin(
                         ego,
