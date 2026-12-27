@@ -11,7 +11,7 @@ use crate::{
     standstill_planning::low_speed_lead_creep_suppress,
     Error,
 };
-use openpilot_control_policy::math::{interp, maximum, smoothstep, uphill_gravity};
+use openpilot_control_policy::math::{interp, maximum, uphill_gravity};
 
 impl LongitudinalMpc {
     pub fn update(
@@ -295,23 +295,7 @@ impl LongitudinalMpc {
         } else {
             0.
         };
-        let mut release =
-            release_weights(&obstacles.binding, lead_index, cruise > speed + 0.5, lift);
-        // Penalize acceleration near matched speed while the lead binds.
-        // Fade the preference for coasting as clearance runs out or the lead starts slowing.
-        if safety_response && per_lead[lead_index].is_some() {
-            let slack = response_lead.d_rel - stop - speed * lead_following;
-            let coast = smoothstep((response_lead.v_lead - 16.) / 4.)
-                * smoothstep((response_lead.a_lead_k + 0.3) / 0.3)
-                * smoothstep((response_lead.v_rel + 3.) / 1.5)
-                * smoothstep((2. - response_lead.v_rel) / 1.5)
-                * smoothstep((slack + 3.) / 4.);
-            for (i, weight) in release.iter_mut().enumerate() {
-                if obstacles.binding[i] == lead_index {
-                    *weight += 65. * coast * (1. - (TIMES[i] / 3.).min(1.));
-                }
-            }
-        }
+        let release = release_weights(&obstacles.binding, lead_index, cruise > speed + 0.5, lift);
         let stop_weight =
             if safety_response && valid_stop_lead && obstacles.binding[12] == stop_index {
                 stop_speed_weight(speed, stop, stop_lead)
