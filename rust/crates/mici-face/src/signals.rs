@@ -253,7 +253,8 @@ pub struct Signals {
     pub lead_d: f32,
     pub lead_v: f32,
     pub fcw: bool,
-    /// Confirmed front light only (1 red, 2 green), never predicted trafficState.
+    /// The planner stops for a light (1 red) or reads go after such a stop (2 green). Not trafficState
+    /// alone: that guess is also red behind a stopped car.
     pub traffic: u8,
     pub set_kph: f32,
     pub lane_change: bool,

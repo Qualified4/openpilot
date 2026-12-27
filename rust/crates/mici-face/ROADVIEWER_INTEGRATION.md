@@ -135,7 +135,7 @@ let calls = face.render(&mut canvas, rect, true)?; // true = 투명 배경
 | `radar_frame` | 같은 조건에서 `radarState`를 받을 때마다 커지는 정수(받은 순번). 아니면 `null` |
 | `pass_obs` | 길이 8 배열. 아래 3.4 |
 | `fcw` | `longitudinalPlan.fcw` |
-| `traffic` | `standstill` && `car_fresh` && 계획 신선 && `!signalDetectionSuspended`일 때 `signalObservationColor`가 1 또는 2면 그 값. 신호보조 기능을 지운 뒤로 기기는 이 필드를 채우지 않아 새 로그에서는 항상 0이고, 예전 로그에서만 값이 나온다 |
+| `traffic` | 신호 정차 기억 `held`가 있어야 계산된다. `car_fresh` && 계획 신선 && `!signalDetectionSuspended`가 아니면 0이고 `held`를 지운다. 먼저 `held`를 갱신한다: `xState`가 3·5이고 `trafficState == 1`이고 `softHoldActive <= 0`이면 켜고, 이미 켜져 있으면 `xState`가 3·5이거나 `standstill` 중 2인 동안 유지한다. `held`일 때 `trafficState == 2`면 2, 아니고 `xState`가 3·5면 1, 나머지는 0. 접근 중에도 1이지만 아이콘은 `standstill`에서만 켜진다 |
 | `lane_change` | `modelV2.meta.laneChangeState`가 laneChangeStarting 또는 laneChangeFinishing |
 | `calibration`, `cal_perc` | `calStatus`: `Uncalibrated`, `Recalibrating`, `Invalid`, 그 밖 `Calibrated`; `calPerc` |
 | `dm_level` | `alertLevel`: none 0, one 1, two 2, three 3 |

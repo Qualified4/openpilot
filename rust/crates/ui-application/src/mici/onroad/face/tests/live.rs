@@ -126,6 +126,7 @@ fn manual_steering_alerts_use_the_amber_yoke_and_respect_driver_monitoring() {
 
     let mut state = State::new(&SERVICES, Default::default()).unwrap();
     let mut ui = UiState::new(&NoParams, 0.0, Default::default()).unwrap();
+    let mut light = Default::default();
     ui.started = true;
     let (mut director, mut now) = super::settled();
     let base: Vec<_> = engaged().into_iter().map(|(_, bytes)| bytes).collect();
@@ -153,7 +154,7 @@ fn manual_steering_alerts_use_the_amber_yoke_and_respect_driver_monitoring() {
             }
         });
         state.update(now, &[alert, dm, events]).unwrap();
-        let out = director.step(now, read(&ui, &state));
+        let out = director.step(now, read(&ui, &state, &mut light));
         (out, targets(&out, &DAY))
     };
 
@@ -213,6 +214,7 @@ fn receive_modes() {
     names.push("longitudinalPlan");
     let mut publisher = PubMaster::isolated(&names).expect("publish");
     let mut ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui state");
+    let mut light = Default::default();
     let mut director = Director::new();
     let mut now = 0.0;
     let mut frame = |plan: Option<Vec<u8>>| {
@@ -227,7 +229,7 @@ fn receive_modes() {
         let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).expect("input");
         ui.update(&input, &NoParams, Default::default())
             .expect("ui update");
-        let signals = read(&ui, &sub.state);
+        let signals = read(&ui, &sub.state, &mut light);
         // a reader joins each queue at its newest position, so the very first messages may be missed
         assert!(now < 1.0 || (signals.started && signals.enabled && signals.lat_active));
         let out = director.step(now, signals);
@@ -270,6 +272,7 @@ fn receive_bump() {
     names.extend(["carState", "carrotMan", "livePose"]);
     let mut publisher = PubMaster::isolated(&names).expect("publish");
     let mut ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui state");
+    let mut light = Default::default();
     let mut director = Director::new();
     let (mut now, mut mono) = (1.0, 1_000_000_000_u64);
     let mut frame = |acc_z: f32, gyro_y: f32, event_valid: bool, fields_valid: bool| {
@@ -304,7 +307,7 @@ fn receive_bump() {
         let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).expect("input");
         ui.update(&input, &NoParams, Default::default())
             .expect("ui update");
-        let signals = read(&ui, &sub.state);
+        let signals = read(&ui, &sub.state, &mut light);
         let jolt = director.step(now, signals).overlays.bump_jolt;
         (signals, jolt)
     };
@@ -336,6 +339,7 @@ fn corrupt_live_pose_does_not_drop_the_ui_frame() {
             PubMaster::isolated(&["carState", "livePose", "carrotMan"]).expect("publish");
         let mut sub = SubMaster::isolated(&SERVICES, Default::default()).expect("subscribe");
         let ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui");
+        let mut light = Default::default();
         for i in 1..=5 {
             let ns = i * 50_000_000;
             let car = message_at(ns, true, |e| e.init_car_state().set_v_ego(i as f32));
@@ -366,7 +370,7 @@ fn corrupt_live_pose_does_not_drop_the_ui_frame() {
                 },
             )
             .expect("input");
-            let signals = read(&ui, &sub.state);
+            let signals = read(&ui, &sub.state, &mut light);
             assert_eq!(signals.v_ego, i as f32);
             assert_eq!(signals.source == Source::Bump, i != 2);
             assert_eq!(signals.bump_guided_ns, (i != 2).then_some(ns));
@@ -395,6 +399,7 @@ fn hda_school_zone_reaches_the_badge_and_worried_face() {
         let mut publisher = PubMaster::isolated(&names).expect("publish");
         let mut sub = SubMaster::isolated(&SERVICES, Default::default()).expect("subscribe");
         let mut ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui");
+        let mut light = Default::default();
         let (mut director, mut now) = super::settled();
         for school in [false, true, false] {
             for (name, bytes) in &base {
@@ -422,7 +427,7 @@ fn hda_school_zone_reaches_the_badge_and_worried_face() {
             now += super::DT;
             let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).unwrap();
             ui.update(&input, &NoParams, Default::default()).unwrap();
-            let s = read(&ui, &sub.state);
+            let s = read(&ui, &sub.state, &mut light);
             let out = director.step(now, s);
             assert_eq!(out.scene, if school { Scene::School } else { Scene::Cam });
             let t = targets(&out, &DAY);
@@ -435,6 +440,140 @@ fn hda_school_zone_reaches_the_badge_and_worried_face() {
             }
         }
     });
+}
+
+/// `longitudinalPlan` bytes in, the lit icon out: 0 off, 1 red, 2 green, with the scene.
+#[test]
+fn planner_light_stop_reaches_the_traffic_light_icon() {
+    use super::super::{scene::Scene, signals::LightStop, targets::p};
+    use openpilot_messaging::state::State;
+
+    struct Frame {
+        x: i32,
+        tl: i32,
+        v: f32,
+        valid: bool,
+        suspended: bool,
+        soft: i16,
+    }
+    const RED: Frame = Frame {
+        x: 5,
+        tl: 1,
+        v: 0.,
+        valid: true,
+        suspended: false,
+        soft: 0,
+    };
+
+    let drive = |frames: &[(Frame, u32)]| -> Vec<(u8, Scene)> {
+        let mut state = State::new(&SERVICES, Default::default()).unwrap();
+        let mut ui = UiState::new(&NoParams, 0.0, Default::default()).unwrap();
+        ui.started = true;
+        let mut light = LightStop::default();
+        let (mut director, mut now) = super::settled();
+        let mut seen = Vec::new();
+        for (f, count) in frames {
+            for _ in 0..*count {
+                now += super::DT;
+                let mut batch: Vec<_> = engaged()
+                    .into_iter()
+                    .filter(|(name, _)| *name != "carState")
+                    .map(|(_, bytes)| bytes)
+                    .collect();
+                batch.push(message(true, |e| {
+                    let mut car = e.init_car_state();
+                    car.set_gear_shifter(GearShifter::Drive);
+                    car.set_can_valid(true);
+                    car.set_v_ego(f.v);
+                    car.set_standstill(f.v == 0.);
+                    car.set_soft_hold_active(f.soft);
+                }));
+                batch.push(message(f.valid, |e| {
+                    let mut plan = e.init_longitudinal_plan();
+                    plan.set_x_state(f.x);
+                    plan.set_traffic_state(f.tl);
+                    plan.set_signal_detection_suspended(f.suspended);
+                }));
+                state.update(now, &batch).unwrap();
+                let out = director.step(now, read(&ui, &state, &mut light));
+                let t = targets(&out, &DAY);
+                let lit = match (t.props[p::I_LIGHT] > 0., t.light_green) {
+                    (false, _) => 0,
+                    (true, green) => 1 + u8::from(green),
+                };
+                seen.push((lit, out.scene));
+            }
+        }
+        seen
+    };
+    let last = |frames: &[(Frame, u32)]| drive(frames).last().unwrap().0;
+
+    // approach, stop, a one-frame gap in the model's reading, green, departure
+    let seen = drive(&[
+        (Frame { x: 3, v: 8., ..RED }, 20),
+        (RED, 40),
+        (Frame { tl: 0, ..RED }, 1),
+        (RED, 20),
+        (Frame { x: 2, tl: 2, ..RED }, 10),
+        (
+            Frame {
+                x: 2,
+                tl: 2,
+                v: 2.,
+                ..RED
+            },
+            5,
+        ),
+    ]);
+    // the scene is for a standing car, so the approach keeps its own face
+    assert!(seen[..20].iter().all(|f| f.0 == 0));
+    assert!(
+        seen[25..81].iter().all(|f| *f == (1, Scene::TrafficLight)),
+        "{seen:?}"
+    );
+    assert!(
+        seen[81..91].iter().all(|f| *f == (2, Scene::TrafficLight)),
+        "{seen:?}"
+    );
+    assert_eq!(seen[95].0, 0);
+
+    // green while the planner itself keeps standing (stop-only mode, turn signal)
+    assert_eq!(last(&[(RED, 20), (Frame { tl: 2, ..RED }, 5)]), 2);
+    // a car ahead: the same red guess, but the planner follows the car
+    assert_eq!(last(&[(Frame { x: 0, ..RED }, 20)]), 0);
+    assert_eq!(last(&[(RED, 20), (Frame { x: 0, ..RED }, 20)]), 0);
+    // green without a light stop before it
+    assert_eq!(last(&[(Frame { x: 2, tl: 2, ..RED }, 20)]), 0);
+    // soft hold and a manual stop distance use the stopped state without a light
+    assert_eq!(last(&[(Frame { soft: 2, ..RED }, 20)]), 0);
+    assert_eq!(last(&[(Frame { tl: 0, ..RED }, 20)]), 0);
+    // no trust in an invalid plan or while detection is suspended
+    assert_eq!(
+        last(&[
+            (RED, 20),
+            (
+                Frame {
+                    valid: false,
+                    ..RED
+                },
+                20
+            )
+        ]),
+        0
+    );
+    assert_eq!(
+        last(&[
+            (RED, 20),
+            (
+                Frame {
+                    suspended: true,
+                    ..RED
+                },
+                20
+            )
+        ]),
+        0
+    );
 }
 
 #[test]
