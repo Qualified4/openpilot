@@ -5,8 +5,9 @@ For large viewports (`tici`/`tizi`, `BIG=1`) and `TextWindow`, the unchanged
 Widget and Button implementations remain the visual reference.
 
 For the `mici` (536×240) boot spinner, the layout uses the approved Cavin fill
-boot design ("캐빈이 채워져요"): the Cavin mark on the left (`118,118`, scale
-`1.75`) fills from bottom to top in orange (`#ffb066`–`#f4772a`) over a dark
+boot design ("캐빈이 채워져요"): the Cavin mark on the left (`118,106`, scale
+`1.75`), holding a white steering wheel arc with two orange hands that stay
+visible at every progress level, fills from bottom to top in orange (`#ffb066`–`#f4772a`) over a dark
 brown base (`#2a1a10`, stroke `#6b3d1c`) with always-visible sprout leaves,
 face plate, and mint eyes that stay closed as a rounded line (`2.4` logo units,
 ~60% gently breathing brightness) while waiting/0%, open along

@@ -8,7 +8,7 @@ use crate::{
     Error,
 };
 
-const MICI_LOGO_CENTER: Point = Point { x: 118.0, y: 118.0 };
+const MICI_LOGO_CENTER: Point = Point { x: 118.0, y: 106.0 };
 const MICI_LOGO_SCALE: f32 = 1.75;
 const MICI_CAVIN_X: f32 = 222.0;
 const MICI_CAVIN_Y: f32 = 66.0;
@@ -655,7 +655,66 @@ fn draw_mici_logo(
     }
     draw.colored_triangles(&eye_points, &eye_colors)?;
 
+    // 6. White steering wheel rim with both hands on top, batched in one draw call.
+    let mut wheel_points = Vec::with_capacity(576);
+    let mut wheel_colors = Vec::with_capacity(576);
+    push_wheel_rim(&mut wheel_points, &mut wheel_colors, center, scale);
+    for local_x in [-19.0_f32, 19.0_f32] {
+        let hand = Rect {
+            x: center.x + (local_x - 7.5) * scale,
+            y: center.y + 23.5 * scale,
+            width: 15.0 * scale,
+            height: 15.0 * scale,
+        };
+        push_rounded_gradient(
+            &mut wheel_points,
+            &mut wheel_colors,
+            hand,
+            7.5 * scale,
+            COLOR_ORANGE_TOP,
+            COLOR_ORANGE_BOT,
+            10,
+        );
+    }
+    draw.colored_triangles(&wheel_points, &wheel_colors)?;
+
     Ok(())
+}
+
+/// Pushes the upper arc of the wheel as a white round-capped stroke along
+/// `y = 29 + 6 * (x / 26)^2` in logo units, 7 units thick. The top overlaps the
+/// body so its outline does not show as a stray line above the rim.
+fn push_wheel_rim(points: &mut Vec<Point>, colors: &mut Vec<u32>, center: Point, scale: f32) {
+    const STEPS: usize = 24;
+    const HALF_SPAN: f32 = 26.0;
+    const TOP_Y: f32 = 29.0;
+    const DROP: f32 = 6.0;
+    const HALF_WIDTH: f32 = 3.5;
+
+    let edges_at = |i: usize| {
+        let u = 2.0 * i as f32 / STEPS as f32 - 1.0;
+        let (sin, cos) = (2.0 * DROP * u / HALF_SPAN).atan().sin_cos();
+        [-HALF_WIDTH, HALF_WIDTH].map(|offset| Point {
+            x: center.x + (u * HALF_SPAN - offset * sin) * scale,
+            y: center.y + (TOP_Y + DROP * u * u + offset * cos) * scale,
+        })
+    };
+    for i in 0..STEPS {
+        let [top, bottom] = edges_at(i);
+        let [next_top, next_bottom] = edges_at(i + 1);
+        points.extend([top, bottom, next_top, next_top, bottom, next_bottom]);
+        colors.extend([draw::WHITE; 6]);
+    }
+    let white = draw::WHITE.to_le_bytes();
+    for end_x in [-HALF_SPAN, HALF_SPAN] {
+        let cap = Rect {
+            x: center.x + (end_x - HALF_WIDTH) * scale,
+            y: center.y + (TOP_Y + DROP - HALF_WIDTH) * scale,
+            width: 2.0 * HALF_WIDTH * scale,
+            height: 2.0 * HALF_WIDTH * scale,
+        };
+        push_rounded_gradient(points, colors, cap, HALF_WIDTH * scale, white, white, 6);
+    }
 }
 
 fn cubic_bezier(p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), t: f32) -> (f32, f32) {
@@ -844,7 +903,7 @@ mod tests {
         texts: Vec<RecordedText>,
         textures: usize,
         scissors: Vec<Option<Rect>>,
-        triangles: usize,
+        triangles: Vec<Point>,
         rounded: Vec<Rect>,
     }
 
@@ -899,7 +958,7 @@ mod tests {
         fn colored_triangles(&mut self, points: &[Point], colors: &[u32]) -> Result<(), Error> {
             assert_eq!(points.len(), colors.len());
             assert_eq!(points.len() % 3, 0);
-            self.triangles += points.len() / 3;
+            self.triangles.extend_from_slice(points);
             Ok(())
         }
         fn border(&mut self, _rect: Rect, _roundness: f32, _color: u32) -> Result<(), Error> {
@@ -938,12 +997,12 @@ mod tests {
     }
 
     fn logo_bounds() -> Rect {
-        // Outer body + leaf envelope: x in [52, 184], y in [42, 167].
+        // Body, leaf, wheel and hand envelope: x in [52, 184], y in [30, 174].
         Rect {
             x: 52.0,
-            y: 42.0,
+            y: 30.0,
             width: 132.0,
-            height: 125.0,
+            height: 144.0,
         }
     }
 
@@ -983,11 +1042,18 @@ mod tests {
             }
 
             assert_eq!(draw.textures, 0, "mici spinner must not draw legacy green ring textures");
-            assert!(draw.triangles > 0, "mici spinner must draw Cavin logo geometry");
+            assert!(!draw.triangles.is_empty(), "mici spinner must draw Cavin logo geometry");
             assert_eq!(draw.scissors.len(), 2, "fill clip must open and close scissor");
             assert!(draw.scissors[0].is_some() && draw.scissors[1].is_none());
 
             let logo = logo_bounds();
+            for point in &draw.triangles {
+                assert!(
+                    (logo.x..=logo.x + logo.width).contains(&point.x)
+                        && (logo.y..=logo.y + logo.height).contains(&point.y),
+                    "logo geometry {point:?} leaves {logo:?}"
+                );
+            }
             for item in &draw.texts {
                 assert!(
                     item.rect.x >= 0.0 && item.rect.x + item.rect.width <= 536.0,
@@ -1117,7 +1183,7 @@ mod tests {
         spinner.set_text("Starting openpilot", cfg, &draw).unwrap();
         spinner.render(cfg, "no network", 0.05, &mut draw).unwrap();
         assert_eq!(draw.textures, 2);
-        assert_eq!(draw.triangles, 0);
+        assert!(draw.triangles.is_empty());
         assert!(draw.texts.iter().any(|t| t.text == "no network"));
     }
 
