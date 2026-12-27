@@ -61,14 +61,14 @@ impl LongitudinalMpc {
             // cannot create its own clearance. Keep the full margin on fast approaches.
             let (weight, budget, taper) = if eligible && geometry.safe[index].is_some() {
                 let slack = lead.d_rel - geometry.stop - speed * following;
-                let closing = (speed - lead.v_lead).max(0.);
+                let closing_speed = (speed - lead.v_lead).max(0.);
                 let weight = smoothstep((lead.v_lead - 14.) / 6.)
                     * smoothstep(slack / 6.)
                     * (1. - smoothstep(-lead.a_lead_k / 1.5));
                 (
                     weight,
-                    (1.2 * slack.max(0.)).min(14.),
-                    1. - smoothstep((closing - 1.) / 2.),
+                    slack.clamp(0., 14.),
+                    1. - smoothstep((closing_speed - 1.5) / 2.),
                 )
             } else {
                 (0., 0., 0.)
@@ -121,9 +121,9 @@ impl LongitudinalMpc {
             for (i, margin) in margins.into_iter().enumerate() {
                 let ego = predicted_speed[i];
                 let comfort_margin = geometry.comfort(index, ego, lead_speeds[i]);
-                let closing = (comfort_margin - 0.20 * ego).max(0.);
+                let closing_margin = (comfort_margin - 0.20 * ego).max(0.);
                 let comfort_margin =
-                    comfort_margin - weight * budget.min(closing + 0.15 * ego) * taper;
+                    comfort_margin - weight * budget.min(closing_margin + 0.15 * ego) * taper;
                 let approach = if index == 0 && obstacles.binding[i] == 0 {
                     self.approach.margin(
                         ego,

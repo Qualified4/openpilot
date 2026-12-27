@@ -298,11 +298,11 @@ impl LongitudinalMpc {
         let mut release =
             release_weights(&obstacles.binding, lead_index, cruise > speed + 0.5, lift);
         // Penalize acceleration near matched speed while the lead binds.
-        // Fade the preference for coasting as the clearance runs out or the lead brakes.
+        // Fade the preference for coasting as clearance runs out or the lead starts slowing.
         if safety_response && per_lead[lead_index].is_some() {
             let slack = response_lead.d_rel - stop - speed * lead_following;
             let coast = smoothstep((response_lead.v_lead - 16.) / 4.)
-                * smoothstep((response_lead.a_lead_k + 1.5) / 1.2)
+                * smoothstep((response_lead.a_lead_k + 0.3) / 0.3)
                 * smoothstep((response_lead.v_rel + 3.) / 1.5)
                 * smoothstep((2. - response_lead.v_rel) / 1.5)
                 * smoothstep((slack + 3.) / 4.);
