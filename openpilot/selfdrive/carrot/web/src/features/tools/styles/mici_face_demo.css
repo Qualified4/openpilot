@@ -95,11 +95,6 @@
   background: var(--nordic-raised, #26292e);
 }
 
-/* Arrival plays only at the end of a trip, so its demo leads the list. */
-.mici-face-demo__group[data-demo-group="arrival"] {
-  background: var(--nordic-tint, #e8a23426);
-}
-
 .mici-face-demo__groupTitle {
   margin: 0 0 12px;
   color: var(--nordic-text, #f3f1ec);
