@@ -33,6 +33,10 @@ fn offroad(runtime: &RuntimeState) -> bool {
     !runtime.state_unavailable && !runtime.is_onroad
 }
 
+/// Lets a test change a run's limits and keep its gauges.
+#[cfg(test)]
+type AdjustRun = Box<dyn Fn(&mut Run) + Send + Sync>;
+
 const RETRY_UNAVAILABLE: Fault = Fault("retry_unavailable");
 const SETTINGS: Fault = Fault("local_settings_error");
 const DISCONNECTED: Fault = Fault("disconnected");
@@ -60,6 +64,8 @@ pub struct Service {
     error: Mutex<Option<Fault>>,
     #[cfg(test)]
     test_client: Option<reqwest::Client>,
+    #[cfg(test)]
+    test_run: Option<AdjustRun>,
 }
 
 impl Service {
@@ -75,6 +81,8 @@ impl Service {
             error: Mutex::default(),
             #[cfg(test)]
             test_client: None,
+            #[cfg(test)]
+            test_run: None,
         })
     }
 
@@ -393,7 +401,7 @@ impl Service {
             ));
         };
         let id = job.id.clone();
-        let run = Arc::new(Run::new(
+        let run = Run::new(
             checkpoint,
             job,
             self.root.clone(),
@@ -402,7 +410,16 @@ impl Service {
             Arc::clone(&self.ledger),
             Arc::clone(&self.staging),
             read_state,
-        ));
+        );
+        #[cfg(test)]
+        let run = {
+            let mut run = run;
+            if let Some(adjust) = &self.test_run {
+                adjust(&mut run);
+            }
+            run
+        };
+        let run = Arc::new(run);
         let service = Arc::clone(self);
         let task = tokio::spawn(async move { service.run(run).await });
         control.active = Some((id.clone(), task));

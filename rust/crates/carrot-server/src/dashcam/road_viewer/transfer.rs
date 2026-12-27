@@ -1,7 +1,7 @@
 use super::{
     client::{
-        self, Cause, Credentials, Failure, Fault, Result, Session, CANCELED, INVALID, LOCAL_FILE,
-        MAX_CHUNK, STREAM,
+        self, Cause, Credentials, Failure, Fault, Result, Session, CANCELED, CONTROL_DEADLINE,
+        INVALID, LOCAL_FILE, MAX_CHUNK, STREAM,
     },
     diagnostics::{self, Diagnostics, Outcome, RecoveryGuard, Report},
     ledger::Store,
@@ -16,7 +16,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
+    fs::File,
     future::Future,
+    ops::Range,
+    os::unix::fs::FileExt,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -25,7 +28,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncSeekExt},
     sync::{oneshot, watch, OwnedSemaphorePermit, Semaphore},
     task::JoinHandle,
 };
@@ -39,6 +41,9 @@ pub(super) const PARALLEL: usize = 3;
 const PAYLOAD_MEMORY: usize = 24 * 1024 * 1024;
 /// Request deadline of a PUT in a sequential session.
 const PUT_DEADLINE: Duration = Duration::from_secs(120);
+const FINISH_DEADLINE: Duration = Duration::from_secs(180);
+/// While driving, all batches together hash one block in this time.
+const DRIVING_BLOCK_TIME: Duration = Duration::from_millis(250);
 const INITIAL_CHUNK: usize = 1024 * 1024;
 const CHUNK_TARGET: Duration = Duration::from_secs(4);
 const FIRST_SAMPLE_WAIT: Duration = Duration::from_millis(
@@ -235,6 +240,11 @@ pub struct Run {
     read_state: ReadState,
     slots: Semaphore,
     memory: Arc<Semaphore>,
+    /// Held for each block that is hashed while driving.
+    driving_hash: Semaphore,
+    pub(super) busy_limit: Duration,
+    #[cfg(test)]
+    pub(super) gauges: Arc<Gauges>,
     arbiter: lanes::Arbiter,
     recoveries: Vec<Mutex<parallel::Recovery>>,
     chunk_sizing: Mutex<ChunkSizing>,
@@ -272,6 +282,10 @@ impl Run {
             read_state,
             slots: Semaphore::new(PARALLEL),
             memory: Arc::new(Semaphore::new(PAYLOAD_MEMORY)),
+            driving_hash: Semaphore::new(1),
+            busy_limit: lanes::BUSY_LIMIT,
+            #[cfg(test)]
+            gauges: Arc::default(),
             arbiter: lanes::Arbiter::default(),
             chunk_sizing: Mutex::default(),
             first_sample: watch::channel(false).0,
@@ -459,54 +473,82 @@ impl Run {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Room for one payload, given back when the last user of its bytes is done.
-    async fn payload(&self, length: usize) -> Result<Payload> {
+    /// Reads one payload into the buffer it is sent from. Its share of the
+    /// memory is given back when the last user of the bytes is done.
+    async fn read(
+        &self,
+        file: &Arc<File>,
+        expected: Option<Fingerprint>,
+        offset: u64,
+        length: usize,
+    ) -> Result<Payload> {
         let permits = u32::try_from(length).map_err(|_| INVALID)?;
         let permit = Arc::clone(&self.memory)
             .acquire_many_owned(permits)
             .await
             .map_err(|_| CANCELED)?;
-        Ok(Payload {
+        let mut payload = Payload {
             bytes: vec![0; length],
+            #[cfg(test)]
+            _held: Gauges::hold(&self.gauges, |gauges| &gauges.payload, length),
             _permit: permit,
+        };
+        let file = Arc::clone(file);
+        tokio::task::spawn_blocking(move || {
+            file.read_exact_at(&mut payload.bytes, offset)
+                .map_err(|_| CHANGED)?;
+            parallel::unchanged(&file, expected)?;
+            Ok(payload)
         })
+        .await
+        .map_err(|_| LOCAL_FILE)?
     }
 
-    /// Repeats a request other than a PUT. `upload_busy` is waited out by the
-    /// clock and does not use up attempts.
+    /// Whether the car may be driving, for this run's limits too.
+    fn driving(&self) -> bool {
+        let driving = !self.can_salvage();
+        self.arbiter.set_onroad(driving);
+        driving
+    }
+
+    async fn wait_turn(&self, retry: &Retry, cancelable: bool) -> Result<()> {
+        let due = retry.due.unwrap_or_else(Instant::now);
+        self.pause(due.saturating_duration_since(Instant::now()), cancelable)
+            .await
+    }
+
+    /// Repeats a request other than a PUT. The request gets its deadline, cut
+    /// to what is left of the time for `upload_busy`.
     async fn control<F: Future<Output = std::result::Result<Value, Failure>>>(
         &self,
         cancelable: bool,
-        operation: impl Fn() -> F,
-    ) -> Result<Value> {
-        let mut failures = 0;
-        let mut busy = 0;
-        let mut busy_since = None;
+        deadline: Duration,
+        mut retry: Retry,
+        operation: impl Fn(Duration) -> F,
+    ) -> std::result::Result<Value, Failure> {
         loop {
-            if cancelable {
-                self.ensure_active()?;
-            }
-            let failure = match operation().await {
+            self.wait_turn(&retry, cancelable).await?;
+            let Some(deadline) = retry.deadline(deadline, self.busy_limit) else {
+                return Err(Failure::BUSY);
+            };
+            match operation(deadline).await {
                 Ok(reply) => return Ok(reply),
-                Err(failure) => failure,
-            };
-            let delay = if failure.fault == Fault("upload_busy") {
-                let since = *busy_since.get_or_insert_with(Instant::now);
-                let left = lanes::BUSY_LIMIT.saturating_sub(since.elapsed());
-                if left.is_zero() {
-                    return Err(failure.fault);
-                }
-                busy += 1;
-                lanes::busy_delay(busy - 1).min(left)
-            } else {
-                failures += 1;
-                if !failure.retriable() || failures >= RETRIES {
-                    return Err(failure.fault);
-                }
-                lanes::jitter(backoff_delay(failures - 1))
-            };
-            self.pause(delay, cancelable).await?;
+                Err(failure) => retry.failed(failure, Instant::now(), self.busy_limit)?,
+            }
         }
+    }
+
+    async fn finish(
+        &self,
+        session: &Session,
+        body: &Option<Vec<u8>>,
+        deadline: Duration,
+    ) -> std::result::Result<Value, Failure> {
+        let url = &self.credentials.url;
+        let body = body.clone();
+        session
+            .request_traced(&self.http, url, Method::POST, "/finish", body, deadline)
+            .await
     }
 
     async fn prepare(
@@ -537,15 +579,10 @@ impl Run {
             let hash = if streaming {
                 None
             } else {
-                let mut source = tokio::fs::File::from_std(source);
-                let mut digest = Sha256::new();
-                self.hash_range(
-                    &mut source,
-                    payload.files[file_index].size,
-                    &mut digest,
-                    summary.stale,
-                )
-                .await?;
+                let size = payload.files[file_index].size;
+                let digest = self
+                    .hash_range(&Arc::new(source), 0..size, Sha256::new(), summary.stale)
+                    .await?;
                 self.open_original(summary, item, Some(original))?;
                 Some(hex::encode(digest.finalize()))
             };
@@ -561,25 +598,43 @@ impl Run {
         })
     }
 
+    /// Adds a part of a file to `digest`. While driving, the batches take
+    /// turns and rest after each block, also for bytes sent long ago.
     async fn hash_range(
         &self,
-        file: &mut tokio::fs::File,
-        mut size: u64,
-        digest: &mut Sha256,
+        file: &Arc<File>,
+        range: Range<u64>,
+        mut digest: Sha256,
         stale: bool,
-    ) -> Result<()> {
-        let mut buffer = vec![0; source::BLOCK.min(size as usize)];
-        while size > 0 {
+    ) -> Result<Sha256> {
+        let mut offset = range.start;
+        while offset < range.end {
             self.check_io(stale)?;
-            let length = size.min(buffer.len() as u64) as usize;
-            file.read_exact(&mut buffer[..length])
-                .await
-                .map_err(|_| CHANGED)?;
-            digest.update(&buffer[..length]);
-            size -= length as u64;
+            let turn = if self.driving() {
+                Some(self.driving_hash.acquire().await.map_err(|_| CANCELED)?)
+            } else {
+                None
+            };
+            let length = (range.end - offset).min(source::BLOCK as u64) as usize;
+            #[cfg(test)]
+            let _held = Gauges::hold(&self.gauges, |gauges| &gauges.hashing, length);
+            let file = Arc::clone(file);
+            digest = tokio::task::spawn_blocking(move || {
+                let mut block = vec![0; length];
+                file.read_exact_at(&mut block, offset)
+                    .map_err(|_| CHANGED)?;
+                digest.update(&block);
+                Ok::<_, Fault>(digest)
+            })
+            .await
+            .map_err(|_| LOCAL_FILE)??;
+            offset += length as u64;
             self.job.update(|job| job.touch(clock()));
+            if turn.is_some() {
+                tokio::time::sleep(DRIVING_BLOCK_TIME).await;
+            }
         }
-        Ok(())
+        Ok(digest)
     }
 
     async fn admit(&self, index: usize, plan: &Plan, ahead: bool) -> Result<Value> {
@@ -589,18 +644,30 @@ impl Run {
             self.open_original(summary, item, Some(*identity))?;
         }
         let manifest = plan.manifest();
-        let begin = || async {
+        let manifest = &manifest;
+        let begin = |deadline| async move {
             self.check_io(summary.stale)?;
-            client::begin(&self.http, &self.credentials, &manifest, plan.streaming).await
+            let (http, credentials) = (&self.http, &self.credentials);
+            client::begin(http, credentials, manifest, plan.streaming, deadline).await
         };
         if ahead {
-            // Anything that may pass is left to the attempt at its turn.
-            begin().await.map_err(|failure| match failure {
-                failure if failure.retriable() => Fault("unreachable"),
-                failure => failure.fault,
+            // Anything that may pass is left to the attempts at its turn, and
+            // this one counts as the first of them.
+            begin(CONTROL_DEADLINE).await.map_err(|failure| {
+                let retry = &mut self.recovery(index).begin;
+                match retry.failed(failure, Instant::now(), self.busy_limit) {
+                    Ok(()) => Fault("unreachable"),
+                    Err(failure) => failure.fault,
+                }
             })
         } else {
-            self.control(true, begin).await
+            let retry = std::mem::take(&mut self.recovery(index).begin);
+            if retry.deadline(CONTROL_DEADLINE, self.busy_limit).is_none() {
+                // The time ran out while other batches had their turn. Like
+                // the GET after a `finish`, one request asks how it ended.
+                return Ok(begin(CONTROL_DEADLINE).await?);
+            }
+            Ok(self.control(true, CONTROL_DEADLINE, retry, begin).await?)
         }
     }
 
@@ -852,7 +919,7 @@ impl Run {
         if let Some(staged) = staged {
             source = staged.reopen()?;
         }
-        let mut file = tokio::fs::File::from_std(source);
+        let source = Arc::new(source);
         let mut digest = Sha256::new();
         let mut hashed = 0;
         let offset = self.checkpoint.batch(index).received[file_index];
@@ -868,32 +935,20 @@ impl Run {
             self.check_io(summary.stale)?;
             let offset = self.checkpoint.batch(index).received[file_index];
             if plan.streaming && hashed != offset {
-                digest = Sha256::new();
-                file.seek(std::io::SeekFrom::Start(0))
-                    .await
-                    .map_err(|_| LOCAL_FILE)?;
-                self.hash_range(&mut file, offset, &mut digest, summary.stale)
+                digest = self
+                    .hash_range(&source, 0..offset, Sha256::new(), summary.stale)
                     .await?;
                 hashed = offset;
             }
             if offset == item.size {
                 break;
             }
-            // Detect in-place mutation before sending the next chunk. The path
-            // is checked again before registration to detect replacement.
-            let meta = file.metadata().await.map_err(|_| LOCAL_FILE)?;
-            if staged.is_none() && source::identity(&meta)? != expected {
-                return Err(CHANGED);
-            }
-            file.seek(std::io::SeekFrom::Start(offset))
-                .await
-                .map_err(|_| LOCAL_FILE)?;
             let seat = self.arbiter.sequential(index).await;
             let length = (item.size - offset).min(send_size as u64) as usize;
-            let mut payload = self.payload(length).await?;
-            file.read_exact(&mut payload.bytes)
-                .await
-                .map_err(|_| CHANGED)?;
+            // Detects in-place mutation before the chunk is sent. The path is
+            // checked again before registration to detect replacement.
+            let expected = staged.is_none().then_some(expected);
+            let payload = self.read(&source, expected, offset, length).await?;
             let previous_digest = digest.clone();
             if plan.streaming {
                 digest.update(&payload.bytes);
@@ -1025,22 +1080,18 @@ impl Run {
             "notifying",
             &format!("Road Viewer: registering {}", summary.segment),
         );
-        let result = self
-            .control(true, || async {
-                self.check_io(summary.stale)?;
-                session
-                    .request_traced(
-                        &self.http,
-                        &self.credentials.url,
-                        Method::POST,
-                        "/finish",
-                        body.clone(),
-                    )
-                    .await
-            })
-            .await;
-        let result = match result {
-            Err(fault) if parallel => return self.unfinished(index, session, fault).await,
+        if parallel {
+            return self.register_parallel(index, session, body).await;
+        }
+        let finish = |deadline| async move {
+            self.check_io(summary.stale)?;
+            self.finish(session, body, deadline).await
+        };
+        let result = match self
+            .control(true, FINISH_DEADLINE, Retry::default(), finish)
+            .await
+        {
+            Err(failure) if failure.busy() => self.probe(session).await.ok_or(failure)?,
             result => result?,
         };
         validate_result(&result)?;
@@ -1253,8 +1304,101 @@ enum Sent {
     Again,
 }
 
+/// Failed attempts of one request, and since when it met `upload_busy`.
+#[derive(Clone, Copy, Default)]
+struct Retry {
+    failures: usize,
+    busy: usize,
+    busy_since: Option<Instant>,
+    due: Option<Instant>,
+}
+
+impl Retry {
+    /// The time a request that starts now may take, or `None` when the time
+    /// for `upload_busy` is up.
+    fn deadline(&self, most: Duration, busy_limit: Duration) -> Option<Duration> {
+        let left = self
+            .busy_since
+            .map_or(most, |since| busy_limit.saturating_sub(since.elapsed()));
+        (!left.is_zero()).then(|| most.min(left))
+    }
+
+    /// Sets when to try again, or returns the failure that ends it.
+    fn failed(
+        &mut self,
+        failure: Failure,
+        now: Instant,
+        busy_limit: Duration,
+    ) -> std::result::Result<(), Failure> {
+        if failure.busy() {
+            self.busy_since.get_or_insert(now);
+        } else if !failure.retriable() {
+            return Err(failure);
+        }
+        let since = self.busy_since;
+        if since.is_some_and(|since| now.duration_since(since) >= busy_limit) {
+            return Err(Failure::BUSY);
+        }
+        let delay = if failure.busy() {
+            self.busy += 1;
+            lanes::busy_delay(self.busy - 1)
+        } else {
+            self.failures += 1;
+            if self.failures >= RETRIES {
+                return Err(failure);
+            }
+            lanes::jitter(backoff_delay(self.failures - 1))
+        };
+        let end = since.map(|since| since + busy_limit);
+        self.due = Some(end.map_or(now + delay, |end| end.min(now + delay)));
+        Ok(())
+    }
+}
+
+/// What the client holds right now, and its peak and sum.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct Gauge {
+    pub now: (usize, usize),
+    pub peak: (usize, usize),
+    pub total: usize,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct Gauges {
+    pub payload: Mutex<Gauge>,
+    pub hashing: Mutex<Gauge>,
+}
+
+#[cfg(test)]
+struct Held(Arc<Gauges>, fn(&Gauges) -> &Mutex<Gauge>, usize);
+
+#[cfg(test)]
+impl Gauges {
+    fn hold(gauges: &Arc<Self>, which: fn(&Self) -> &Mutex<Gauge>, bytes: usize) -> Held {
+        let mut gauge = which(gauges).lock().unwrap();
+        gauge.now = (gauge.now.0 + 1, gauge.now.1 + bytes);
+        gauge.peak = (gauge.peak.0.max(gauge.now.0), gauge.peak.1.max(gauge.now.1));
+        gauge.total += bytes;
+        drop(gauge);
+        Held(Arc::clone(gauges), which, bytes)
+    }
+}
+
+#[cfg(test)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut gauge = (self.1)(&self.0).lock().unwrap();
+        gauge.now = (gauge.now.0 - 1, gauge.now.1 - self.2);
+    }
+}
+
 struct Payload {
+    // The bytes go before their gauge and permit.
     bytes: Vec<u8>,
+    #[cfg(test)]
+    _held: Held,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -1441,6 +1585,29 @@ mod tests {
         ));
         assert!(!*ready.borrow());
         assert!(run.checkpoint.batch(0).plan.is_none());
+    }
+
+    #[test]
+    fn a_request_gets_no_more_than_the_time_left_for_busy_answers() {
+        let limit = lanes::BUSY_LIMIT;
+        let ago = |seconds| Instant::now().checked_sub(Duration::from_secs(seconds));
+        let mut retry = Retry::default();
+        assert_eq!(
+            retry.deadline(FINISH_DEADLINE, limit),
+            Some(FINISH_DEADLINE)
+        );
+        retry
+            .failed(Failure::BUSY, ago(179).unwrap(), limit)
+            .unwrap();
+        let left = retry.deadline(FINISH_DEADLINE, limit).unwrap();
+        assert!(left <= Duration::from_secs(1), "{left:?}");
+        // Another error does not reset the clock, and past its end none counts.
+        let lost = Failure::from(Fault("unreachable"));
+        retry.failed(lost, ago(1).unwrap(), limit).unwrap();
+        let since = retry.busy_since.unwrap();
+        assert_eq!(retry.failed(lost, since + limit, limit), Err(Failure::BUSY));
+        retry.busy_since = ago(180);
+        assert_eq!(retry.deadline(FINISH_DEADLINE, limit), None);
     }
 
     #[test]

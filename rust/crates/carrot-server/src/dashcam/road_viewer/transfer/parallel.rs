@@ -2,22 +2,20 @@
 //! order, to a server that accepted `X-RV-Parallel`.
 
 use super::{
-    lanes::{Entry, Lane, Ranges, Seat, Span, Terms, Ticket, Trouble, CHUNK_LIMIT},
-    offsets, source, validate_result, Cause, Fault, Fingerprint, Plan, Result, Run, Sent, Session,
-    Staged, Summary, CANCELED, CHANGED, INVALID, LOCAL_FILE, PROGRESS_TICK, STREAM,
+    lanes::{Entry, Exhausted, Lane, Ranges, Seat, Span, Terms, Ticket, Trouble, CHUNK_LIMIT},
+    offsets, validate_result, Cause, Fault, Fingerprint, Plan, Result, Retry, Run, Sent, Session,
+    Staged, Summary, CANCELED, CHANGED, FINISH_DEADLINE, INVALID, PROGRESS_TICK, STREAM,
 };
 use crate::dashcam::road_viewer::{
-    client::Failure,
+    client::{Failure, CONTROL_DEADLINE},
     diagnostics::{self, RecoveryGuard, Report},
 };
 use futures_util::{stream::FuturesUnordered, StreamExt};
-use openpilot_dashcam_upload::worker::clock;
 use reqwest::Method;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    os::unix::fs::FileExt,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -31,6 +29,8 @@ pub(super) struct Recovery {
     resyncs: usize,
     stored: u64,
     restarted: bool,
+    /// A begin that failed ahead of its turn. Its attempts count.
+    pub begin: Retry,
 }
 
 /// The limits of a parallel session, or `None` for a sequential one.
@@ -120,7 +120,9 @@ fn verdict(failure: Failure) -> Verdict {
         ("unreachable", Cause::Timeout) => Verdict::Again(Trouble::TimedOut),
         ("unreachable" | "dns_error", _) => Verdict::Again(Trouble::Lost),
         ("invalid_response" | "upload_failed", Cause::Http(500 | 507)) => Verdict::Halt(Halt::Full),
-        ("invalid_response", Cause::Other) => Verdict::Again(Trouble::Lost),
+        ("invalid_response", Cause::Other | Cause::Http(200..=299)) => {
+            Verdict::Again(Trouble::Lost)
+        }
         _ if failure.passing() => Verdict::Again(Trouble::Lost),
         _ => Verdict::Stop(failure.fault),
     }
@@ -161,10 +163,10 @@ impl Run {
         let sizes = sources.iter().map(|source| source.size);
         let lane = self
             .arbiter
-            .enter(index, Lane::new(terms, sizes.zip(stored)));
+            .enter(index, Lane::new(terms, self.busy_limit, sizes.zip(stored)));
         self.note_stored(index, &lane);
         self.progress("uploading", &summary.segment);
-        let digests = self.digests(index, plan, &sources, &lane);
+        let digests = self.digests(index, plan, &sources);
         tokio::pin!(digests);
         let mut hashes = None;
         let mut puts = FuturesUnordered::new();
@@ -176,7 +178,7 @@ impl Run {
             changed.borrow_and_update();
             self.check_io(summary.stale)?;
             if Instant::now() >= state_due {
-                self.arbiter.set_onroad(!self.can_salvage());
+                self.driving();
                 state_due = Instant::now() + PROGRESS_TICK;
             }
             while halt.is_none() {
@@ -245,13 +247,7 @@ impl Run {
 
     /// Hashes each file once from start to end, apart from the PUTs: a chunk
     /// that is sent again, or that the server had before, changes nothing.
-    async fn digests(
-        &self,
-        index: usize,
-        plan: &Plan,
-        sources: &[Source],
-        lane: &Entry<'_>,
-    ) -> Result<Vec<String>> {
+    async fn digests(&self, index: usize, plan: &Plan, sources: &[Source]) -> Result<Vec<String>> {
         if !plan.streaming {
             return plan
                 .hashes
@@ -266,30 +262,10 @@ impl Run {
         }
         let stale = self.checkpoint.summaries[index].stale;
         let mut hashes = Vec::with_capacity(sources.len());
-        for (position, source) in sources.iter().enumerate() {
-            let mut digest = Sha256::new();
-            let mut offset = 0;
-            while offset < source.size {
-                self.check_io(stale)?;
-                // While driving, read no more than one upload connection does.
-                if self.arbiter.onroad() && offset >= lane.read(|lane| lane.prefix(position)) {
-                    tokio::time::sleep(PROGRESS_TICK).await;
-                    continue;
-                }
-                let length = (source.size - offset).min(source::BLOCK as u64);
-                let file = Arc::clone(&source.file);
-                digest = tokio::task::spawn_blocking(move || {
-                    let mut block = vec![0; length as usize];
-                    file.read_exact_at(&mut block, offset)
-                        .map_err(|_| CHANGED)?;
-                    digest.update(&block);
-                    Ok(digest)
-                })
-                .await
-                .map_err(|_| LOCAL_FILE)??;
-                offset += length;
-                self.job.update(|job| job.touch(clock()));
-            }
+        for source in sources {
+            let digest = self
+                .hash_range(&source.file, 0..source.size, Sha256::new(), stale)
+                .await?;
             unchanged(&source.file, source.expected)?;
             hashes.push(hex::encode(digest.finalize()));
         }
@@ -310,18 +286,23 @@ impl Run {
         if ticket.span.1 > source.size || length == 0 || length > CHUNK_LIMIT {
             return Err(INVALID);
         }
-        let mut payload = self.payload(length as usize).await?;
-        let (file, expected) = (Arc::clone(&source.file), source.expected);
-        let payload = tokio::task::spawn_blocking(move || {
-            file.read_exact_at(&mut payload.bytes, ticket.span.0)
-                .map_err(|_| CHANGED)?;
-            unchanged(&file, expected)?;
-            Ok(payload)
-        })
-        .await
-        .map_err(|_| LOCAL_FILE)??;
+        let payload = self
+            .read(
+                &source.file,
+                source.expected,
+                ticket.span.0,
+                length as usize,
+            )
+            .await?;
         self.check_io(stale)?;
         let start = Instant::now();
+        let mut deadline = self.arbiter.deadline(length);
+        if let Some(until) = ticket.busy_until {
+            deadline = deadline.min(until.saturating_duration_since(start));
+        }
+        if deadline.is_zero() {
+            return Err(Failure::BUSY.fault);
+        }
         let sent = session
             .put(
                 &self.http,
@@ -329,7 +310,7 @@ impl Run {
                 ticket.file,
                 ticket.span.0,
                 payload.into(),
-                self.arbiter.deadline(length),
+                deadline,
             )
             .await;
         Ok(Put {
@@ -392,8 +373,12 @@ impl Run {
                 }
                 let now = Instant::now();
                 let delay = lane.with(|lane| lane.failed(&ticket, trouble, kind, now));
-                self.diagnose(&report(kind, status, delay));
-                delay.map(|_| None).ok_or(failure.fault)
+                self.diagnose(&report(kind, status, delay.ok()));
+                match delay {
+                    Ok(_) => Ok(None),
+                    Err(Exhausted::Attempts) => Err(failure.fault),
+                    Err(Exhausted::BusyTime) => Err(Failure::BUSY.fault),
+                }
             }
             Verdict::Halt(halt) => {
                 lane.with(|lane| lane.release(&ticket));
@@ -526,55 +511,134 @@ impl Run {
         }
     }
 
-    /// Decides what follows a refused `finish` of a parallel session: the
-    /// result, `None` to send what is missing, or the error.
-    pub(super) async fn unfinished(
+    /// Registers a parallel session. Returns the result, or `None` to begin
+    /// the batch again and send what is missing.
+    pub(super) async fn register_parallel(
+        &self,
+        index: usize,
+        session: &Session,
+        body: &Option<Vec<u8>>,
+    ) -> Result<Option<Value>> {
+        let stale = self.checkpoint.summaries[index].stale;
+        let mut retry = Retry::default();
+        loop {
+            self.wait_turn(&retry, true).await?;
+            self.check_io(stale)?;
+            let Some(deadline) = retry.deadline(FINISH_DEADLINE, self.busy_limit) else {
+                return self
+                    .probe(session)
+                    .await
+                    .map(Some)
+                    .ok_or(Failure::BUSY.fault);
+            };
+            let failure = match self.finish(session, body, deadline).await {
+                Ok(result) => {
+                    validate_result(&result)?;
+                    return Ok(Some(result));
+                }
+                Err(failure) => failure,
+            };
+            let failure = if failure.unanswered() {
+                // The session may be registered by now.
+                let Some(deadline) = retry.deadline(CONTROL_DEADLINE, self.busy_limit) else {
+                    continue;
+                };
+                let asked = session
+                    .request_traced(
+                        &self.http,
+                        &self.credentials.url,
+                        Method::GET,
+                        "",
+                        None,
+                        deadline,
+                    )
+                    .await;
+                match asked {
+                    Ok(reply) if reply["state"] == "completed" => {
+                        validate_result(&reply["result"])?;
+                        return Ok(Some(reply["result"].clone()));
+                    }
+                    Err(asked) if asked.busy() || !asked.retriable() => asked,
+                    _ => failure,
+                }
+            } else {
+                failure
+            };
+            match (failure.fault.0, failure.cause) {
+                ("invalid_upload_token" | "incomplete_upload" | "session_not_found", _) => {
+                    self.resync(index, failure.fault).await?;
+                    return Ok(None);
+                }
+                ("checksum_mismatch", Cause::Http(422)) => {
+                    return self.mismatched(index, session, failure.fault).await;
+                }
+                ("session_expired", _) => {
+                    self.restart(index, failure.fault)?;
+                    return Ok(None);
+                }
+                _ => {}
+            }
+            if let Err(failure) = retry.failed(failure, Instant::now(), self.busy_limit) {
+                if failure.busy() {
+                    return self.probe(session).await.map(Some).ok_or(failure.fault);
+                }
+                return Err(failure.fault);
+            }
+        }
+    }
+
+    /// After a 422. The refused session is gone, unless the hashes
+    /// contradicted the manifest: then it is still there and has to go.
+    async fn mismatched(
         &self,
         index: usize,
         session: &Session,
         fault: Fault,
     ) -> Result<Option<Value>> {
-        match fault.0 {
-            "upload_busy" => match self.probe(session).await {
-                Some(receipt) => return Ok(Some(receipt)),
-                None => return Err(fault),
-            },
-            "invalid_upload_token" | "incomplete_upload" | "session_not_found" => {
-                self.resync(index, fault).await?;
-            }
-            "checksum_mismatch" => {
-                // A refused session is gone, unless the hashes contradicted
-                // the manifest: then it is still there and has to go.
-                match self.status(session).await {
-                    Ok(reply) if reply["state"] == "completed" => {
+        let mut session = session.clone();
+        loop {
+            let asked = match self.status(&session).await {
+                Ok(reply) if reply["state"] == "completed" => {
+                    validate_result(&reply["result"])?;
+                    return Ok(Some(reply["result"].clone()));
+                }
+                Ok(_) => self.discard(&session, true).await,
+                Err(error) => Err(error),
+            };
+            match asked {
+                Ok(Some(receipt)) => return Ok(Some(receipt)),
+                Ok(None) | Err(Fault("session_not_found" | "session_expired")) => break,
+                Err(error @ Fault("invalid_upload_token")) => {
+                    // Only a new token can tell what became of the session.
+                    self.resync(index, error).await?;
+                    let plan = self.checkpoint.batch(index).plan.clone().ok_or(INVALID)?;
+                    let reply = self.admit(index, &plan, false).await?;
+                    if reply["state"] == "completed" {
                         validate_result(&reply["result"])?;
                         return Ok(Some(reply["result"].clone()));
                     }
-                    Ok(_) => {
-                        if let Some(receipt) = self.discard(session, true).await? {
-                            return Ok(Some(receipt));
-                        }
-                    }
-                    Err(Fault("session_not_found" | "session_expired")) => {}
-                    Err(error) => return Err(error),
+                    session = Session::parse(reply)?;
+                    self.checkpoint.batch(index).session = Some(session.clone());
                 }
-                self.restart(index, fault)?;
+                Err(error) => return Err(error),
             }
-            "session_expired" => self.restart(index, fault)?,
-            _ => return Err(fault),
         }
+        self.restart(index, fault)?;
         Ok(None)
     }
 
     pub(super) async fn status(&self, session: &Session) -> Result<Value> {
-        self.control(true, || {
-            session.request_traced(&self.http, &self.credentials.url, Method::GET, "", None)
-        })
-        .await
+        let ask = |deadline| {
+            let url = &self.credentials.url;
+            session.request_traced(&self.http, url, Method::GET, "", None, deadline)
+        };
+        Ok(self
+            .control(true, CONTROL_DEADLINE, Retry::default(), ask)
+            .await?)
     }
 
     /// The result of a session that is registered already, asked once.
-    async fn probe(&self, session: &Session) -> Option<Value> {
+    pub(super) async fn probe(&self, session: &Session) -> Option<Value> {
         let reply = session
             .request(&self.http, &self.credentials.url, Method::GET, "", None)
             .await
@@ -590,12 +654,14 @@ impl Run {
         session: &Session,
         cancelable: bool,
     ) -> Result<Option<Value>> {
+        let delete = |deadline| {
+            let url = &self.credentials.url;
+            session.request_traced(&self.http, url, Method::DELETE, "", None, deadline)
+        };
         let reply = self
-            .control(cancelable, || {
-                session.request_traced(&self.http, &self.credentials.url, Method::DELETE, "", None)
-            })
+            .control(cancelable, CONTROL_DEADLINE, Retry::default(), delete)
             .await;
-        match reply {
+        match reply.map_err(Fault::from) {
             Ok(reply) if reply["state"] == "completed" => {
                 validate_result(&reply["result"])?;
                 Ok(Some(reply["result"].clone()))
@@ -621,9 +687,9 @@ impl Run {
     }
 }
 
-fn unchanged(file: &File, expected: Option<Fingerprint>) -> Result<()> {
+pub(super) fn unchanged(file: &File, expected: Option<Fingerprint>) -> Result<()> {
     match expected {
-        Some(expected) if source::fingerprint(file)? != expected => Err(CHANGED),
+        Some(expected) if super::source::fingerprint(file)? != expected => Err(CHANGED),
         _ => Ok(()),
     }
 }

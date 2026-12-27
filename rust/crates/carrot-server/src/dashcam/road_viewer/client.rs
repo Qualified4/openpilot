@@ -13,6 +13,8 @@ use url::Url;
 
 pub const MAX_CHUNK: usize = 8 * 1024 * 1024;
 pub const STREAM: &str = "sha256-stream";
+/// Deadline of any request but a PUT and `finish`.
+pub const CONTROL_DEADLINE: Duration = Duration::from_secs(45);
 const UPLOADS: &str = "/api/device/uploads";
 const ERRORS: &str = "device_limit_reached invalid_pairing_code pairing_rate_limited invalid_pairing_request
 invalid_authentication invalid_signature invalid_device stale_timestamp nonce_replayed
@@ -209,7 +211,30 @@ impl From<Fault> for Failure {
     }
 }
 
+impl From<Failure> for Fault {
+    fn from(failure: Failure) -> Self {
+        failure.fault
+    }
+}
+
 impl Failure {
+    /// The time for `upload_busy` answers is up.
+    pub const BUSY: Self = Self {
+        fault: Fault("upload_busy"),
+        cause: Cause::Http(409),
+    };
+
+    pub fn busy(self) -> bool {
+        self.fault == Self::BUSY.fault
+    }
+
+    /// Whether the request may have been carried out all the same.
+    pub fn unanswered(self) -> bool {
+        self.fault == Fault("unreachable")
+            || self.gateway()
+            || (self.fault == INVALID && self.cause == Cause::Other)
+    }
+
     fn other(fault: Fault) -> Self {
         Self {
             fault,
@@ -257,6 +282,13 @@ async fn request_traced(
     builder: reqwest::RequestBuilder,
     deadline: Duration,
 ) -> std::result::Result<Value, Failure> {
+    exchange(builder, deadline).await.map(|(_, reply)| reply)
+}
+
+async fn exchange(
+    builder: reqwest::RequestBuilder,
+    deadline: Duration,
+) -> std::result::Result<(u16, Value), Failure> {
     let mut response = builder
         .header(reqwest::header::USER_AGENT, DEFAULT_USER_AGENT)
         .timeout(deadline)
@@ -295,7 +327,7 @@ async fn request_traced(
     if !status.is_success() {
         return Err(failed(Fault::remote(&result)));
     }
-    Ok(result)
+    Ok((status.as_u16(), result))
 }
 
 fn sending(error: &reqwest::Error) -> Failure {
@@ -380,6 +412,7 @@ pub async fn begin(
     credentials: &Credentials,
     manifest: &Value,
     streaming: bool,
+    deadline: Duration,
 ) -> std::result::Result<Value, Failure> {
     let bytes = serde_json::to_vec(manifest).map_err(|_| INVALID)?;
     let stamp = timestamp(SystemTime::now())?;
@@ -405,7 +438,7 @@ pub async fn begin(
     if streaming {
         builder = builder.header("X-RV-Checksum", STREAM);
     }
-    request_traced(builder.body(bytes), Duration::from_secs(45)).await
+    request_traced(builder.body(bytes), deadline).await
 }
 
 #[derive(Clone, Deserialize)]
@@ -434,7 +467,7 @@ impl Session {
         suffix: &str,
         body: Option<Vec<u8>>,
     ) -> Result<Value> {
-        self.request_traced(http, url, method, suffix, body)
+        self.request_traced(http, url, method, suffix, body, CONTROL_DEADLINE)
             .await
             .map_err(|f| f.fault)
     }
@@ -446,8 +479,8 @@ impl Session {
         method: Method,
         suffix: &str,
         body: Option<Vec<u8>>,
+        deadline: Duration,
     ) -> std::result::Result<Value, Failure> {
-        let deadline = if suffix == "/finish" { 180 } else { 45 };
         let content_type = if suffix == "/finish" && body.is_some() {
             "application/json"
         } else {
@@ -461,9 +494,10 @@ impl Session {
             Some(body) => builder.body(body),
             None => builder,
         };
-        request_traced(builder, Duration::from_secs(deadline)).await
+        request_traced(builder, deadline).await
     }
 
+    /// Only 200 says that the bytes are stored.
     pub async fn put(
         &self,
         http: &Client,
@@ -481,7 +515,13 @@ impl Session {
             .bearer_auth(&self.token)
             .header("Content-Type", "application/octet-stream")
             .body(body);
-        request_traced(builder, deadline).await
+        match exchange(builder, deadline).await? {
+            (200, reply) => Ok(reply),
+            (status, _) => Err(Failure {
+                fault: INVALID,
+                cause: Cause::Http(status),
+            }),
+        }
     }
 }
 

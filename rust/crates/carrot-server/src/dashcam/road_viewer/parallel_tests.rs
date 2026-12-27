@@ -1,6 +1,7 @@
 //! Parallel uploads against a model of the server's contract, over real TCP
 //! connections with TLS.
 
+use super::transfer::Gauges;
 use super::*;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
@@ -74,10 +75,15 @@ struct State {
     issued: usize,
     sessions: BTreeMap<String, Remote>,
     receipts: HashMap<String, Json>,
+    /// Tokens and batches of registered sessions, by their ID.
+    done: HashMap<String, Remote>,
     calls: Vec<Call>,
     /// PUTs being handled and their declared bytes, with the peaks.
     active: (usize, u64),
     peak: (usize, u64),
+    /// Segments of the PUTs being handled, and the most at a time.
+    segments: Vec<u64>,
+    together: usize,
 }
 
 impl State {
@@ -92,6 +98,12 @@ impl State {
         calls
             .filter(|call| call.kind == Kind::Delete && call.status == 200)
             .count()
+    }
+
+    /// The requests in order, PUTs left out.
+    fn order(&self) -> Vec<Kind> {
+        let calls = self.calls.iter().map(|call| call.kind);
+        calls.filter(|kind| *kind != Kind::Put).collect()
     }
 
     fn puts(&self) -> Vec<Call> {
@@ -124,6 +136,7 @@ struct Open<'a> {
     peer: &'a Peer,
     id: String,
     file: usize,
+    segment: u64,
     length: u64,
     claim: Mutex<Vec<Span>>,
 }
@@ -133,6 +146,8 @@ impl Drop for Open<'_> {
         let mut state = self.peer.state.lock().unwrap();
         state.active.0 -= 1;
         state.active.1 -= self.length;
+        let gone = state.segments.iter().position(|at| *at == self.segment);
+        state.segments.swap_remove(gone.unwrap());
         if let Some(remote) = state.sessions.get_mut(&self.id) {
             remote.open -= 1;
             let claim = self.claim.lock().unwrap();
@@ -312,7 +327,8 @@ impl Peer {
             assert!(body.is_empty());
         }
         let remote = state.sessions.remove(id).unwrap();
-        state.receipts.insert(remote.batch, self.receipt());
+        state.receipts.insert(remote.batch.clone(), self.receipt());
+        state.done.insert(id.into(), remote);
         (201, self.receipt())
     }
 
@@ -363,13 +379,18 @@ impl Peer {
                 state.peak.0.max(state.active.0),
                 state.peak.1.max(state.active.1),
             );
-            if let Some(remote) = state.sessions.get_mut(&id) {
+            let segment = state.sessions.get_mut(&id).map_or(u64::MAX, |remote| {
                 remote.open += 1;
-            }
+                remote.segment
+            });
+            state.segments.push(segment);
+            let distinct: HashSet<_> = state.segments.iter().collect();
+            state.together = state.together.max(distinct.len());
             open = Some(Open {
                 peer: self,
                 id: id.clone(),
                 file: call.file,
+                segment,
                 length,
                 claim: Mutex::default(),
             });
@@ -484,6 +505,14 @@ impl Peer {
         if call.kind == Kind::Begin {
             return Err(self.begin(&mut state, manifest, headers));
         }
+        if let Some(remote) = state.done.get(id) {
+            assert_eq!(headers["Authorization"], format!("Bearer {}", remote.token));
+            return Err(match call.kind {
+                Kind::Put => error(409, "session_completed"),
+                Kind::Finish => (200, self.receipt()),
+                _ => (200, json!({"state":"completed","result":self.receipt()})),
+            });
+        }
         let Some(remote) = state.sessions.get_mut(id) else {
             return Err(error(404, "session_not_found"));
         };
@@ -522,6 +551,7 @@ struct Fixture {
     server: JoinHandle<()>,
     selection: Json,
     onroad: Arc<std::sync::atomic::AtomicBool>,
+    gauges: Arc<Mutex<Arc<Gauges>>>,
 }
 
 impl Drop for Fixture {
@@ -540,6 +570,8 @@ struct Setup {
     qcamera: u64,
     window: u64,
     sequential: Vec<u64>,
+    onroad: bool,
+    busy_limit: Duration,
 }
 
 fn setup(rlog: u64) -> Setup {
@@ -549,6 +581,8 @@ fn setup(rlog: u64) -> Setup {
         qcamera: 0,
         window: WINDOW,
         sequential: Vec::new(),
+        onroad: false,
+        busy_limit: Duration::from_secs(180),
     }
 }
 
@@ -580,7 +614,13 @@ impl Setup {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(accept(listener, Arc::clone(&peer)));
-        let (service, uploads) = paired(&temp, root, port);
+        let (mut service, uploads) = paired(&temp, root, port);
+        let gauges = Arc::new(Mutex::new(Arc::<Gauges>::default()));
+        let shown = Arc::clone(&gauges);
+        Arc::get_mut(&mut service).unwrap().test_run = Some(Box::new(move |run| {
+            run.busy_limit = self.busy_limit;
+            *shown.lock().unwrap() = Arc::clone(&run.gauges);
+        }));
         let fixture = Fixture {
             temp,
             peer,
@@ -588,7 +628,8 @@ impl Setup {
             uploads,
             server,
             selection: json!({ "segments": segments }),
-            onroad: Arc::default(),
+            onroad: Arc::new(self.onroad.into()),
+            gauges,
         };
         fixture.start(None).await;
         fixture
@@ -705,6 +746,10 @@ impl Fixture {
             .unwrap()
             .unwrap();
         self.snapshot(&id).await["result"].clone()
+    }
+
+    fn gauges(&self) -> Arc<Gauges> {
+        Arc::clone(&self.gauges.lock().unwrap())
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -1180,28 +1225,256 @@ async fn refused_registrations_follow_the_state_of_the_session() {
 }
 
 #[tokio::test]
-async fn a_lost_registration_answer_is_recovered_with_the_same_batch() {
-    // The server registers, the answer is lost and the session is gone.
-    let mut finishes = 0;
-    let act: Act = Box::new(move |_, call| {
-        if call.kind != Kind::Finish {
-            return None;
-        }
-        finishes += 1;
-        Some(if finishes == 1 {
-            Step::Mute
-        } else {
-            refuse(404, "session_not_found")
-        })
+async fn a_lost_registration_answer_is_looked_up_before_finishing_again() {
+    use Kind::{Begin, Finish, Status};
+    let lost = || rule(1, is(Finish), |_| Step::Mute);
+    let gone = || rule(1, is(Status), |_| refuse(404, "session_not_found"));
+    let cut = || rule(1, is(Finish), |_| Step::Cut(0));
+    let away = || rule(1, is(Status), |_| page(502));
+    let runs: [(Vec<Act>, &[Kind]); 4] = [
+        // Registered: the session still tells, or only its batch does.
+        (vec![lost()], &[Begin, Finish, Status]),
+        (vec![lost(), gone()], &[Begin, Finish, Status, Begin]),
+        // Not registered, or not known: finish again.
+        (vec![cut()], &[Begin, Finish, Status, Finish]),
+        (vec![lost(), away()], &[Begin, Finish, Status, Finish]),
+    ];
+    let runs = runs.map(|(rules, order)| async move {
+        let (fixture, result) = setup(3 * MIB).run(rules).await;
+        fixture.assert_uploaded(&result);
+        let state = fixture.state();
+        assert_eq!(state.order(), order);
+        assert_eq!(sent_bytes(&state.puts()), 3 * MIB);
+        let batches: HashSet<_> = state.calls.iter().map(|call| &call.batch).collect();
+        assert_eq!(batches.iter().filter(|batch| !batch.is_empty()).count(), 1);
     });
-    let (fixture, result) = setup(3 * MIB).run(vec![act]).await;
+    futures_util::future::join_all(runs).await;
+}
+
+#[tokio::test]
+async fn only_a_422_is_taken_for_a_refused_checksum() {
+    use Kind::{Begin, Delete, Finish, Status};
+    // 409 comes while the server is registering. The session stays as it is.
+    let act = rule(9, is(Finish), |_| refuse(409, "checksum_mismatch"));
+    let (fixture, result) = setup(MIB).run(vec![act]).await;
+    assert_eq!(result["error"], "checksum_mismatch", "{result}");
+    assert_eq!(fixture.state().order(), [Begin, Finish]);
+
+    // The token is refused after a 422: a new one, then the same question.
+    let rules = vec![
+        rule(1, is(Finish), |_| refuse(422, "checksum_mismatch")),
+        rule(1, is(Status), |_| refuse(401, "invalid_upload_token")),
+    ];
+    let (fixture, result) = setup(MIB).run(rules).await;
     fixture.assert_uploaded(&result);
     let state = fixture.state();
-    assert_eq!(sent_bytes(&state.puts()), 3 * MIB);
-    assert_eq!(
-        (state.count(Kind::Begin), state.count(Kind::Finish)),
-        (2, 2)
-    );
+    let order = [Begin, Finish, Status, Begin, Status, Delete, Begin, Finish];
+    assert_eq!(state.order(), order);
+    let begins: Vec<_> = state
+        .calls
+        .iter()
+        .filter(|call| call.kind == Begin)
+        .collect();
+    assert_eq!(begins[0].batch, begins[1].batch);
+    assert_ne!(begins[1].batch, begins[2].batch);
+}
+
+#[tokio::test]
+async fn no_request_outlasts_the_time_for_busy_answers() {
+    use Kind::{Delete, Finish, Put, Status};
+    // Busy first, then no answer at all: the request must be given up in time.
+    let stuck = |kind: Kind| -> Act {
+        let mut met = false;
+        Box::new(move |_, call| {
+            (call.kind == kind && call.span.0 == 0).then(|| {
+                if std::mem::replace(&mut met, true) {
+                    Step::Hold(Arc::new(Semaphore::new(0)))
+                } else {
+                    refuse(409, "upload_busy")
+                }
+            })
+        })
+    };
+    let busy = |kind| rule(99, is(kind), |_| refuse(409, "upload_busy"));
+    let refused = || rule(1, is(Finish), |_| refuse(422, "checksum_mismatch"));
+    let receipt = json!({"state":"completed","result":{"logs":[],"updated":[],"duplicates":[]}});
+    let known = rule(1, is(Status), move |_| Step::Reply(200, receipt.clone()));
+    let runs: [(&str, Vec<Act>, usize, bool); 7] = [
+        // name, rules, status requests, uploaded
+        ("busy finish", vec![busy(Finish)], 1, false),
+        ("stuck finish", vec![stuck(Finish)], 1, false),
+        ("finish that ended", vec![busy(Finish), known], 1, true),
+        ("busy DELETE", vec![refused(), busy(Delete)], 2, false),
+        ("stuck DELETE", vec![refused(), stuck(Delete)], 2, false),
+        ("busy PUT", vec![busy(Put)], 0, false),
+        ("stuck PUT", vec![stuck(Put)], 0, false),
+    ];
+    let runs = runs.map(|(name, rules, asked, uploaded)| async move {
+        let limit = Duration::from_millis(1500);
+        let start = std::time::Instant::now();
+        let setup = Setup {
+            busy_limit: limit,
+            ..setup(MIB)
+        };
+        let (fixture, result) = setup.run(rules).await;
+        let elapsed = start.elapsed();
+        // Uncut, the stuck requests would take 45 to 180 seconds.
+        let most = Duration::from_secs(15);
+        assert!(elapsed >= limit && elapsed < most, "{name} {elapsed:?}");
+        assert_eq!(result["uploaded"], usize::from(uploaded), "{name} {result}");
+        if !uploaded {
+            assert_eq!(result["error"], "upload_busy", "{name}");
+        }
+        let state = fixture.state();
+        assert_eq!(state.count(Status), asked, "{name}");
+        // What arrived stays for a later retry.
+        assert_eq!(state.sessions.len(), 1, "{name}");
+        if asked > 0 {
+            assert_eq!(state.calls.last().unwrap().kind, Status, "{name}");
+        }
+    });
+    futures_util::future::join_all(runs).await;
+}
+
+#[tokio::test]
+async fn a_sequential_finish_is_looked_up_too_when_its_time_is_up() {
+    let receipt = json!({"state":"completed","result":{"logs":[],"updated":[],"duplicates":[]}});
+    let setup = Setup {
+        sequential: vec![0],
+        busy_limit: Duration::from_millis(300),
+        ..setup(MIB)
+    };
+    let rules = vec![
+        rule(99, is(Kind::Finish), |_| refuse(409, "upload_busy")),
+        rule(1, is(Kind::Status), move |_| {
+            Step::Reply(200, receipt.clone())
+        }),
+    ];
+    let (fixture, result) = setup.run(rules).await;
+    assert_eq!(result["uploaded"], 1, "{result}");
+    assert_eq!(fixture.state().order().last(), Some(&Kind::Status));
+}
+
+#[tokio::test]
+async fn only_200_counts_as_stored() {
+    for status in [201, 202] {
+        let mut done = false;
+        let act: Act = Box::new(move |_, call| {
+            let first =
+                call.kind == Kind::Put && !std::mem::replace(&mut done, call.kind == Kind::Put);
+            first.then(|| Step::Reply(status, json!({"received":call.span.1})))
+        });
+        let (fixture, result) = setup(MIB).run(vec![act]).await;
+        fixture.assert_uploaded(&result);
+        let state = fixture.state();
+        assert_eq!(state.sent((0, MIB)), 2);
+        // Nothing was booked for it, so the server never had to correct us.
+        assert_eq!(state.order(), [Kind::Begin, Kind::Finish]);
+        drop(state);
+
+        let act: Act = Box::new(move |_, call| {
+            let reply = json!({"received":call.span.1});
+            (call.kind == Kind::Put).then_some(Step::Reply(status, reply))
+        });
+        let setup = Setup {
+            sequential: vec![0],
+            ..setup(MIB)
+        };
+        let (_fixture, result) = setup.run(vec![act]).await;
+        assert_eq!(result["error"], "invalid_response", "{result}");
+        assert_eq!(result["bytes_received"], 0, "{result}");
+    }
+}
+
+#[tokio::test]
+async fn a_begin_ahead_of_its_turn_counts_as_an_attempt() {
+    let second = |call: &Call| call.kind == Kind::Begin && call.segment == 1;
+    let act = rule(99, second, |_| page(502));
+    let two = Setup {
+        count: 2,
+        ..setup(MIB)
+    };
+    let (fixture, result) = two.run(vec![act]).await;
+    assert_eq!(result["error"], "invalid_response", "{result}");
+    let state = fixture.state();
+    let begins = state.calls.iter().filter(|call| second(call)).count();
+    assert_eq!(begins, 7);
+}
+
+#[tokio::test]
+async fn a_begin_whose_busy_time_passed_in_the_queue_asks_once_more() {
+    let second = |call: &Call| call.kind == Kind::Begin && call.segment == 1;
+    for (times, uploaded, begins) in [(1, 2, 2), (99, 1, 2)] {
+        let gate = Arc::new(Semaphore::new(0));
+        let (held, open) = (Arc::clone(&gate), gate);
+        let rules = vec![
+            rule(times, second, |_| refuse(409, "upload_busy")),
+            rule(1, at(0), move |_| Step::Hold(Arc::clone(&held))),
+        ];
+        let two = Setup {
+            count: 2,
+            busy_limit: Duration::from_millis(300),
+            ..setup(MIB)
+        };
+        let fixture = two.start(rules).await;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        open.add_permits(1);
+        let result = fixture.result().await;
+        assert_eq!(result["uploaded"], uploaded, "{result}");
+        let state = fixture.state();
+        assert_eq!(
+            state.calls.iter().filter(|call| second(call)).count(),
+            begins
+        );
+    }
+}
+
+/// With everything stored there is no PUT to set the pace of the hashing.
+#[tokio::test]
+async fn driving_holds_back_the_hashing_of_stored_files() {
+    let whole = |state: &mut State, call: &Call| {
+        if call.kind == Kind::Begin {
+            let id = format!("{:032x}", 1000 + call.segment);
+            let stored = Remote {
+                batch: call.batch.clone(),
+                segment: call.segment,
+                token: String::new(),
+                parallel: true,
+                streaming: true,
+                stored: vec![vec![(0, 8 * MIB)]],
+                writing: vec![Vec::new()],
+                open: 0,
+            };
+            state.sessions.entry(id).or_insert(stored);
+        }
+        None
+    };
+    let setup = Setup {
+        count: 3,
+        onroad: true,
+        ..setup(8 * MIB)
+    };
+    let start = std::time::Instant::now();
+    let fixture = setup.start(vec![Box::new(whole)]).await;
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    let gauges = fixture.gauges();
+    {
+        let hashing = gauges.hashing.lock().unwrap();
+        // One block of 256 KiB in 250 ms for all three batches.
+        let blocks = start.elapsed().as_millis() as usize / 250 + 1;
+        assert_eq!(hashing.peak.0, 1);
+        assert!(hashing.total <= blocks * 256 * 1024, "{}", hashing.total);
+        assert!(hashing.total >= 3 * 256 * 1024, "{}", hashing.total);
+    }
+    assert_eq!(fixture.state().count(Kind::Begin), 3);
+    fixture
+        .onroad
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let result = fixture.result().await;
+    fixture.assert_uploaded(&result);
+    assert_eq!(fixture.state().count(Kind::Put), 0);
+    // Every file was read once.
+    assert_eq!(gauges.hashing.lock().unwrap().total as u64, 24 * MIB);
 }
 
 #[tokio::test]
@@ -1265,8 +1538,15 @@ async fn mixed_sessions_share_the_payload_memory() {
         "{:?}",
         state.peak
     );
-    let mixed = |segment| state.puts().iter().any(|call| call.segment == segment);
-    assert!(mixed(0) && mixed(1) && mixed(2));
+    // Two sequential batches and the parallel one were sending together.
+    assert_eq!(state.together, 3);
+    // The same on the client, from each buffer's allocation to its release.
+    let gauges = fixture.gauges();
+    let payload = gauges.payload.lock().unwrap();
+    assert!(payload.peak.1 as u64 <= 24 * MIB, "{:?}", payload.peak);
+    assert!(payload.peak.1 as u64 >= 20 * MIB, "{:?}", payload.peak);
+    assert_eq!(payload.now, (0, 0));
+    assert_eq!(payload.total as u64, 6 * 17 * MIB);
 }
 
 #[tokio::test]
@@ -1294,7 +1574,7 @@ async fn driving_leaves_one_connection() {
     let hold = Arc::new(Semaphore::new(0));
     let held = Arc::clone(&hold);
     let first = rule(1, is(Kind::Begin), move |_| Step::Hold(Arc::clone(&held)));
-    let fixture = setup(6 * MIB).start(vec![first]).await;
+    let fixture = setup(3 * MIB).start(vec![first]).await;
     fixture
         .onroad
         .store(true, std::sync::atomic::Ordering::Relaxed);

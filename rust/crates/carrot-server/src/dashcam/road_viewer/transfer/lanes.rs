@@ -206,6 +206,15 @@ pub(super) struct Ticket {
     generation: u64,
     pub file: usize,
     pub span: Span,
+    /// The end of the time for `upload_busy`, once these bytes have met it.
+    pub busy_until: Option<Instant>,
+}
+
+/// What a chunk has run out of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Exhausted {
+    Attempts,
+    BusyTime,
 }
 
 impl Ticket {
@@ -223,12 +232,18 @@ pub(super) struct Lane {
     /// to an older chunk no longer counts.
     generation: u64,
     paused: bool,
+    busy_limit: Duration,
 }
 
 impl Lane {
-    pub fn new(terms: Terms, files: impl IntoIterator<Item = (u64, Ranges)>) -> Self {
+    pub fn new(
+        terms: Terms,
+        busy_limit: Duration,
+        files: impl IntoIterator<Item = (u64, Ranges)>,
+    ) -> Self {
         Self {
             terms,
+            busy_limit,
             files: files
                 .into_iter()
                 .map(|(size, stored)| File {
@@ -271,10 +286,6 @@ impl Lane {
 
     pub fn received(&self) -> Vec<u64> {
         self.files.iter().map(|file| file.stored.total()).collect()
-    }
-
-    pub fn prefix(&self, file: usize) -> u64 {
-        self.files[file].stored.prefix()
     }
 
     pub fn next_due(&self) -> Option<Instant> {
@@ -322,7 +333,9 @@ impl Lane {
         let state = &mut self.files[file];
         state.waiting.retain(|waiting| waiting.0 != span);
         state.sending.push(span);
+        let since = state.spent_on(span).busy_since;
         Ticket {
+            busy_until: since.map(|at| at + self.busy_limit),
             generation: self.generation,
             file,
             span,
@@ -352,39 +365,45 @@ impl Lane {
         self.settle(ticket);
     }
 
-    /// Queues the chunk again and returns the delay, or `None` once its
-    /// attempts or its time are used up.
+    /// Queues the chunk again and returns the delay. The time for
+    /// `upload_busy` goes on through other errors.
     pub fn failed(
         &mut self,
         ticket: &Ticket,
         trouble: Trouble,
         kind: &'static str,
         now: Instant,
-    ) -> Option<Duration> {
-        let min_chunk = self.terms.min_chunk;
+    ) -> Result<Duration, Exhausted> {
+        let (min_chunk, limit) = (self.terms.min_chunk, self.busy_limit);
         let Some(file) = self.settle(ticket) else {
-            return Some(Duration::ZERO);
+            return Ok(Duration::ZERO);
         };
         let mut spent = file.spent_on(ticket.span);
-        let delay = match trouble {
-            Trouble::Busy => {
-                let since = *spent.busy_since.get_or_insert(now);
-                spent.busy += 1;
-                let left = BUSY_LIMIT.saturating_sub(now.duration_since(since));
-                (!left.is_zero()).then(|| busy_delay(spent.busy - 1).min(left))
+        if trouble == Trouble::Busy {
+            spent.busy_since.get_or_insert(now);
+        }
+        if spent
+            .busy_since
+            .is_some_and(|at| now.duration_since(at) >= limit)
+        {
+            return Err(Exhausted::BusyTime);
+        }
+        let delay = if trouble == Trouble::Busy {
+            spent.busy += 1;
+            busy_delay(spent.busy - 1)
+        } else {
+            let again = spent.rejected && trouble == Trouble::Rejected;
+            spent.rejected |= trouble == Trouble::Rejected;
+            spent.failures += 1;
+            if again || spent.failures >= RETRIES {
+                return Err(Exhausted::Attempts);
             }
-            Trouble::Rejected if spent.rejected => None,
-            _ => {
-                spent.rejected |= trouble == Trouble::Rejected;
-                spent.failures += 1;
-                (spent.failures < RETRIES).then(|| jitter(backoff_delay(spent.failures - 1)))
-            }
+            jitter(backoff_delay(spent.failures - 1))
         };
         spent.kind = kind;
-        spent.delay = delay.unwrap_or_default();
+        spent.delay = delay;
         file.forget(ticket.span);
         file.spent.push(spent);
-        let delay = delay?;
         let (start, end) = ticket.span;
         let middle = start + (end - start) / 2;
         if trouble == Trouble::TimedOut && middle - start >= min_chunk {
@@ -393,7 +412,7 @@ impl Lane {
         } else {
             file.waiting.push((ticket.span, now + delay));
         }
-        Some(delay)
+        Ok(delay)
     }
 }
 
@@ -576,10 +595,6 @@ impl Arbiter {
         }
     }
 
-    pub fn onroad(&self) -> bool {
-        self.board().onroad
-    }
-
     pub fn connection_failed(&self) {
         self.board().connection_failed(Instant::now());
     }
@@ -714,7 +729,7 @@ mod tests {
 
     fn lane(size: u64, rows: &[Span]) -> Lane {
         let stored = Ranges::parse(rows.to_vec(), size).unwrap();
-        Lane::new(terms(), [(size, stored)])
+        Lane::new(terms(), BUSY_LIMIT, [(size, stored)])
     }
 
     fn next(lane: &mut Lane) -> Option<Ticket> {
@@ -781,9 +796,10 @@ mod tests {
         assert_eq!(rest.span, (512 * KIB, MIB));
         // Three of seven attempts are gone.
         for _ in 0..3 {
-            assert!(lane.failed(&rest, Trouble::Lost, "http", now).is_some());
+            assert!(lane.failed(&rest, Trouble::Lost, "http", now).is_ok());
         }
-        assert_eq!(lane.failed(&rest, Trouble::Lost, "http", now), None);
+        let end = lane.failed(&rest, Trouble::Lost, "http", now);
+        assert_eq!(end, Err(Exhausted::Attempts));
     }
 
     #[test]
@@ -797,9 +813,10 @@ mod tests {
         assert_eq!(halves, [(0, 512 * KIB), (512 * KIB, MIB)]);
         let half = lane.take(0, halves[1]);
         for _ in 0..5 {
-            assert!(lane.failed(&half, Trouble::Lost, "http", now).is_some());
+            assert!(lane.failed(&half, Trouble::Lost, "http", now).is_ok());
         }
-        assert_eq!(lane.failed(&half, Trouble::Lost, "http", now), None);
+        let end = lane.failed(&half, Trouble::Lost, "http", now);
+        assert_eq!(end, Err(Exhausted::Attempts));
         // The smallest chunk stays whole.
         let short = lane.take(0, (0, MIN));
         lane.failed(&short, Trouble::TimedOut, "timeout", now)
@@ -819,10 +836,15 @@ mod tests {
         }
         lane.failed(&ticket, Trouble::Lost, "http", start + second * 100)
             .unwrap();
+        // Its next PUT must end with the time that is left.
+        let (_, file, span) = lane.retry(start + second * 110).unwrap();
+        let ticket = lane.take(file, span);
+        assert_eq!(ticket.busy_until, Some(start + BUSY_LIMIT));
         let near = lane.failed(&ticket, Trouble::Busy, "upload_busy", start + second * 179);
-        assert!(near.unwrap() <= second);
-        let over = lane.failed(&ticket, Trouble::Busy, "upload_busy", start + second * 180);
-        assert_eq!(over, None);
+        assert!(near.is_ok());
+        // Whatever the last answer was, the time is up.
+        let over = lane.failed(&ticket, Trouble::Lost, "http", start + second * 180);
+        assert_eq!(over, Err(Exhausted::BusyTime));
     }
 
     fn board(lanes: Vec<Lane>) -> Board {
@@ -864,7 +886,7 @@ mod tests {
         let mut later = lane(4 * MIB, &[]);
         let failed = next(&mut later).unwrap();
         let delay = later.failed(&failed, Trouble::Lost, "http", now).unwrap();
-        let mut board = board(vec![Lane::new(terms(), files), later]);
+        let mut board = board(vec![Lane::new(terms(), BUSY_LIMIT, files), later]);
         let mut take = |at| {
             let Some(Pick::Chunk(batch, file, span)) = board.pick(at) else {
                 panic!("nothing picked");
