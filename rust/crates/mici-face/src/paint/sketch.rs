@@ -1,6 +1,7 @@
-//! Two eye shapes after hand drawings: the thin drooping line `/   \` (fed up, sleepy) and the uneven
-//! half eyes for a car beside (a wedge on its side, a flat slit on the other). Both are given as an upper
-//! and a lower edge per column, like the lids, so any mix with the everyday eye keeps its edges apart.
+//! Eye shapes after hand drawings: the thin drooping line `/   \` (fed up, sleepy), the uneven half
+//! eyes for a car beside (a wedge on its side, a flat slit on the other) and the long unimpressed half
+//! eyes (bored). The half-moon smile that stays open belongs here too. All are given as an upper and a
+//! lower edge per column, like the lids, so any mix with the everyday eye keeps its edges apart.
 //!
 //! `u` runs from -1 at the inner end of an eye to 1 at its outer end. Lengths are shares of the eye width.
 use crate::math::{clamp, lerp};
@@ -13,6 +14,12 @@ pub(super) struct Sketch {
     level: f32,
     /// 0 the everyday eye, 1 the wedge (this eye is on the car's side), -1 the slit.
     doubt: f32,
+    /// 0 the everyday eye, 1 the long half eye, narrower at the nose.
+    sour: f32,
+    /// 0 the everyday eye, 1 the open half moon.
+    merry: f32,
+    /// 1 open, 0 shut: a blink. The drooping line has nothing to close.
+    open: f32,
 }
 
 /// Width of the drooping line: the everyday eye (66) shut, not stretched sideways.
@@ -29,11 +36,25 @@ impl Sketch {
             droop: clamp(droop, 0.0, 1.0),
             level: clamp(level, 0.0, 1.0),
             doubt: clamp(doubt * side, -1.0, 1.0),
+            open: 1.0,
+            ..Default::default()
+        }
+    }
+
+    pub fn calm(self, sour: f32, merry: f32, open: f32) -> Self {
+        Self {
+            sour: clamp(sour, 0.0, 1.0),
+            merry: clamp(merry, 0.0, 1.0),
+            open: clamp(open, 0.0, 1.0),
+            ..self
         }
     }
 
     pub fn weight(self) -> f32 {
-        1.0 - (1.0 - self.droop) * (1.0 - self.doubt.abs())
+        1.0 - (1.0 - self.droop)
+            * (1.0 - self.doubt.abs())
+            * (1.0 - self.sour)
+            * (1.0 - self.merry)
     }
 
     /// How far the outer end falls and the middle rises, for the closed-eye stroke a yawn goes on with.
@@ -52,11 +73,27 @@ impl Sketch {
             edges = mix(edges, self.droop, droop(u, self.level));
         }
         if self.doubt > 0.0 {
-            edges = mix(edges, self.doubt, wedge(u));
+            edges = mix(edges, self.doubt, self.blink(u, wedge(u)));
         } else if self.doubt < 0.0 {
-            edges = mix(edges, -self.doubt, slit(u));
+            edges = mix(edges, -self.doubt, self.blink(u, slit(u)));
+        }
+        if self.sour > 0.0 {
+            edges = mix(edges, self.sour, self.blink(u, sour(u)));
+        }
+        if self.merry > 0.0 {
+            edges = mix(edges, self.merry, self.blink(u, merry(u)));
         }
         edges
+    }
+
+    /// Both lids meet a little below the middle and leave a thin line.
+    fn blink(self, u: f32, (top, bottom): (f32, f32)) -> (f32, f32) {
+        let shut = lerp(top, bottom, 0.62);
+        let half = (0.04 - corner(u, 0.032)).min(0.5 * (bottom - top));
+        (
+            lerp(shut - half, top, self.open),
+            lerp(shut + half, bottom, self.open),
+        )
     }
 }
 
@@ -99,6 +136,23 @@ fn slit(u: f32) -> (f32, f32) {
     )
 }
 
+/// Long and unimpressed: a nearly flat upper lid, the lower edge climbing towards the nose. Measured on
+/// the drawing, the mean of its two eyes: 0.49 high outside, 0.26 at the nose.
+fn sour(u: f32) -> (f32, f32) {
+    let out = (u + 1.0) * 0.5;
+    let top = lerp(-0.185, -0.235, out) - 0.02 * (1.0 - u * u);
+    let bottom = lerp(0.075, 0.255, out) - 0.01 * (1.0 - u * u);
+    let r = lerp(0.09, 0.12, out);
+    (top + corner(u, r), bottom - corner(u, r))
+}
+
+/// A smile with the eyes open: a round upper lid over a lower one that has come up softly.
+fn merry(u: f32) -> (f32, f32) {
+    let top = 0.08 - 0.48 * (1.0 - u * u).max(0.0).sqrt();
+    let bottom = 0.23 - 0.09 * (1.0 - u * u);
+    (top, bottom - corner(u, 0.07))
+}
+
 /// What a round corner of radius `r` takes off an edge.
 fn corner(u: f32, r: f32) -> f32 {
     let d = 1.0 - (1.0 - u.abs()) * 0.5 / r;
@@ -121,8 +175,15 @@ mod tests {
                 for i in 0..=80 {
                     let u = i as f32 / 40.0 - 1.0;
                     let s = Sketch::new(k as f32 / 20.0, (i % 5) as f32 / 4.0, l as f32 / 20.0, 1.0);
-                    let (top, bottom) = s.blend(u, (-1.0, 1.0), 0.0, 66.0);
-                    assert!(bottom - top > 0.5, "{k} {l} {u}: {top} {bottom}");
+                    let calm = Sketch::new(0.0, 0.0, 0.0, 1.0).calm(
+                        k as f32 / 20.0,
+                        (l + 20) as f32 / 40.0,
+                        (i % 7) as f32 / 6.0,
+                    );
+                    for s in [s, calm] {
+                        let (top, bottom) = s.blend(u, (-1.0, 1.0), 0.0, 66.0);
+                        assert!(bottom - top > 0.5, "{k} {l} {u}: {top} {bottom}");
+                    }
                 }
             }
         }

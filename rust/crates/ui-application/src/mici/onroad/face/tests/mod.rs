@@ -2555,16 +2555,16 @@ fn sustained_blind_spot_owns_gaze_through_turns_side_changes_and_release() {
     let (mut d, mut now) = settled();
     let mut rig = Rig::new();
     for (left, right, want, secs) in [
-        (true, false, -16., 11.),
-        (false, true, 16., 11.),
+        (true, false, -30., 31.),
+        (false, true, 30., 31.),
         (true, true, 0., 1.5),
-        (true, false, -16., 1.5),
+        (true, false, -30., 1.5),
         (false, false, 0., 1.5),
     ] {
         let s = Signals {
             left_blindspot: left,
             right_blindspot: right,
-            steering_deg: if left || right { want * 11. } else { 0. },
+            steering_deg: if left || right { want * 6. } else { 0. },
             ..driving()
         };
         let prev = rig.v(F::Gx);
@@ -2578,17 +2578,25 @@ fn sustained_blind_spot_owns_gaze_through_turns_side_changes_and_release() {
                 }
             );
             let t = targets(o, &DAY);
-            assert_eq!(t.face[F::Gx as usize], want);
-            // the eyes slide the rest of the way
-            assert_eq!(t.face[F::Sx as usize], want / 16. * 14.);
+            // some looks turn all the way, others slide part of it; a peek goes a little further
+            let over = t.face[F::Gx as usize] + t.face[F::Sx as usize];
+            if want == 0. {
+                assert!(over.abs() <= 16.);
+            } else {
+                assert!(over / want >= 1. && over / want < 1.5, "{over}");
+            }
             rig.update(DT as f32, o.t, t);
             if i == 0 && prev != 0. {
                 assert!((rig.v(F::Gx) - prev).abs() < 15.);
             }
         }
         // released, plain cruising adds life's sub-pixel fixation drift (item #823)
-        let tolerance = if left || right { 0.1 } else { 0.7 };
-        assert!((rig.v(F::Gx) - want).abs() < tolerance, "{}", rig.v(F::Gx));
+        let over = rig.v(F::Gx) + rig.v(F::Sx);
+        if want == 0. {
+            assert!(over.abs() < if left { 16.5 } else { 0.7 }, "{over}");
+        } else {
+            assert!(over / want > 0.95, "{over}");
+        }
     }
 }
 

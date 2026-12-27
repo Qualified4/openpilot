@@ -3048,6 +3048,11 @@ impl Painter {
                     v(F::Level),
                     v(F::Doubt) * (1.0 - e1),
                     d,
+                )
+                .calm(
+                    v(F::Sour) * (1.0 - e1),
+                    v(F::Merry) * (1.0 - e1),
+                    openness,
                 );
                 let wk = clamp(v(if d < 0.0 { F::LnL } else { F::LnR }), 0.0, 1.0);
                 // Closed-eye curved stroke (petting, morning stretch, night sleep, yawn) or
@@ -5309,6 +5314,212 @@ mod lid_b_curve_tests {
         assert!(seen.crossed.is_empty() && seen.sharpest.0 < 100.0, "{seen:?}");
     }
 
+    /// The calm scripts from the first frame to the last, each also cut off at many moments by a
+    /// warning, a lane change or the plain drive: no eye folds, and every drawn shape is reached.
+    #[test]
+    fn calm_scripts_never_draw_a_wedge() {
+        use crate::{rig::F, scene::Scene, variation::{Variation, IDLE_SECS}};
+        const DT: f64 = 1.0 / 60.0;
+        let scripts = [
+            (Variation::Sour, Some(F::Sour)),
+            (Variation::Nod, None),
+            (Variation::Blank, None),
+            (Variation::Content, Some(F::Merry)),
+        ];
+        std::thread::scope(|scope| {
+            for (pick, shape) in scripts {
+                for scene in [Scene::Cruise, Scene::Stop] {
+                    scope.spawn(move || {
+                        let (mut seen, mut peak) = (Sweep::default(), 0.0_f32);
+                        let frames = (f64::from(IDLE_SECS) / DT) as usize;
+                        for (n, stop) in (0..=frames).rev().step_by(9).enumerate() {
+                            let next = [Scene::Cruise, Scene::Fcw, Scene::Lane][n % 3];
+                            let mut player = crate::FacePlayer::new();
+                            let mut now = 0.0;
+                            let mut play = |scene, pick, age: f64, look: bool| {
+                                let out = yawning(4.0 + age as f32, scene);
+                                player.show_demo(now, &out, pick, age as f32);
+                                now += DT;
+                                peak = peak.max(shape.map_or(1.0, |shape| player.rig.v(shape)));
+                                if look {
+                                    seen.look(&mut player, || format!("{pick:?} {next:?} {stop} {age:.3}"));
+                                }
+                            };
+                            for _ in 0..60 {
+                                play(scene, Variation::Current, 0.0, false);
+                            }
+                            for i in 0..stop {
+                                play(scene, pick, i as f64 * DT, stop == frames);
+                            }
+                            for i in 0..45 {
+                                play(next, Variation::Current, i as f64 * DT, true);
+                            }
+                        }
+                        println!("{pick:?} {scene:?}: peak {peak} {seen:?}");
+                        assert!(peak > 0.98, "{pick:?} {peak}");
+                        assert!(seen.crossed.is_empty(), "{:?}", &seen.crossed[..seen.crossed.len().min(8)]);
+                        assert!(seen.eyes > 3000 && seen.sharpest.0 < 95.0, "{pick:?} {:?}", seen.sharpest);
+                    });
+                }
+            }
+        });
+    }
+
+    /// A car beside for a minute and a half, on one side, the other and both, on several drives, then
+    /// gone or cut off by a warning; and a long section with all its looks.
+    #[test]
+    fn long_looks_never_draw_a_wedge() {
+        use crate::signals::Signals;
+        const DT: f64 = 1.0 / 30.0;
+        let left = Signals { left_blindspot: true, ..cruising() };
+        let right = Signals { right_blindspot: true, ..cruising() };
+        let both = Signals { right_blindspot: true, ..left };
+        let section = Signals { section_active: true, ..cruising() };
+        let critical = Signals { critical: true, ..cruising() };
+        std::thread::scope(|scope| {
+            for (name, held) in [("left", left), ("right", right), ("both", both), ("section", section)] {
+                scope.spawn(move || {
+                    let mut seen = Sweep::default();
+                    for drive in 1..=3_u32 {
+                        let of = |s: Signals| Signals { started_time: f64::from(drive) * 37.0, ..s };
+                        let mut player = crate::FacePlayer::new();
+                        for _ in 0..80 {
+                            player.step(0.05, &of(cruising()));
+                        }
+                        for frame in 0..(90.0 / DT) as usize {
+                            player.step(DT, &of(held));
+                            seen.look(&mut player, || format!("{name} {drive} {frame}"));
+                        }
+                        for cut in 0..16 {
+                            let then = if cut % 2 == 0 { cruising() } else { critical };
+                            let mut player = crate::FacePlayer::new();
+                            for _ in 0..80 {
+                                player.step(0.05, &of(cruising()));
+                            }
+                            for _ in 0..20 + cut * 53 {
+                                player.step(0.05, &of(held));
+                            }
+                            for i in 0..24 {
+                                player.step(DT, &of(then));
+                                seen.look(&mut player, || format!("{name} {drive} cut {cut}+{i}"));
+                            }
+                        }
+                    }
+                    println!("{name}: {seen:?}");
+                    assert!(seen.crossed.is_empty(), "{:?}", &seen.crossed[..seen.crossed.len().min(8)]);
+                    // eyes squeezed shut over the section's flat half lids have tips of 102 degrees
+                    let sharp = if name == "section" { 104.0 } else { 95.0 };
+                    assert!(seen.eyes > 10_000 && seen.sharpest.0 < sharp, "{name} {:?}", seen.sharpest);
+                });
+            }
+        });
+    }
+
+    /// Every scene that smiles with its eyes open, from the everyday eyes and back to them.
+    #[test]
+    fn open_smiles_never_draw_a_wedge() {
+        use crate::{
+            director::{GazeReactKind, GreetingKind, SeatGazeVariant},
+            mood::DriveMood,
+            rig::F,
+            scene::Scene,
+        };
+        const DT: f64 = 1.0 / 60.0;
+        let mut smiles = vec![(Scene::Bookmark, 1.8, yawning(0.0, Scene::Bookmark))];
+        for greeting in [GreetingKind::Noon, GreetingKind::Night, GreetingKind::Arrival] {
+            let mut out = yawning(0.0, Scene::Greeting);
+            out.overlays.greeting = greeting;
+            out.overlays.arrival_mood = DriveMood::Calm;
+            smiles.push((Scene::Greeting, greeting.duration(), out));
+        }
+        for variant in [SeatGazeVariant::Smile, SeatGazeVariant::DoubleBlink] {
+            let mut out = yawning(0.0, Scene::GazeMatch);
+            out.overlays.gaze_react = GazeReactKind::Driver(variant);
+            smiles.push((Scene::GazeMatch, variant.duration(), out));
+        }
+        for (scene, secs, mut out) in smiles {
+            let (mut seen, mut peak) = (Sweep::default(), 0.0_f32);
+            let mut player = crate::FacePlayer::new();
+            for frame in 0..((secs + 2.0) / DT) as usize {
+                let now = frame as f64 * DT;
+                let t = now - 1.0;
+                let own = (0.0..secs).contains(&t);
+                out.scene = if own { scene } else { Scene::Cruise };
+                out.t = if own { t } else { 4.0 + now } as f32;
+                player.show_demo(now, &out, Default::default(), out.t);
+                peak = peak.max(player.rig.v(F::Merry));
+                assert!(player.rig.v(F::LidB) < 0.3, "never the shut `^^`");
+                seen.look(&mut player, || format!("{scene:?} {t:.3}"));
+            }
+            println!("{scene:?}: peak {peak} {seen:?}");
+            assert!(peak > 0.9, "{scene:?} {:?} {peak}", out.overlays.greeting);
+            assert!(seen.crossed.is_empty(), "{:?}", &seen.crossed[..seen.crossed.len().min(8)]);
+            assert!(player.rig.v(F::Merry) < 0.05);
+        }
+    }
+
+    /// Draws `frames` pictures `dt` apart after four seconds of the same clock running up to 0.
+    #[cfg(feature = "raster")]
+    fn export_frames(
+        dir: &str,
+        dt: f64,
+        name: &str,
+        frames: usize,
+        frame: &dyn Fn(&mut crate::FacePlayer, f64),
+    ) {
+        let mut player = crate::FacePlayer::new();
+        let mut raster = crate::raster::Raster::new(super::W as usize, super::H as usize);
+        let before = (4.0 / dt) as i32;
+        for i in -before..0 {
+            frame(&mut player, f64::from(i) * dt);
+        }
+        for i in 0..frames {
+            frame(&mut player, i as f64 * dt);
+            raster.px.fill([0.0, 0.0, 0.0, 1.0]);
+            player.render(&mut raster, FACE, false).expect("draw");
+            std::fs::write(format!("{dir}/{name}-{i:03}.png"), raster.png()).expect("write");
+        }
+    }
+
+    /// Calm driving with the scripts of `picks` one after the other, as the demo buttons play them.
+    fn script(player: &mut crate::FacePlayer, now: f64, picks: &[crate::variation::Variation]) {
+        use crate::{scene::Scene, variation::{Variation, IDLE_SECS}};
+        let slot = (now / f64::from(IDLE_SECS)).floor();
+        let (pick, age) = match picks.get(slot.max(0.0) as usize) {
+            Some(pick) if now >= 0.0 => (*pick, now - slot * f64::from(IDLE_SECS)),
+            _ => (Variation::Current, 0.0),
+        };
+        player.show_demo(now, &yawning(4.0, Scene::Cruise), pick, age as f32);
+    }
+
+    #[cfg(feature = "raster")]
+    #[test]
+    #[ignore = "writes the bored looks, the open-eyed smile and a long blind spot to SKETCH_EXPORT_DIR"]
+    fn export_variety_frames() {
+        use crate::{signals::Signals, variation::Variation};
+        let dir = std::env::var("SKETCH_EXPORT_DIR").expect("SKETCH_EXPORT_DIR");
+        const DT: f64 = 0.03;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                export_frames(&dir, DT, "bored", 690, &|player, now| {
+                    script(player, now, &[Variation::Sour, Variation::Nod, Variation::Blank]);
+                });
+            });
+            scope.spawn(|| {
+                export_frames(&dir, DT, "soft", 215, &|player, now| {
+                    script(player, now, &[Variation::Content]);
+                });
+            });
+            scope.spawn(|| {
+                let left = Signals { left_blindspot: true, ..cruising() };
+                export_frames(&dir, DT, "bsd", 860, &|player, now| {
+                    let beside = (0.6..24.4).contains(&now);
+                    player.step(DT, &if beside { left } else { cruising() });
+                });
+            });
+        });
+    }
+
     #[cfg(feature = "raster")]
     #[test]
     #[ignore = "writes the drooping and the blind-spot eyes frame by frame to SKETCH_EXPORT_DIR"]
@@ -5317,17 +5528,7 @@ mod lid_b_curve_tests {
         let dir = std::env::var("SKETCH_EXPORT_DIR").expect("SKETCH_EXPORT_DIR");
         const DT: f64 = 0.02;
         let play = |name: &str, frames: usize, frame: &dyn Fn(&mut crate::FacePlayer, f64)| {
-            let mut player = crate::FacePlayer::new();
-            let mut raster = crate::raster::Raster::new(super::W as usize, super::H as usize);
-            for i in 0..200 {
-                frame(&mut player, (i as f64 - 200.0) * DT);
-            }
-            for i in 0..frames {
-                frame(&mut player, i as f64 * DT);
-                raster.px.fill([0.0, 0.0, 0.0, 1.0]);
-                player.render(&mut raster, FACE, false).expect("draw");
-                std::fs::write(format!("{dir}/{name}-{i:03}.png"), raster.png()).expect("write");
-            }
+            export_frames(&dir, DT, name, frames, frame);
         };
         for (name, s) in [
             ("left", Signals { left_blindspot: true, ..cruising() }),

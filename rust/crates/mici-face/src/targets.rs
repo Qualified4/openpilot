@@ -1,6 +1,7 @@
 //! Scene → rig targets (port of mockup.html `targets()`). Where the mockup cycles demo values (DM level,
 //! curve direction, refusal reason, calibration %, …) the real signal is used instead.
 use super::{
+    bored::Bored,
     bump::JoltPose,
     director::{
         Badge, Corner, DriveBreakKind, GazeReactKind, GreetingKind, Output, ParkMood, React,
@@ -444,6 +445,9 @@ impl Default for Targets {
     }
 }
 
+/// Eye width of the open-eyed smile.
+pub(crate) const SOFT_SMILE_WIDTH: f32 = 72.0;
+
 struct T {
     o: Targets,
     /// Seeded per scene entry (`Output::variety`): the idle loops never replay the same order.
@@ -510,6 +514,11 @@ impl T {
     fn breathe_out(&mut self, k: f32, lift: f32) {
         self.set(F::Level, k);
         self.set(F::Gy, self.get(F::Gy) + lift * k);
+    }
+    /// A smile with the eyes open (`F::Merry`), a little wider than the everyday eye.
+    fn soft_smile(&mut self, k: f32) {
+        self.set(F::Merry, k);
+        self.set(F::Ew, lerp(self.get(F::Ew), SOFT_SMILE_WIDTH, k));
     }
     fn show_num(&mut self) {
         self.set(F::Nm, 1.0);
@@ -824,10 +833,9 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             match ov.park_mood {
                 ParkMood::Happy => x.o.park_in = Some(t),
                 ParkMood::MildSmile => {
-                    // Distinctly gentler than EgpuOn (which uses LidB=1.0, Hop=0.6, SPARK=1.0).
+                    // Distinctly gentler than EgpuOn (shut eyes, Hop=0.6, SPARK=1.0).
                     let env = ease(p / 0.3) * (1.0 - ease((p - 1.5) / 0.65));
-                    x.set(F::LidB, 0.52 * env);
-                    x.set(F::LidT, 0.08 * env);
+                    x.soft_smile(env);
                     x.set(F::Eh, 74.0);
                     x.set(F::Gy, 2.0 * env);
                     x.o.slow = true;
@@ -910,17 +918,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         Scene::Bsd if !(ov.bsd_left || ov.bsd_right) => cruise(&mut x, t),
         Scene::Bsd => {
             x.on(p::BSD, 1.0);
-            if ov.bsd_left && ov.bsd_right {
-                x.set(F::LidT, 0.38);
-                x.set(F::LidB, 0.16);
-                x.set(F::Tilt, 0.38);
-                x.set(F::Gy, -2.0);
-            } else {
-                // "hm, what is that?": a wedge on the car's side, a flat slit on the other
-                x.set(F::Doubt, if ov.bsd_left { -1.0 } else { 1.0 });
-                x.set(F::Ew, 72.0);
-                x.set(F::Gy, -1.0);
-            }
+            bsd_look(&mut x, t, f32::from(i8::from(ov.bsd_right) - i8::from(ov.bsd_left)));
         }
         Scene::Speedup => {
             if let Some(speed) = ov.rolling_speed {
@@ -1343,7 +1341,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
         Scene::Bookmark => {
             x.on(p::SPARK, if t < 1.2 { 1.0 } else { 0.0 });
-            x.set(F::LidB, 0.6);
+            x.soft_smile(1.0);
             x.set(F::Gy, -4.0);
             x.text("북마크 저장");
         }
@@ -1576,16 +1574,14 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             } else if t < 1.55 {
                 let s = t - 0.45;
                 let env = ease(s / 0.22);
-                x.set(F::LidB, 0.48 * env);
-                x.set(F::LidT, 0.06 * env);
+                x.soft_smile(env);
                 x.set(F::Tilt, -0.08 * env);
                 x.set(F::Gx, 6.0 * env);
                 x.set(F::Gy, 2.0 * env);
                 x.set(F::Eh, lerp(78.0, 74.0, env));
             } else {
                 let k = 1.0 - ease((t - 1.55) / 0.55);
-                x.set(F::LidB, 0.48 * k);
-                x.set(F::LidT, 0.06 * k);
+                x.soft_smile(k);
                 x.set(F::Tilt, -0.08 * k);
                 x.set(F::Gx, 6.0 * k);
                 x.set(F::Gy, 2.0 * k);
@@ -1713,8 +1709,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                             x.on(p::SPARK, 1.0);
                         }
                     } else if t < 2.05 {
-                        x.set(F::LidB, 0.88);
-                        x.set(F::Ew, 68.0);
+                        x.soft_smile(1.0);
                         x.set(F::Gy, -2.0);
                         if t < 1.6 {
                             x.on(p::SPARK, 1.0);
@@ -1771,8 +1766,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                             sin((t - 1.95) * 28.0) * 13.0 * (1.0 - (t - 1.95) / 0.5),
                         );
                     } else if t < 3.25 {
-                        x.set(F::LidB, 0.88);
-                        x.set(F::Ew, 68.0);
+                        x.soft_smile(1.0);
                         x.on(p::BLUSH, 0.6);
                     }
                 }
@@ -1788,15 +1782,15 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                             let sm = if t <= 2.65 {
                                 0.0
                             } else if t <= 3.05 {
-                                lerp(0.0, 0.55, arrival_io((t - 2.65) / 0.40))
+                                lerp(0.0, 1.0, arrival_io((t - 2.65) / 0.40))
                             } else if t <= 3.90 {
-                                0.55
+                                1.0
                             } else if t <= 4.14 {
-                                lerp(0.55, 0.0, arrival_io((t - 3.90) / 0.24))
+                                lerp(1.0, 0.0, arrival_io((t - 3.90) / 0.24))
                             } else {
                                 0.0
                             };
-                            x.set(F::LidB, clamp(sm, 0.0, 1.0));
+                            x.soft_smile(sm);
                         }
                         crate::mood::DriveMood::Normal => {
                             let sm = arrival_smile(t);
@@ -1852,13 +1846,13 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                                 }
                             } else {
                                 let sm = if t <= 3.90 {
-                                    0.50
+                                    1.0
                                 } else if t <= 4.14 {
-                                    lerp(0.50, 0.0, arrival_io((t - 3.90) / 0.24))
+                                    lerp(1.0, 0.0, arrival_io((t - 3.90) / 0.24))
                                 } else {
                                     0.0
                                 };
-                                x.set(F::LidB, clamp(sm, 0.0, 1.0));
+                                x.soft_smile(sm);
                             }
                         }
                     }
@@ -1986,8 +1980,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                                 x.set(F::Eh, 86.0);
                                 x.set(F::Er, 34.0);
                             } else if t < 1.55 {
-                                x.set(F::LidB, 0.88);
-                                x.set(F::Ew, 68.0);
+                                x.soft_smile(1.0);
                                 x.on(p::BLUSH, 0.5);
                             }
                         }
@@ -2030,10 +2023,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                             x.o.blink_scale =
                                 1.0 - pulse_window(t, 0.25, 0.2).max(pulse_window(t, 0.55, 0.2));
                             if (0.8..1.7).contains(&t) {
-                                x.set(F::LidB, 0.65);
-                                x.set(F::Ew, 70.0);
-                                x.set(F::Eh, 84.0);
-                                x.set(F::Er, 34.0);
+                                x.soft_smile(1.0);
                                 x.on(p::SPARK, 0.8);
                             }
                         }
@@ -2223,7 +2213,7 @@ fn top_icon(x: &T) -> bool {
 /// reaction, a tap), the lower lids and the blush stay down; only the cheer after it may smile.
 fn no_smile_in_section(x: &mut T, out: &Output) {
     if out.signals.section_active && out.overlays.section_cheer.is_none() {
-        for key in [F::LidB, F::LbL, F::LbR] {
+        for key in [F::LidB, F::LbL, F::LbR, F::Merry] {
             x.set(key, 0.0);
         }
         x.on(p::BLUSH, 0.0);
@@ -2342,6 +2332,86 @@ pub fn wake_yaw(t: f32) -> f32 {
     -0.40 * exp(-2.6 * s) * ease((SECS - s) / 0.06) * sin(6.0 * PI * s / SECS)
 }
 
+/// A car that stays beside: the look changes every 4–8 s, in an order and at times seeded per entry
+/// (`Output::variety`), and the eyes never leave its side. The uneven half eyes and the wary slant take
+/// turns, so no change goes unseen, each with a second version of its own.
+const BSD_LOOK_SECS: f32 = 6.0;
+const BSD_LOOK_JITTER: f32 = 1.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BsdLook {
+    /// "Hm, what is that?": a wedge on the car's side, a flat slit on the other.
+    Doubt,
+    /// The same eyes with one quick peek further over.
+    DoubtPeek,
+    /// Narrowed, slanted lids.
+    Wary,
+    /// Wide open for a moment, leaning over, then narrowed again.
+    WaryPeek,
+}
+
+fn bsd_look_at(k: f32, salt: f32) -> BsdLook {
+    let second = rnd(k + salt, 5.31, 2.17) < 0.5;
+    match (k.rem_euclid(2.0) < 0.5, second) {
+        (true, false) => BsdLook::Doubt,
+        // the first one is the plain look
+        (true, true) if k <= 0.0 => BsdLook::Doubt,
+        (true, true) => BsdLook::DoubtPeek,
+        (false, false) => BsdLook::Wary,
+        (false, true) => BsdLook::WaryPeek,
+    }
+}
+
+/// `side`: -1 a car on the left, 1 on the right, 0 on both.
+fn bsd_look(x: &mut T, t: f32, side: f32) {
+    let salt = x.salt;
+    let k = jittered_slot(t, BSD_LOOK_SECS, BSD_LOOK_JITTER, salt);
+    let (from, to) = slot_bounds(k, BSD_LOOK_SECS, BSD_LOOK_JITTER, salt);
+    let (q, len) = (t - from, to - from);
+    // a quick look somewhere in the middle of the slot
+    let at = len * (0.35 + 0.25 * rnd(k + salt, 3.77, 0.9));
+    let peek = ease((q - at) / 0.18) * ease((at + 1.1 - q) / 0.3);
+    if side == 0.0 {
+        x.set(F::LidT, 0.38);
+        x.set(F::LidB, 0.16);
+        x.set(F::Tilt, 0.38);
+        x.set(F::Gy, -2.0);
+        // one car, then the other
+        if k > 0.0 {
+            let first = if rnd(k + salt, 7.77, 1.3) < 0.5 { -1.0 } else { 1.0 };
+            let back = ease((q - at - 1.1) / 0.18) * ease((at + 2.2 - q) / 0.3);
+            x.set(F::Gx, 16.0 * first * (peek - back));
+        }
+        return;
+    }
+    let look = bsd_look_at(k, salt);
+    x.set(F::Gy, -1.0);
+    match look {
+        BsdLook::Doubt | BsdLook::DoubtPeek => {
+            x.set(F::Doubt, side);
+            x.set(F::Ew, 72.0);
+            // the two uneven eyes slide over side by side: a full turn of the head would crowd them
+            x.set(F::Gx, 16.0 * side);
+            x.set(F::Sx, 14.0 * side);
+            if look == BsdLook::DoubtPeek {
+                x.set(F::Sx, (14.0 + 12.0 * peek) * side);
+                x.set(F::Gy, -1.0 - 4.0 * peek);
+            }
+        }
+        BsdLook::Wary | BsdLook::WaryPeek => {
+            x.set(F::LidT, 0.3);
+            x.set(F::Tilt, 0.12);
+            x.set(F::Gx, 30.0 * side);
+            if look == BsdLook::WaryPeek {
+                x.set(F::LidT, 0.3 * (1.0 - peek));
+                x.set(F::Tilt, 0.12 * (1.0 - peek));
+                x.set(F::Rot, 0.05 * side * peek);
+                x.set(F::Sx, 8.0 * side * peek);
+            }
+        }
+    }
+}
+
 /// Point camera: a focused stare at the road, then a fed-up glance aside. Lengths and the side vary
 /// (seeded per entry) so it never plays as a fixed left-right-left beat.
 pub const CAMERA_MOOD_CYCLE: f32 = 7.0;
@@ -2398,12 +2468,13 @@ fn bump_mood(x: &mut T, t: f32) {
     x.set(F::Gx, 10.0 * glance);
 }
 
-/// Section: a long, plain wait. Seven looks, none of them a smile, take turns on the section's own
+/// Section: a long, plain wait. Ten looks, none of them a smile, take turns on the section's own
 /// clock in a seeded order with varied lengths: bored flat half-lids, a hard glance one way, the calm
-/// cruising square eyes, a narrowed stare, a hard glance the other way, a slow look up and down, and
-/// a fed-up droop. The same look never comes twice in a row.
+/// cruising square eyes, a narrowed stare, a hard glance the other way, a slow look up and down, a
+/// fed-up droop, and the three of `Bored`. The same look never comes twice in a row.
 pub const SECTION_BORED_CYCLE: f32 = 30.0;
 const SECTION_LOOK_SECS: f32 = 4.3;
+const SECTION_LOOKS: f32 = 10.0;
 
 fn section_bored(x: &mut T, t: f32) {
     x.o.slow = true;
@@ -2462,33 +2533,38 @@ fn section_bored(x: &mut T, t: f32) {
             x.breathe_out(exhale((q - len + 1.6) / 0.9), 16.0);
             x.set(F::Droop, x.get(F::Droop) * (1.0 - ease((q - len + 0.5) / 0.5)));
         }
+        7..=9 => {
+            let side = if rnd(k + salt, 7.77, 1.3) < 0.5 { -1.0 } else { 1.0 };
+            let look = [Bored::Sour, Bored::Nod, Bored::Blank][look as usize - 7];
+            look.pose(&mut x.o.face, q, len, side);
+        }
         _ => {}
     }
 }
 
 /// Section clock at which the fed-up look first comes with `Output::variety` 0 (demos).
 pub fn section_fed_up_age() -> f32 {
-    let k = (0..14).map(|k| k as f32).find(|&k| section_look(k, 0.0) == 6);
+    let k = (0..20).map(|k| k as f32).find(|&k| section_look(k, 0.0) == 6);
     5.0 + slot_bounds(k.unwrap_or(0.0), SECTION_LOOK_SECS, 1.3, 0.0).0
 }
 
-/// Look of section slot `k`: every run of seven slots shows all seven looks once, in a seeded order
-/// (a stride through them), and no look follows itself, not even across runs.
+/// Look of section slot `k`: every run of ten slots shows all ten looks once, in a seeded order
+/// (a stride through them, sharing no factor with ten), and no look follows itself, not even across runs.
 fn section_look(k: f32, salt: f32) -> i32 {
     let order = |c: f32| {
-        let stride = 1.0 + (rnd(c + salt, 2.71, 0.33) * 6.0).floor();
-        let offset = (rnd(c + salt, 9.13, 1.7) * 7.0).floor();
+        let stride = [1.0, 3.0, 7.0, 9.0][(rnd(c + salt, 2.71, 0.33) * 4.0) as usize % 4];
+        let offset = (rnd(c + salt, 9.13, 1.7) * SECTION_LOOKS).floor();
         (stride, offset)
     };
     let at = |k: f32| {
-        let c = (k / 7.0).floor();
-        let i = k - 7.0 * c;
+        let c = (k / SECTION_LOOKS).floor();
+        let i = k - SECTION_LOOKS * c;
         let (stride, offset) = order(c);
-        (i, (i * stride + offset).rem_euclid(7.0))
+        (i, (i * stride + offset).rem_euclid(SECTION_LOOKS))
     };
     let (i, look) = at(k);
     // When a run would open on the look the run before ended with, its first two slots trade
-    // places: still all seven looks once, and never the same look twice in a row.
+    // places: still all ten looks once, and never the same look twice in a row.
     let run = k - i;
     let look = if at(run).1 == at(run - 1.0).1 {
         match i as i32 {
@@ -2762,13 +2838,9 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
         && (ov.bsd_left || ov.bsd_right)
     {
         let side = i8::from(ov.bsd_right) - i8::from(ov.bsd_left);
-        let side = f32::from(side);
-        if scene == Scene::Bsd {
-            // the two uneven eyes slide over side by side: a full turn of the head would crowd them
-            x.set(F::Gx, 16.0 * side);
-            x.set(F::Sx, 14.0 * side);
-        } else {
-            x.set(F::Gx, 30.0 * side);
+        // the scene of its own aims every look itself (`bsd_look`)
+        if scene != Scene::Bsd {
+            x.set(F::Gx, 30.0 * f32::from(side));
         }
     } else if s.started
         && !matches!(
@@ -3116,15 +3188,15 @@ mod tests {
         }
     }
 
-    /// Audit R2 Minor 2: every run of seven section slots shows all seven looks once, and no look
+    /// Audit R2 Minor 2: every run of ten section slots shows all ten looks once, and no look
     /// follows itself, across run boundaries too.
     #[test]
-    fn section_runs_hold_all_seven_looks_and_never_repeat() {
+    fn section_runs_hold_all_ten_looks_and_never_repeat() {
         for seed in 0..40 {
             let salt = seed as f32 * 0.618_034 * 13.0;
             let looks: Vec<i32> = (0..700).map(|k| section_look(k as f32, salt)).collect();
-            for run in looks.chunks(7) {
-                let mut seen = [false; 7];
+            for run in looks.chunks(10) {
+                let mut seen = [false; 10];
                 for &l in run {
                     seen[l as usize] = true;
                 }
@@ -3132,6 +3204,60 @@ mod tests {
             }
             assert!(looks.windows(2).all(|w| w[0] != w[1]), "salt {salt}");
         }
+    }
+
+    /// A car that stays: the eyes change every 4–8 s, differently from one entry to the next but the
+    /// same for the same seed, and always look its way.
+    #[test]
+    fn a_car_that_stays_changes_the_look_every_four_to_eight_seconds() {
+        let pose = |t: f32, side: f32, variety: u32| {
+            let out = Output {
+                scene: Scene::Bsd,
+                t,
+                overlays: Overlays {
+                    bsd_left: side < 0.0,
+                    bsd_right: side > 0.0,
+                    ..Overlays::default()
+                },
+                speed_dir: 1,
+                pass: None,
+                signals: Signals { started: true, enabled: true, ..Signals::NEUTRAL },
+                variety,
+            };
+            targets(&out, &DAY).face
+        };
+        let changes = |side: f32, seed: u32| -> Vec<f32> {
+            let mut at = vec![];
+            let mut last = side;
+            for i in 0..6000 {
+                let t = i as f32 * 0.02;
+                let face = pose(t, side, seed);
+                assert!(face[F::Gx as usize] * side >= 16.0, "{seed} {t}");
+                if face[F::Doubt as usize] != last {
+                    last = face[F::Doubt as usize];
+                    at.push(t);
+                }
+            }
+            at
+        };
+        let mut lengths = (f32::MAX, 0.0_f32);
+        for seed in 1..40 {
+            let side = if seed % 2 == 0 { -1.0 } else { 1.0 };
+            let at = changes(side, seed * 977);
+            assert_eq!(at, changes(side, seed * 977));
+            assert_ne!(at, changes(side, seed * 977 + 1));
+            for pair in at.windows(2) {
+                lengths = (lengths.0.min(pair[1] - pair[0]), lengths.1.max(pair[1] - pair[0]));
+            }
+        }
+        assert!(lengths.0 > 3.95 && lengths.1 < 8.05, "{lengths:?}");
+        assert!(lengths.0 < 5.0 && lengths.1 > 7.0, "it does vary: {lengths:?}");
+        let mut seen = std::collections::HashSet::new();
+        for seed in 0..40 {
+            assert_eq!(bsd_look_at(0.0, seed as f32 * 0.618_034), BsdLook::Doubt);
+            seen.extend((0..20).map(|k| bsd_look_at(k as f32, seed as f32 * 0.618_034) as u8));
+        }
+        assert_eq!(seen.len(), 4);
     }
 
     /// Audit R2 Major 4: a gaze match during section control answers without a smile or blush.
@@ -3166,7 +3292,7 @@ mod tests {
                         variety: 0,
                     };
                     let tg = targets(&out, &DAY);
-                    for key in [F::LidB, F::LbL, F::LbR] {
+                    for key in [F::LidB, F::LbL, F::LbR, F::Merry] {
                         assert_eq!(tg.face[key as usize], 0.0, "{react:?} {key:?}");
                     }
                     assert_eq!(tg.props[p::BLUSH], 0.0, "{react:?}");
@@ -3186,6 +3312,6 @@ mod tests {
             },
             variety: 0,
         };
-        assert!(targets(&out, &DAY).face[F::LidB as usize] > 0.8);
+        assert!(targets(&out, &DAY).face[F::Merry as usize] > 0.8);
     }
 }

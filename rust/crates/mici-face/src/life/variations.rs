@@ -89,7 +89,7 @@ fn warmed(kind: Kind, seed: u32) -> FacePlayer {
 }
 
 #[test]
-fn all_36_play_and_release_the_pose() {
+fn every_script_plays_and_releases_the_pose() {
     for kind in [
         Kind::Cruise,
         Kind::Lead,
@@ -101,8 +101,8 @@ fn all_36_play_and_release_the_pose() {
         Kind::Gaze,
         Kind::Ready,
     ] {
-        let mut seen = [false; 4];
-        for seed in 1..=64 {
+        let mut seen = vec![false; kind.picks().len()];
+        for seed in 1..=400 {
             let mut player = warmed(kind, seed);
             let mut active = None;
             let mut changed = false;
@@ -135,11 +135,11 @@ fn all_36_play_and_release_the_pose() {
                 }
             }
             assert_eq!(returned, 20, "{kind:?} seed {seed} {active:?}");
-            if seen == [true; 4] {
+            if seen.iter().all(|s| *s) {
                 break;
             }
         }
-        assert_eq!(seen, [true; 4], "{kind:?}");
+        assert!(seen.iter().all(|s| *s), "{kind:?} {seen:?}");
     }
 }
 

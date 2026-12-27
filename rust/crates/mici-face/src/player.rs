@@ -1304,17 +1304,19 @@ mod tests {
     #[test]
     fn plain_cruising_smiles_faintly_now_and_then() {
         let (mut face, _) = player(&plain(), 1.0);
-        let (mut smile, mut frames, mut total) = (0.0_f32, 0, 0);
-        for _ in 0..(600.0 / DT) as usize {
+        let (mut smile, mut content, mut frames, mut total) = (0.0_f32, 0.0_f32, 0, 0);
+        for _ in 0..(3000.0 / DT) as usize {
             let out = face.step(DT, &plain());
             if out.scene == Scene::Cruise {
                 total += 1;
                 let lid_b = face.rig.face[F::LidB as usize].t;
                 smile = smile.max(lid_b);
+                content = content.max(face.rig.face[F::Merry as usize].t);
                 frames += usize::from(lid_b > 0.2);
             }
         }
         assert!(smile > 0.28, "smile {smile}");
+        assert!(content > 0.98, "the open-eyed one {content}");
         // faint and rare: a few seconds now and then, never most of the drive
         assert!(
             frames >= 20 && frames * 10 < total,
@@ -1358,7 +1360,12 @@ mod tests {
                 "a smile in a section at {i}"
             );
             // the section's looks, not the far lead's wide-open stare
-            assert!(tg.face[F::LidT as usize] >= 0.12 - 1e-6, "{i}");
+            let mut alone = out;
+            alone.overlays.focus = false;
+            for key in [F::LidT, F::Eh, F::Gx, F::Gy, F::Sour, F::Droop] {
+                let own = targets(&alone, &DAY).face[key as usize];
+                assert_eq!(tg.face[key as usize], own, "{key:?} {i}");
+            }
         }
     }
 
@@ -1398,7 +1405,7 @@ mod tests {
     fn the_faint_smile_keeps_the_eyes_compact() {
         let (mut face, _) = player(&plain(), 1.0);
         let mut seen = false;
-        for _ in 0..(600.0 / DT) as usize {
+        for _ in 0..(3000.0 / DT) as usize {
             let out = face.step(DT, &plain());
             let tg = &face.rig.face;
             if out.scene == Scene::Cruise && tg[F::LidB as usize].t > 0.29 {

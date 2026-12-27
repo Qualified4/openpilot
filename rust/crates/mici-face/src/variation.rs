@@ -1,12 +1,13 @@
 //! Calm-scene variations. Each one reshapes the targets of a scene that
 //! already exists: gaze, blink timing, head tilt, order and pace. Warnings, numbers and HUD stay.
 use super::{
+    bored::Bored,
     director::{GazeReactKind, Output, REST_AFTER},
     life::{Gesture, Life},
     math::{ease, sin},
     rig::{F, FACE_COUNT},
     scene::Scene,
-    targets::{p, Targets},
+    targets::{p, Targets, SOFT_SMILE_WIDTH},
 };
 use core::f32::consts::PI;
 
@@ -18,10 +19,27 @@ pub enum Variation {
     A,
     B,
     C,
+    /// The bored looks (`Bored`), on a plain drive or a wait.
+    Sour,
+    Nod,
+    Blank,
+    /// Content: a smile with the eyes open.
+    Content,
 }
 
 impl Variation {
+    /// What every calm scene has.
     pub const ALL: [Self; 4] = [Self::Current, Self::A, Self::B, Self::C];
+    const CALM: [Self; 8] = [
+        Self::Current,
+        Self::A,
+        Self::B,
+        Self::C,
+        Self::Sour,
+        Self::Nod,
+        Self::Blank,
+        Self::Content,
+    ];
 }
 
 /// Lead focus and sleep share their director scene with other expressions.
@@ -84,6 +102,16 @@ impl Kind {
         })
     }
 
+    /// The scripts this scene draws from.
+    pub(crate) fn picks(self) -> &'static [Variation] {
+        match self {
+            Self::Cruise | Self::Stop => &Variation::CALM,
+            // its own B is the content one
+            Self::Hold => &Variation::CALM[..7],
+            _ => &Variation::ALL,
+        }
+    }
+
     fn age(self, out: &Output) -> f32 {
         if self == Self::Doze {
             out.overlays.stopped_secs - REST_AFTER
@@ -122,7 +150,7 @@ impl Schedule {
         let unit = Life::next_unit(&mut self.rng[kind as usize]);
         let last = &mut self.previous[kind as usize];
         // On these four faces Current represents the whole weighted gesture
-        // repertoire. Give each of the three new scripts one place beside it.
+        // repertoire. Give each script one place beside it.
         let extra = if matches!(kind, Kind::Cruise | Kind::Lead | Kind::Stop | Kind::Hold)
             && *last != Some(Variation::Current)
         {
@@ -130,12 +158,13 @@ impl Schedule {
         } else {
             0
         };
-        let n = Variation::ALL.len() + extra - usize::from(last.is_some());
+        let picks = kind.picks();
+        let n = picks.len() + extra - usize::from(last.is_some());
         let mut index = ((unit * n as f32) as usize).saturating_sub(extra);
         if last.is_some_and(|v| index >= v as usize) {
             index += 1;
         }
-        let pick = Variation::ALL[index];
+        let pick = picks[index];
         *last = Some(pick);
         pick
     }
@@ -149,10 +178,8 @@ impl Schedule {
     }
 
     pub(crate) fn scripted(&self) -> bool {
-        matches!(
-            self.playing,
-            Some((Variation::A | Variation::B | Variation::C, _))
-        )
+        self.playing
+            .is_some_and(|(pick, _)| pick != Variation::Current)
     }
 
     /// The existing gesture timer grants one slot. Current keeps the old weighted gesture.
@@ -219,6 +246,32 @@ fn apply(o: &mut Targets, out: &Output, k: Kind, pick: Variation, t: f32) {
         o.face[F::Droop as usize] = 0.0;
     }
     let mut x = Pose(o);
+    let bored = match pick {
+        Variation::Sour => Some(Bored::Sour),
+        Variation::Nod => Some(Bored::Nod),
+        Variation::Blank => Some(Bored::Blank),
+        _ => None,
+    };
+    if let Some(look) = bored {
+        // the side changes with the scene it interrupts, never within one script
+        let side = if out.variety % 2 == 0 { -1.0 } else { 1.0 };
+        look.pose(&mut x.0.face, t, IDLE_SECS - 0.4, side);
+        x.0.scan_gaze = false;
+        x.0.slow_gaze = look != Bored::Nod;
+        match look {
+            // one slow blink
+            Bored::Blank => x.blink(dip(t, 3.4, 0.7)),
+            Bored::Nod => x.blink(0.0),
+            Bored::Sour => {}
+        }
+        o.life.blink_hold |= o.suppress_blink;
+        return;
+    }
+    if pick == Variation::Content {
+        x.content(t);
+        o.life.blink_hold |= o.suppress_blink;
+        return;
+    }
     match k {
         Kind::Cruise => cruise(&mut x, t, pick),
         Kind::Lead => lead(&mut x, t, pick),
@@ -292,6 +345,18 @@ impl Pose<'_> {
     fn squint(&mut self, k: f32) {
         self.mix(F::Eh, 38.0, k);
         self.mix(F::Er, 19.0, k);
+    }
+    fn soft_smile(&mut self, k: f32) {
+        self.set(F::Merry, k);
+        self.mix(F::Ew, SOFT_SMILE_WIDTH, k);
+    }
+    /// The smile comes, stays a while and leaves, with one blink before and one after.
+    fn content(&mut self, q: f32) {
+        let k = hold(q, 0.8, 4.8, 0.7);
+        self.soft_smile(k);
+        self.add(F::Gy, 3.0 * k);
+        self.set(F::Rot, 0.03 * k * sin((q - 0.8) * PI * 0.5));
+        self.blink(dip(q, 0.4, 0.22).max(dip(q, 5.8, 0.22)));
     }
     fn wink_right(&mut self) {
         for (key, value) in [
@@ -397,12 +462,7 @@ fn brake_hold(x: &mut Pose<'_>, q: f32, pick: Variation) {
     match pick {
         Variation::A => x.blink(dip(q, 1.0, 0.9).max(dip(q, 3.2, 0.9))),
         Variation::B => {
-            // content half-moon eyes
-            let k = hold(q, 0.8, 4.8, 0.7);
-            x.set(F::LidB, 0.6 * k);
-            x.mix(F::Eh, 70.0, k);
-            x.set(F::Gy, 2.0 + 3.0 * k);
-            x.blink(dip(q, 5.8, 0.22));
+            x.content(q);
         }
         _ => {
             // blink, look aside, blink, come back
@@ -478,8 +538,7 @@ fn greeting(x: &mut Pose<'_>, t: f32, pick: Variation) {
         Variation::A => {
             if (0.3..2.05).contains(&t) {
                 let nod = dip(t, 0.45, 0.5).max(dip(t, 1.05, 0.5));
-                x.set(F::LidB, 0.88);
-                x.set(F::Ew, 70.0);
+                x.soft_smile(1.0);
                 x.set(F::Gy, 16.0 * nod);
                 x.0.props[p::BLUSH] = 0.5;
             }
@@ -501,8 +560,7 @@ fn greeting(x: &mut Pose<'_>, t: f32, pick: Variation) {
                 let dir = if t < 1.0 { -1.0 } else { 1.0 };
                 x.set(F::Rot, 0.14 * dir);
                 x.set(F::Gx, 8.0 * dir);
-                x.set(F::LidB, 0.7);
-                x.set(F::Ew, 70.0);
+                x.soft_smile(1.0);
                 x.0.props[p::BLUSH] = 0.5;
             }
         }
@@ -515,7 +573,7 @@ fn gaze_match(x: &mut Pose<'_>, t: f32, dir: f32, pick: Variation) {
         Variation::A => {
             if t < 1.6 {
                 x.gaze(26.0 * dir, 14.0 * dip(t, 0.4, 0.6));
-                x.set(F::LidB, 0.55 * ease((t - 0.3) / 0.3));
+                x.soft_smile(ease((t - 0.3) / 0.3));
             }
         }
         Variation::B => {
@@ -614,8 +672,8 @@ mod tests {
         ] {
             let mut b = a;
             let mut last = None;
-            let mut seen = [false; 4];
-            for _ in 0..64 {
+            let mut seen = vec![false; kind.picks().len()];
+            for _ in 0..256 {
                 let pick = a.choose(kind);
                 b.choose(if kind == Kind::Greeting {
                     Kind::Go
@@ -627,7 +685,7 @@ mod tests {
                 last = Some(pick);
                 seen[pick as usize] = true;
             }
-            assert_eq!(seen, [true; 4], "{kind:?}");
+            assert!(seen.iter().all(|s| *s), "{kind:?} {seen:?}");
         }
     }
 }

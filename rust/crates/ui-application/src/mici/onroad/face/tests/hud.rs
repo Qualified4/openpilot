@@ -32,7 +32,7 @@ const RECT: Rect = Rect {
     height: H,
 };
 /// Every demo button (the Carrot Web test checks `DemoAction::parse` against the page).
-const DEMOS: [&str; 117] = [
+const DEMOS: [&str; 122] = [
     "greet_morning",
     "greet_day",
     "greet_evening",
@@ -84,7 +84,12 @@ const DEMOS: [&str; 117] = [
     "pass_look",
     "bsd_left",
     "bsd_right",
+    "bsd_long",
     "fed_up",
+    "bored_sour",
+    "bored_nod",
+    "bored_blank",
+    "soft_smile",
     "lead_close",
     "hands_warn",
     "eyes_warn",
@@ -1200,6 +1205,11 @@ fn hud_demos_show_what_their_buttons_say() {
         assert_eq!(tg.face[F::Doubt as usize], side, "{action}");
         assert!(tg.face[F::Gx as usize] * side > 10.0, "{action}");
     }
+    // the long one changes its eyes on the way and never lets the car go
+    let mut long = |secs| at("bsd_long", secs).0.face;
+    let doubts = [1.0, 9.0, 15.0, 21.0].map(|secs| long(secs)[F::Doubt as usize]);
+    assert!(doubts.contains(&-1.0) && doubts.contains(&0.0), "{doubts:?}");
+    assert!((1..=21).all(|secs| long(f64::from(secs))[F::Gx as usize] < -10.0));
     // plain eyes first, then the thin drooping line
     assert_eq!(at("fed_up", 0.5).0.face[F::Droop as usize], 0.0);
     assert_eq!(at("fed_up", 2.0).0.face[F::Droop as usize], 1.0);

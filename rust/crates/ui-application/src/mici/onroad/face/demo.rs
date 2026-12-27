@@ -68,6 +68,10 @@ const SWITCH_AT: f64 = 0.6;
 const SWITCH_TAIL: f64 = 1.0;
 const LIMIT_STEP_SECS: f64 = 1.8;
 const EGPU_LOADING_SECS: f64 = 1.8;
+/// A whole calm script (`variation`) and the way back.
+const CALM_SCRIPT_SECS: f64 = 7.0;
+/// Long enough for a few of the looks that take turns beside a car.
+const BSD_LONG_SECS: f64 = 22.0;
 const EGPU_FAIL_SECS: f64 = 5.0;
 const PASS_MODE: PassMode = PassMode::Normal { pct: 30.0 };
 /// Maximum allowed regular file size for `/tmp/mici_face_demo.json`.
@@ -122,11 +126,14 @@ pub enum DemoAction {
     Disengage,
     DriveCalm,
     FedUp,
+    /// One calm script on a plain drive: a bored look or the open-eyed smile.
+    Calm(Variation),
     LaneLeft,
     LaneRight,
     PassLook,
     BsdLeft,
     BsdRight,
+    BsdLong,
     LeadClose,
     HandsWarn,
     EyesWarn,
@@ -207,12 +214,17 @@ impl DemoAction {
             "engage" => Some(Self::Engage),
             "disengage" => Some(Self::Disengage),
             "fed_up" => Some(Self::FedUp),
+            "bored_sour" => Some(Self::Calm(Variation::Sour)),
+            "bored_nod" => Some(Self::Calm(Variation::Nod)),
+            "bored_blank" => Some(Self::Calm(Variation::Blank)),
+            "soft_smile" => Some(Self::Calm(Variation::Content)),
             "drive_calm" => Some(Self::DriveCalm),
             "lane_left" => Some(Self::LaneLeft),
             "lane_right" => Some(Self::LaneRight),
             "pass_look" => Some(Self::PassLook),
             "bsd_left" => Some(Self::BsdLeft),
             "bsd_right" => Some(Self::BsdRight),
+            "bsd_long" => Some(Self::BsdLong),
             "lead_close" => Some(Self::LeadClose),
             "hands_warn" => Some(Self::HandsWarn),
             "eyes_warn" => Some(Self::EyesWarn),
@@ -362,6 +374,8 @@ impl DemoAction {
             Self::EgpuOn => EGPU_LOADING_SECS + 3.0,
             Self::EgpuOff => EGPU_FAIL_SECS,
             Self::Sequence(Sequence::Doze) => 16.0,
+            Self::Calm(_) => CALM_SCRIPT_SECS,
+            Self::BsdLong => BSD_LONG_SECS,
             Self::DriveCalm
             | Self::Show(Scene::Lead)
             | Self::Sequence(Sequence::Stop | Sequence::Hold) => 8.0,
@@ -761,6 +775,9 @@ impl FaceDemo {
     }
 
     fn next_variation(&mut self, action: DemoAction) -> (Variation, SeatGazeVariant) {
+        if let DemoAction::Calm(pick) = action {
+            return (pick, SeatGazeVariant::Smile);
+        }
         let Some(index) = VARIED.iter().position(|a| *a == action) else {
             return (Variation::Current, SeatGazeVariant::Smile);
         };
@@ -792,7 +809,7 @@ impl FaceDemo {
             };
         }
         let age = match (cur.action, out.scene) {
-            (DemoAction::DriveCalm, _)
+            (DemoAction::DriveCalm | DemoAction::Calm(_), _)
             | (DemoAction::Show(Scene::Lead), _)
             | (DemoAction::Sequence(Sequence::Hold), _) => elapsed as f32,
             (DemoAction::Sequence(Sequence::Stop), Scene::Stop) => out.t,
@@ -1284,7 +1301,7 @@ impl FaceDemo {
                 }
                 Scene::Limit
             }
-            DemoAction::DriveCalm => {
+            DemoAction::DriveCalm | DemoAction::Calm(_) => {
                 cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
                 Scene::Cruise
             }
@@ -1314,9 +1331,9 @@ impl FaceDemo {
                 });
                 Scene::PassLook
             }
-            DemoAction::BsdLeft | DemoAction::BsdRight => {
+            DemoAction::BsdLeft | DemoAction::BsdRight | DemoAction::BsdLong => {
                 cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
-                signals.left_blindspot = cur.action == DemoAction::BsdLeft;
+                signals.left_blindspot = cur.action != DemoAction::BsdRight;
                 signals.right_blindspot = !signals.left_blindspot;
                 overlays.bsd_left = signals.left_blindspot;
                 overlays.bsd_right = signals.right_blindspot;

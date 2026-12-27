@@ -96,8 +96,12 @@ pub enum F {
     Doubt,
     /// The drooping line levels out to `-   -` (1) as the breath leaves.
     Level,
+    /// The long unimpressed half eyes, narrower at the nose (bored).
+    Sour,
+    /// A smile with the eyes open: round above, the lower lid up softly.
+    Merry,
 }
-pub const FACE_COUNT: usize = 36;
+pub const FACE_COUNT: usize = 38;
 /// (rest value, stiffness, damping ratio) from mockup `FACE`.
 const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (66.0, 200.0, 0.5),
@@ -136,6 +140,8 @@ const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (0.0, 110.0, 0.9),
     (0.0, 130.0, 0.85),
     (0.0, 110.0, 1.0),
+    (0.0, 90.0, 1.0),
+    (0.0, 130.0, 0.95),
 ];
 
 pub type Rgb = [f32; 3];
@@ -648,7 +654,7 @@ impl Rig {
             // Section control starts: no smile may linger, neither in the delay line nor on the
             // lower-lid spring itself.
             self.lag.reset();
-            for key in [F::LidB, F::LbL, F::LbR] {
+            for key in [F::LidB, F::LbL, F::LbR, F::Merry] {
                 let spring = &mut self.face[key as usize];
                 (spring.x, spring.v, spring.t) = (0.0, 0.0, 0.0);
             }
@@ -659,7 +665,7 @@ impl Rig {
         // own eyes on its first frame: the lids snap to the warning's pose.
         if targets.urgent && (self.snap_warning || (!self.targets.urgent && self.life_recent > 0.0))
         {
-            for key in [F::LidT, F::LidB, F::Tilt, F::Bend, F::Droop] {
+            for key in [F::LidT, F::LidB, F::Tilt, F::Bend, F::Droop, F::Sour, F::Merry] {
                 let spring = &mut self.face[key as usize];
                 spring.x = spring.t;
                 spring.v = 0.0;
@@ -694,6 +700,7 @@ impl Rig {
         self.life.neutral = self.face[F::LidB as usize].x < 0.05
             && self.face[F::LbL as usize].x < 0.05
             && self.face[F::LbR as usize].x < 0.05
+            && self.face[F::Merry as usize].x < 0.05
             && self.props[p::BLUSH].x < 0.02;
         self.life.step(dt, cue, on);
         if !on {
@@ -775,6 +782,8 @@ impl Rig {
                 F::LbL,
                 F::LbR,
                 F::LidB,
+                F::Sour,
+                F::Merry,
                 F::Star,
                 F::Xx,
                 F::Rot,
