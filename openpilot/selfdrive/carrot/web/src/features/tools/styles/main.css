@@ -1053,9 +1053,9 @@
     padding: calc(env(safe-area-inset-top, 0px) + 12px) var(--tools-page-gutter-inline) max(var(--tools-page-gutter-block), 10px);
     z-index: 2200;
     background: var(--tools-console-bg);
-    border-top: 1px solid color-mix(in srgb, var(--md-outline-var) 24%, transparent);
     overflow: hidden;
-    box-shadow: var(--shadow-1);
+    /* Parked above the viewport; a shadow here would bleed onto the page top. */
+    box-shadow: none;
     -webkit-backdrop-filter: blur(8px) saturate(1.02);
     backdrop-filter: blur(8px) saturate(1.02);
     opacity: 1;
@@ -1067,6 +1067,7 @@
 
   .page--tools.tools-log-expanded > .tools-console-dock.tools-notifications--portrait {
     pointer-events: auto;
+    box-shadow: var(--shadow-1);
     transform: translateY(0);
   }
 

@@ -413,8 +413,6 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 @media (width < 850px) {
   #pageSetting #nordicMaster button[data-nordic-setting] { min-height: 66px; }
   #pageTools .fold-services button:not(.btn) { min-height: 54px; }
-  #pageTools .tools-scroll-stack { padding-inline: 4px; }
-  #pageHome .fold-software { margin-top: 12px; }
 }
 @media (max-width: 480px) {
   .fold-home .nordic-card, .fold-home .nordic-card .btn { font-size: 13px; padding-inline: 8px; gap: 4px; }

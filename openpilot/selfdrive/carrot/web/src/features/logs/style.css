@@ -1200,7 +1200,6 @@
 
 @media (min-width: 900px) {
   .logs-shell {
-    --logs-content-inline: clamp(18px, 3vw, 34px);
     --logs-route-media-column: minmax(260px, 34%);
   }
 

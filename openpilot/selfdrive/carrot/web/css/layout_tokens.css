@@ -4,7 +4,7 @@
   --tools-page-gutter-inline: var(--page-gutter-inline);
   --tools-page-gutter-block: var(--page-gutter-block);
   --terminal-page-gutter-inline: var(--page-gutter-inline);
-  --logs-shell-inline: clamp(12px, 3.5vw, 24px);
+  --logs-shell-inline: var(--fold-edge);
 }
 
 @media (min-aspect-ratio: 13/10), (horizontal-viewport-segments: 2), (vertical-viewport-segments: 2), (min-width: 640px) and (min-height: 650px) {
