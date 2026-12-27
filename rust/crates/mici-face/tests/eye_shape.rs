@@ -410,9 +410,9 @@ fn arrival_pin_starts_and_ends_with_new_square_eye() {
     use openpilot_mici_face::mood::DriveMood;
     assert!((arrival_eye_pose(0.2, DriveMood::Normal).square - 1.0).abs() < 1e-4);
     assert!(arrival_eye_pose(0.90, DriveMood::Normal).square < 0.05);
-    assert!(arrival_eye_pose(2.10, DriveMood::Normal).square < 0.05);
-    assert!((arrival_eye_pose(2.40, DriveMood::Normal).square - 1.0).abs() < 1e-4);
-    assert!((arrival_eye_pose(3.00, DriveMood::Normal).square - 1.0).abs() < 1e-4);
+    assert!(arrival_eye_pose(1.30, DriveMood::Normal).square < 0.05);
+    assert!((arrival_eye_pose(2.70, DriveMood::Normal).square - 1.0).abs() < 1e-4);
+    assert!((arrival_eye_pose(3.60, DriveMood::Normal).square - 1.0).abs() < 1e-4);
 }
 
 #[cfg(feature = "raster")]
@@ -512,7 +512,7 @@ fn export_eye_shape_visuals() {
                 s.long_active = false;
                 s.gear = Gear::Park;
                 ov.greeting = GreetingKind::Arrival;
-                t = 2.60;
+                t = 3.20;
             }
             Scene::GapBand => {
                 ov.gap_band_lead_lat = 0.85;
@@ -681,7 +681,7 @@ fn export_eye_shape_visuals() {
         }
     }
 
-    // 4. Arrival pin sequence key frames (0.3s, 0.85s, 2.15s, 2.55s, 3.30s)
+    // 4. Arrival pin sequence key frames
     std::fs::create_dir_all(format!("{dir}/arrival")).unwrap();
     {
         let mut s = driving_signals();
@@ -698,9 +698,9 @@ fn export_eye_shape_visuals() {
         for (label, age) in [
             ("01_start", 0.30_f32),
             ("02_flatten", 0.82),
-            ("03_popup", 2.25),
-            ("04_new_eye", 2.60),
-            ("05_smile", 3.35),
+            ("03_popup", 2.78),
+            ("04_new_eye", 3.20),
+            ("05_smile", 3.95),
         ] {
             let tg = targets(&frame(Scene::Greeting, s, ov, age), &DAY);
             render_one(tg, age, &format!("{dir}/arrival/{label}.png"));

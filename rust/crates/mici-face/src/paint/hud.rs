@@ -519,6 +519,8 @@ pub struct ArrivalEyePose {
 
 const ARRIVAL_FLOOR: f32 = 166.0;
 const ARRIVAL_Z: f32 = 2.35;
+/// Seconds the lift adds before the mood's expression and caption.
+pub(crate) const ARRIVAL_LIFT_SECS: f32 = 0.6;
 
 fn d1_io(x: f32) -> f32 {
     let x = clamp(x, 0.0, 1.0);
@@ -544,13 +546,111 @@ fn d1_back(x: f32) -> f32 {
     1.0 + 2.6 * (x - 1.0).powi(3) + 1.6 * (x - 1.0).powi(2)
 }
 
-/// True during the middle hold/hop/flatten phase (`0.98..2.11s`) when the pin/bar owns the centre.
+/// True while the pin stands alone, between crushing the eyes and being lifted by them.
 pub fn arrival_hides_eyes(age: f32) -> bool {
-    (0.98..2.11).contains(&age)
+    (0.98..LIFT_AT).contains(&age)
+}
+
+/// The eyes squeeze out from under the pin.
+const LIFT_AT: f32 = 1.24;
+/// The pin leaves the eyes.
+const THROW_AT: f32 = 2.62;
+/// The eyes spring up from the recoil of the throw.
+const POP_AT: f32 = 2.70;
+/// The lower edge of the eyes while they carry the pin.
+const LIFT_BASE: f32 = 178.0;
+
+/// Upper lids at full strain.
+pub(crate) const LIFT_LID: f32 = 0.2;
+
+type Key = (f32, f32, fn(f32) -> f32);
+
+/// Value of a keyframe track: each key eases from the one before it.
+fn keyed(t: f32, start: (f32, f32), keys: &[Key]) -> f32 {
+    let (mut t0, mut v0) = start;
+    for &(t1, v1, ease) in keys {
+        if t < t1 {
+            return lerp(v0, v1, ease(clamp((t - t0) / (t1 - t0), 0.0, 1.0)));
+        }
+        (t0, v0) = (t1, v1);
+    }
+    v0
+}
+
+/// Height of the eyes while they work under the pin: a first heave, the weight pressing them back
+/// down, a longer second one, a crouch, the throw, and its recoil.
+fn lift_height(age: f32) -> f32 {
+    let h = keyed(
+        age,
+        (LIFT_AT, 4.0),
+        &[
+            (1.42, 16.0, d1_out),
+            (1.78, 38.0, d1_io),
+            (1.92, 21.0, d1_io),
+            (2.40, 62.0, d1_io),
+            (2.54, 22.0, d1_io),
+            (THROW_AT, 70.0, d1_quad),
+            (POP_AT, 30.0, d1_out),
+        ],
+    );
+    h + 1.1 * lift_strain(age) * sin(age * 66.0)
+}
+
+/// How hard the eyes push, `0..1`.
+pub(crate) fn lift_strain(age: f32) -> f32 {
+    keyed(
+        age,
+        (1.42, 0.0),
+        &[
+            (1.70, 0.8, d1_io),
+            (1.90, 0.25, d1_io),
+            (2.30, 1.0, d1_io),
+            (2.52, 0.0, d1_io),
+        ],
+    )
+}
+
+fn lift_pose(age: f32) -> ArrivalEyePose {
+    let h = lift_height(age);
+    let w = keyed(
+        age,
+        (LIFT_AT, 10.0),
+        &[
+            (1.42, 92.0, d1_out),
+            (1.78, 80.0, d1_io),
+            (1.92, 92.0, d1_io),
+            (2.40, 74.0, d1_io),
+            (2.54, 96.0, d1_io),
+            (THROW_AT, 66.0, d1_quad),
+            (POP_AT, 90.0, d1_out),
+        ],
+    );
+    ArrivalEyePose {
+        // Always two eyes: the pin's tip rests in the notch between them.
+        sep: w + 10.0,
+        eye_y: LIFT_BASE - h * 0.5,
+        w,
+        h,
+        alpha: clamp((age - LIFT_AT) / 0.06, 0.0, 1.0),
+        square: clamp((h - 12.0) / 12.0, 0.0, 1.0),
+    }
+}
+
+/// Where the pin's tip is and how far the pin leans once the eyes are under it.
+fn lifted_pin(age: f32) -> (f32, f32) {
+    // The straining lids lower the top of the eyes, and the tip with it.
+    let on_eyes = |age: f32| {
+        let top = LIFT_BASE - lift_height(age) * (1.0 - LIFT_LID * lift_strain(age));
+        (top + 4.0).min(ARRIVAL_FLOOR)
+    };
+    let sway = 0.055 * lift_strain(age) * sin((age - 1.42) * 7.5);
+    let fly = (age - THROW_AT).max(0.0);
+    let y = on_eyes(age.min(THROW_AT)) - 900.0 * fly - 3200.0 * fly * fly;
+    (y, sway + 2.6 * fly)
 }
 
 /// Computes the arrival eye pose for `paint.rs` (`eye_mesh`) so eyes flatten under the pin,
-/// disappear while the pin stands/hops, then spring back up from the flattened bar and play the
+/// disappear while it stands, heave it up from below, throw it off, spring up and play the
 /// mood-specific expression (`Calm`, `Normal`, `Live`, `Rough`).
 pub fn arrival_eye_pose(age: f32, mood: crate::mood::DriveMood) -> ArrivalEyePose {
     if age < 0.98 {
@@ -589,7 +689,7 @@ pub fn arrival_eye_pose(age: f32, mood: crate::mood::DriveMood) -> ArrivalEyePos
             alpha: (1.0 - g.powi(5)).max(0.0),
             square: 1.0 - d,
         }
-    } else if age < 2.11 {
+    } else if age < LIFT_AT {
         ArrivalEyePose {
             sep: 128.0,
             eye_y: 112.0,
@@ -598,47 +698,43 @@ pub fn arrival_eye_pose(age: f32, mood: crate::mood::DriveMood) -> ArrivalEyePos
             alpha: 0.0,
             square: 0.0,
         }
+    } else if age < POP_AT {
+        lift_pose(age)
     } else {
-        let u = if age <= 2.10 {
-            0.0
-        } else if age <= 2.42 {
-            d1_back((age - 2.10) / 0.32)
-        } else {
-            1.0
-        };
-        let mut h = if age <= 2.10 {
-            9.0
-        } else if age <= 2.30 {
-            lerp(9.0, 90.0, d1_out((age - 2.10) / 0.20))
-        } else if age <= 2.42 {
-            lerp(90.0, 72.0, d1_io((age - 2.30) / 0.12))
-        } else if age <= 2.52 {
-            lerp(72.0, 78.0, d1_io((age - 2.42) / 0.10))
-        } else {
-            78.0
-        };
-        let mut w = if age <= 2.10 {
-            104.0
-        } else if age <= 2.30 {
-            lerp(104.0, 60.0, d1_out((age - 2.10) / 0.20))
-        } else if age <= 2.42 {
-            lerp(60.0, 70.0, d1_io((age - 2.30) / 0.12))
-        } else if age <= 2.52 {
-            lerp(70.0, 66.0, d1_io((age - 2.42) / 0.10))
-        } else {
-            66.0
-        };
-        let mut eye_y = if age <= 2.10 {
-            ARRIVAL_FLOOR + 2.0
-        } else if age <= 2.32 {
-            lerp(ARRIVAL_FLOOR + 2.0, 104.0, d1_out((age - 2.10) / 0.22))
-        } else if age <= 2.46 {
-            lerp(104.0, 114.0, d1_io((age - 2.32) / 0.14))
-        } else if age <= 2.54 {
-            lerp(114.0, 112.0, d1_io((age - 2.46) / 0.08))
-        } else {
-            112.0
-        };
+        // Out of the recoil in one stretch, past the resting pose and back.
+        let from = lift_pose(POP_AT);
+        let mut h = keyed(
+            age,
+            (POP_AT, from.h),
+            &[
+                (2.86, 98.0, d1_out),
+                (2.99, 70.0, d1_io),
+                (3.11, 80.0, d1_io),
+                (3.20, 78.0, d1_io),
+            ],
+        );
+        let mut w = keyed(
+            age,
+            (POP_AT, from.w),
+            &[
+                (2.86, 56.0, d1_out),
+                (2.99, 72.0, d1_io),
+                (3.11, 65.0, d1_io),
+                (3.20, 66.0, d1_io),
+            ],
+        );
+        let mut eye_y = keyed(
+            age,
+            (POP_AT, from.eye_y),
+            &[
+                (2.88, 98.0, d1_out),
+                (3.02, 116.0, d1_io),
+                (3.14, 112.0, d1_io),
+            ],
+        );
+        let sep = lerp(from.sep, 128.0, d1_back((age - POP_AT) / 0.26));
+        // The mood's own expression keeps its clock, started later.
+        let age = age - ARRIVAL_LIFT_SECS;
         let blink_at = |at: f32| 1.0 - 0.94 * (1.0 - (age - at).abs() / 0.08).max(0.0);
         let mut blink = 1.0_f32;
         match mood {
@@ -692,20 +788,13 @@ pub fn arrival_eye_pose(age: f32, mood: crate::mood::DriveMood) -> ArrivalEyePos
                 blink = blink_at(3.55);
             }
         }
-        let square = if age <= 2.10 {
-            0.0
-        } else if age <= 2.34 {
-            d1_out((age - 2.10) / 0.24)
-        } else {
-            1.0
-        };
         ArrivalEyePose {
-            sep: 2.0 * lerp(46.0, 64.0, u),
+            sep,
             eye_y,
             w,
             h: (h * blink).max(3.0),
             alpha: 1.0,
-            square,
+            square: 1.0,
         }
     }
 }
@@ -722,6 +811,7 @@ impl Painter {
     let Some((GreetingKind::Arrival, age, _)) = rig.targets.greeting else {
         return Ok(());
     };
+    let age = age - ARRIVAL_LIFT_SECS;
     let mood = rig.targets.arrival_mood;
     match mood {
         crate::mood::DriveMood::Live => {
@@ -761,7 +851,7 @@ impl Painter {
         }
         _ => {}
     }
-    // Text appears right after eyes pop out (2.35..2.60s) so drivers who shut off within 4s see it.
+    // The caption follows the eyes as soon as they are up, for drivers who shut the car off quickly.
     let q_in = if age <= 2.35 {
         0.0
     } else if age <= 2.60 {
@@ -839,29 +929,44 @@ const PIN_SHAPE: PinShape = PinShape {
     hole_r: 7.4,
 };
 
-/// Draws the arrival pin behind the face (`0.45..2.06s`): drops, squashes, bounces, stands still,
-/// hops, then flattens into the eye-coloured bar at `1.94..2.06s`. Zero per-frame heap allocations.
-pub(super) fn arrival_pin_behind(
-    pen: &mut Pen<'_>,
-    rig: &Rig,
-    eye_col: Rgb,
-    eye_tone: EyeTone,
-) -> Result<(), Error> {
+/// Tip of the pin while it drops on the eyes, bounces and comes to rest.
+fn falling_pin(age: f32) -> f32 {
+    if age <= 0.76 {
+        lerp(-6.0, ARRIVAL_FLOOR, d1_quad((age - 0.45) / 0.31))
+    } else if age <= 0.90 {
+        lerp(ARRIVAL_FLOOR, ARRIVAL_FLOOR - 20.0, d1_out((age - 0.76) / 0.14))
+    } else if age <= 1.04 {
+        lerp(ARRIVAL_FLOOR - 20.0, ARRIVAL_FLOOR, d1_quad((age - 0.90) / 0.14))
+    } else if age <= 1.11 {
+        lerp(ARRIVAL_FLOOR, ARRIVAL_FLOOR - 5.0, d1_out((age - 1.04) / 0.07))
+    } else if age <= 1.18 {
+        lerp(ARRIVAL_FLOOR - 5.0, ARRIVAL_FLOOR, d1_quad((age - 1.11) / 0.07))
+    } else {
+        ARRIVAL_FLOOR
+    }
+}
+
+/// Draws the arrival pin behind the face: it drops, squashes the eyes, bounces and stands, then sits on
+/// the eyes that heave it up and flies off the top. Zero per-frame heap allocations.
+pub(super) fn arrival_pin_behind(pen: &mut Pen<'_>, rig: &Rig) -> Result<(), Error> {
     let Some((GreetingKind::Arrival, age, _)) = rig.targets.greeting else {
         return Ok(());
     };
-    arrival_pin_at(pen, age, eye_col, eye_tone)
+    arrival_pin_at(pen, age)
 }
 
-fn arrival_pin_at(
-    pen: &mut Pen<'_>,
-    age: f32,
-    eye_col: Rgb,
-    eye_tone: EyeTone,
-) -> Result<(), Error> {
-    if !(age > 0.45 && age < 2.11) {
+fn arrival_pin_at(pen: &mut Pen<'_>, age: f32) -> Result<(), Error> {
+    if age <= 0.45 {
         return Ok(());
     }
+    let (y, lean) = if age < LIFT_AT { (falling_pin(age), 0.0) } else { lifted_pin(age) };
+    // Gone once the tip and its glow are above the panel.
+    if y < -30.0 {
+        return Ok(());
+    }
+    // Leaning turns the points about the tip; the pin stays one symmetric profile.
+    let (lean_c, lean_s) = (cos(lean), sin(lean));
+    let leaned = |dx: f32, py: f32| (268.0 + dx * lean_c - (py - y) * lean_s, y + dx * lean_s + (py - y) * lean_c);
     const PIN: Rgb = [255.0 / BLOOM, 206.0 / BLOOM, 112.0 / BLOOM];
     const PIN_LIT: Rgb = [255.0, 206.0, 112.0];
     const ARC_STEPS: usize = 24;
@@ -869,12 +974,15 @@ fn arrival_pin_at(
     const TIP_STEPS: usize = 8;
     const COUNT: usize = (ARC_STEPS + 1) + BEZ_STEPS + TIP_STEPS;
 
+    let at = |pen: &Pen<'_>, dx: f32, py: f32| {
+        let (x, y) = leaned(dx, py);
+        pen.pt(x, y)
+    };
+
     // Draw smooth vertex-alpha glow rings matching `eye_mesh`'s `GLOW` table (zero banding, zero alloc).
     let draw_smooth_glow = |pen: &mut Pen<'_>,
-                            px: f32,
                             profile: &[(f32, f32, f32, f32); COUNT],
-                            alpha: f32,
-                            color_at: &dyn Fn(f32) -> Rgb|
+                            alpha: f32|
      -> Result<(), Error> {
         let mut pts = [Point::default(); (COUNT - 1) * 12];
         let mut cols = [0u32; (COUNT - 1) * 12];
@@ -884,16 +992,16 @@ fn arrival_pin_at(
             for i in 0..COUNT - 1 {
                 let (rx0, y0, nx0, ny0) = profile[i];
                 let (rx1, y1, nx1, ny1) = profile[i + 1];
-                let c0_out = rgba(color_at(y0 + d0 * ny0), alpha * a0);
-                let c0_in = rgba(color_at(y0 + d1 * ny0), alpha * a1);
-                let c1_out = rgba(color_at(y1 + d0 * ny1), alpha * a0);
-                let c1_in = rgba(color_at(y1 + d1 * ny1), alpha * a1);
+                let c0_out = rgba(PIN_LIT, alpha * a0);
+                let c0_in = rgba(PIN_LIT, alpha * a1);
+                let c1_out = rgba(PIN_LIT, alpha * a0);
+                let c1_in = rgba(PIN_LIT, alpha * a1);
                 let base = i * 12;
                 // Right half (CCW in screen coords)
-                let ro0 = pen.pt(px + (rx0 + d0 * nx0).max(0.0), y0 + d0 * ny0);
-                let ri0 = pen.pt(px + (rx0 + d1 * nx0).max(0.0), y0 + d1 * ny0);
-                let ro1 = pen.pt(px + (rx1 + d0 * nx1).max(0.0), y1 + d0 * ny1);
-                let ri1 = pen.pt(px + (rx1 + d1 * nx1).max(0.0), y1 + d1 * ny1);
+                let ro0 = at(pen, (rx0 + d0 * nx0).max(0.0), y0 + d0 * ny0);
+                let ri0 = at(pen, (rx0 + d1 * nx0).max(0.0), y0 + d1 * ny0);
+                let ro1 = at(pen, (rx1 + d0 * nx1).max(0.0), y1 + d0 * ny1);
+                let ri1 = at(pen, (rx1 + d1 * nx1).max(0.0), y1 + d1 * ny1);
                 pts[base] = ro0;
                 cols[base] = c0_out;
                 pts[base + 1] = ri0;
@@ -907,10 +1015,10 @@ fn arrival_pin_at(
                 pts[base + 5] = ri1;
                 cols[base + 5] = c1_in;
                 // Left half (mirrored around px, reversed winding to stay CCW)
-                let lo0 = pen.pt(px - (rx0 + d0 * nx0).max(0.0), y0 + d0 * ny0);
-                let li0 = pen.pt(px - (rx0 + d1 * nx0).max(0.0), y0 + d1 * ny0);
-                let lo1 = pen.pt(px - (rx1 + d0 * nx1).max(0.0), y1 + d0 * ny1);
-                let li1 = pen.pt(px - (rx1 + d1 * nx1).max(0.0), y1 + d1 * ny1);
+                let lo0 = at(pen, -(rx0 + d0 * nx0).max(0.0), y0 + d0 * ny0);
+                let li0 = at(pen, -(rx0 + d1 * nx0).max(0.0), y0 + d1 * ny0);
+                let lo1 = at(pen, -(rx1 + d0 * nx1).max(0.0), y1 + d0 * ny1);
+                let li1 = at(pen, -(rx1 + d1 * nx1).max(0.0), y1 + d1 * ny1);
                 pts[base + 6] = lo0;
                 cols[base + 6] = c0_out;
                 pts[base + 7] = lo1;
@@ -978,154 +1086,55 @@ fn arrival_pin_at(
         idx += 1;
     }
 
-    let px = 268.0;
-    if age < 1.94 {
-        let y = if age <= 0.76 {
-            lerp(-6.0, ARRIVAL_FLOOR, d1_quad((age - 0.45) / 0.31))
-        } else if age <= 0.90 {
-            lerp(ARRIVAL_FLOOR, ARRIVAL_FLOOR - 20.0, d1_out((age - 0.76) / 0.14))
-        } else if age <= 1.04 {
-            lerp(ARRIVAL_FLOOR - 20.0, ARRIVAL_FLOOR, d1_quad((age - 0.90) / 0.14))
-        } else if age <= 1.11 {
-            lerp(ARRIVAL_FLOOR, ARRIVAL_FLOOR - 5.0, d1_out((age - 1.04) / 0.07))
-        } else if age <= 1.18 {
-            lerp(ARRIVAL_FLOOR - 5.0, ARRIVAL_FLOOR, d1_quad((age - 1.11) / 0.07))
-        } else if age <= 1.62 {
-            ARRIVAL_FLOOR
-        } else if age <= 1.80 {
-            lerp(ARRIVAL_FLOOR, ARRIVAL_FLOOR - 26.0, d1_out((age - 1.62) / 0.18))
-        } else {
-            lerp(ARRIVAL_FLOOR - 26.0, ARRIVAL_FLOOR, d1_quad((age - 1.80) / 0.14))
-        };
-        let imp = |a: f32, w: f32, k: f32| k * (1.0 - (age - a).abs() / w).max(0.0);
-        let hop_sq = if age <= 1.50 {
-            0.0
-        } else if age <= 1.62 {
-            lerp(0.0, 0.20, d1_io((age - 1.50) / 0.12))
-        } else if age <= 1.72 {
-            lerp(0.20, -0.13, d1_io((age - 1.62) / 0.10))
-        } else {
-            lerp(-0.13, 0.0, d1_io((age - 1.72) / 0.22))
-        };
-        let fall_stretch = if age < 0.76 {
-            0.16 * clamp((age - 0.50) / 0.20, 0.0, 1.0)
-        } else {
-            0.0
-        };
-        let sq = imp(0.80, 0.07, 0.34) + imp(1.07, 0.06, 0.15) + hop_sq - fall_stretch;
-        let sx = ARRIVAL_Z * (1.0 + sq * 0.7);
-        let sy = ARRIVAL_Z * (1.0 - sq);
-        let alpha = clamp((age - 0.45) / 0.05, 0.0, 1.0);
-        if sx <= 0.05 || sy <= 0.05 || alpha <= 0.01 {
-            return Ok(());
-        }
-
-        let mut profile = [(0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32); COUNT];
-        for (i, &(lx, ly, nx, ny)) in raw.iter().enumerate() {
-            let gnx = nx / sx;
-            let gny = ny / sy;
-            let len = (gnx * gnx + gny * gny).sqrt().max(1e-4);
-            profile[i] = ((lx * sx).max(0.0), y + ly * sy, gnx / len, gny / len);
-        }
-        draw_smooth_glow(pen, px, &profile, alpha, &|_| PIN_LIT)?;
-
-        let mut strip = [Point::default(); COUNT * 2];
-        for (i, &(rx, py, _, _)) in profile.iter().enumerate() {
-            strip[2 * i] = pen.pt(px + rx, py);
-            strip[2 * i + 1] = pen.pt(px - rx, py);
-        }
-        pen.strip(&strip, PIN, alpha)?;
-
-        let hy = y + sh.head_y * sy;
-        let hrx = sh.hole_r * sx;
-        let hry = sh.hole_r * sy;
-        pen.ellipse(px, hy, hrx + 0.5, hry + 0.5, BLACK, alpha * 0.45)?;
-        pen.ellipse(px, hy, hrx, hry, BLACK, alpha)
+    let imp = |a: f32, w: f32, k: f32| k * (1.0 - (age - a).abs() / w).max(0.0);
+    // Its weight settles into each heave, the crouch loads it and the throw draws it long.
+    let lift_sq = keyed(
+        age,
+        (LIFT_AT, 0.0),
+        &[
+            (1.46, 0.08, d1_io),
+            (1.78, 0.03, d1_io),
+            (1.92, 0.10, d1_io),
+            (2.40, 0.03, d1_io),
+            (2.54, 0.15, d1_io),
+            (THROW_AT, -0.10, d1_quad),
+            (2.72, -0.22, d1_out),
+        ],
+    );
+    let fall_stretch = if age < 0.76 {
+        0.16 * clamp((age - 0.50) / 0.20, 0.0, 1.0)
     } else {
-        // 1.94..2.11s: pin outer contour squashes into the flat bar with the exact eye_mesh
-        // top-to-bottom gradient (warm cream -> apricot) and smooth GLOW, then holds through 2.10s.
-        let m = d1_out(clamp((age - 1.94) / 0.12, 0.0, 1.0));
-        // Flat bar matching the merged eye_mesh at t=2.06..2.10 (w=196, h=9, plus STROKE=3).
-        let bar_half_w = 101.0;
-        let bar_half_h = 7.5;
-        let bar_r = bar_half_h;
-        let bar_straight = bar_half_w - bar_r;
-        let mut morphed = [(0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32); COUNT];
-        for (i, &(lx, ly, nx, ny)) in raw.iter().enumerate() {
-            let u = i as f32 / (COUNT - 1) as f32;
-            // Right half of rounded bar from top centre (0, -h/2) -> right cap -> bottom (0, +h/2).
-            let (bx, by, bnx, bny) = if u < 0.35 {
-                let f = u / 0.35;
-                (bar_straight * f, -bar_half_h, 0.0, -1.0)
-            } else if u <= 0.65 {
-                let th = lerp(-0.5 * PI, 0.5 * PI, (u - 0.35) / 0.30);
-                let (c, s) = (cos(th), sin(th));
-                (bar_straight + bar_r * c, bar_r * s, c, s)
-            } else {
-                let f = (u - 0.65) / 0.35;
-                (bar_straight * (1.0 - f), bar_half_h, 0.0, 1.0)
-            };
-            let rx = lerp(lx * ARRIVAL_Z, bx, m);
-            let py = lerp(ARRIVAL_FLOOR + ly * ARRIVAL_Z, ARRIVAL_FLOOR + 2.0 + by, m);
-            let mnx = lerp(nx, bnx, m);
-            let mny = lerp(ny, bny, m);
-            let len = (mnx * mnx + mny * mny).sqrt().max(1e-4);
-            morphed[i] = (rx, py, mnx / len, mny / len);
-        }
-
-        let y_top = morphed[0].1;
-        let y_bot = morphed[COUNT - 1].1;
-        let cy = 0.5 * (y_top + y_bot);
-        let h_eff = (y_bot - y_top - 2.0 * STROKE).max(9.0);
-        let (g0, gh) = (cy - h_eff * 0.5 - 4.0, h_eff + 8.0);
-
-        draw_smooth_glow(pen, px, &morphed, 1.0, &|y| {
-            let lower = clamp((y - cy) / (h_eff * 0.40), 0.0, 1.0);
-            mix(PIN_LIT, eye_glow_rgb(eye_col, eye_tone, lower), m)
-        })?;
-
-        let mut pts = [Point::default(); (COUNT - 1) * 6];
-        let mut cols = [0u32; (COUNT - 1) * 6];
-        let row_info = |i: usize| -> (Point, Point, u32) {
-            let (rx, py, _, _) = morphed[i];
-            let x = rx.max(0.0);
-            let height = clamp((py - g0) / gh, 0.0, 1.0);
-            let lower = clamp((py - cy) / (h_eff * 0.40), 0.0, 1.0);
-            let target = eye_body_rgb(eye_col, eye_tone, height, lower);
-            let c = rgba(mix(PIN_LIT, target, m), 1.0);
-            (pen.pt(px + x, py), pen.pt(px - x, py), c)
-        };
-        let mut prev = row_info(0);
-        for i in 1..COUNT {
-            let next = row_info(i);
-            let base = (i - 1) * 6;
-            pts[base] = prev.0;
-            cols[base] = prev.2;
-            pts[base + 1] = prev.1;
-            cols[base + 1] = prev.2;
-            pts[base + 2] = next.0;
-            cols[base + 2] = next.2;
-            pts[base + 3] = next.0;
-            cols[base + 3] = next.2;
-            pts[base + 4] = prev.1;
-            cols[base + 4] = prev.2;
-            pts[base + 5] = next.1;
-            cols[base + 5] = next.2;
-            prev = next;
-        }
-        pen.mesh(&pts, &cols)?;
-
-        let hole_k = 1.0 - clamp(m * 1.5, 0.0, 1.0);
-        if hole_k > 0.02 {
-            let hy = lerp(ARRIVAL_FLOOR + sh.head_y * ARRIVAL_Z, ARRIVAL_FLOOR, m);
-            let hrx = sh.hole_r * ARRIVAL_Z * (1.0 + m * 0.8) * hole_k.sqrt();
-            let hry = sh.hole_r * ARRIVAL_Z * hole_k * (1.0 - m);
-            if hrx > 0.3 && hry > 0.3 {
-                pen.ellipse(px, hy, hrx, hry, BLACK, 1.0)?;
-            }
-        }
-        Ok(())
+        0.0
+    };
+    let sq = imp(0.80, 0.07, 0.34) + imp(1.07, 0.06, 0.15) + lift_sq - fall_stretch;
+    let sx = ARRIVAL_Z * (1.0 + sq * 0.7);
+    let sy = ARRIVAL_Z * (1.0 - sq);
+    let alpha = clamp((age - 0.45) / 0.05, 0.0, 1.0);
+    if sx <= 0.05 || sy <= 0.05 || alpha <= 0.01 {
+        return Ok(());
     }
+
+    let mut profile = [(0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32); COUNT];
+    for (i, &(lx, ly, nx, ny)) in raw.iter().enumerate() {
+        let gnx = nx / sx;
+        let gny = ny / sy;
+        let len = (gnx * gnx + gny * gny).sqrt().max(1e-4);
+        profile[i] = ((lx * sx).max(0.0), y + ly * sy, gnx / len, gny / len);
+    }
+    draw_smooth_glow(pen, &profile, alpha)?;
+
+    let mut strip = [Point::default(); COUNT * 2];
+    for (i, &(rx, py, _, _)) in profile.iter().enumerate() {
+        strip[2 * i] = at(pen, rx, py);
+        strip[2 * i + 1] = at(pen, -rx, py);
+    }
+    pen.strip(&strip, PIN, alpha)?;
+
+    let (hx, hy) = leaned(0.0, y + sh.head_y * sy);
+    let hrx = sh.hole_r * sx;
+    let hry = sh.hole_r * sy;
+    pen.ellipse(hx, hy, hrx + 0.5, hry + 0.5, BLACK, alpha * 0.45)?;
+    pen.ellipse(hx, hy, hrx, hry, BLACK, alpha)
 }
 
 /// The shapes of one picture never overlap, so it stays one picture while it is half transparent.
@@ -1554,10 +1563,10 @@ mod tests {
         let rb = render(&mut b);
         assert_eq!(ra.px, rb.px, "arrived=false must be pixel-identical");
 
-        // 2. While pin holds/hops/flattens (0.98..2.06s), frame equals pin alone (0 eye pixels).
+        // 2. While the pin stands alone, the frame equals pin alone (0 eye pixels).
         let mut arrived = parked;
         arrived.arrived = true;
-        for step in 0..84 {
+        for step in 0..96 {
             let out = a.step(DT, &arrived);
             let age = step as f32 * DT as f32;
             let frame = render(&mut a);
@@ -1574,8 +1583,7 @@ mod tests {
                         s: 1.0,
                         calls: 0,
                     };
-                    let eye_col = a.rig.colors.get(EYE).copied().unwrap_or(WHITE);
-                    arrival_pin_at(&mut pen, out.t, eye_col, EyeTone::Warm).unwrap();
+                    arrival_pin_at(&mut pen, out.t).unwrap();
                 }
                 assert_eq!(
                     frame.px, pin_only.px,
@@ -1626,145 +1634,5 @@ mod tests {
                 "right eye must reappear immediately on cut"
             );
         }
-    }
-
-    #[test]
-    #[ignore = "writes arrival comparison and preview frames to ARRIVAL_EXPORT_DIR"]
-    fn export_arrival_preview() {
-        use crate::{
-            paint::{Pen, H, W},
-            player::FacePlayer,
-            raster::Raster,
-            signals::{Gear, Signals},
-        };
-        let dir = std::env::var("ARRIVAL_EXPORT_DIR").expect("ARRIVAL_EXPORT_DIR");
-        let dir = std::path::Path::new(&dir);
-        std::fs::create_dir_all(dir).expect("mkdir");
-        let parked = Signals {
-            car_seen: true,
-            car_fresh: true,
-            started: true,
-            started_time: 10.0,
-            gear: Gear::Park,
-            standstill: true,
-            face_detected: true,
-            ..Signals::NEUTRAL
-        };
-        let mut arrived = parked;
-        arrived.arrived = true;
-
-        // Render 110 frames at 25 fps (dt = 0.04s, total 4.4s) for the preview video.
-        let mut player = FacePlayer::new();
-        player.step(0.0, &parked);
-        for _ in 0..50 {
-            player.step(0.04, &parked);
-        }
-        for frame_idx in 0..110usize {
-            player.step(0.04, &arrived);
-            let mut r = Raster::new(W as usize, H as usize);
-            let mut pen = Pen {
-                draw: &mut r,
-                ox: 0.0,
-                oy: 0.0,
-                s: 1.0,
-                calls: 0,
-            };
-            player.paint(&mut pen, false).unwrap();
-            std::fs::write(dir.join(format!("frame_{frame_idx:03}.png")), r.png()).unwrap();
-        }
-
-        // Render exact 8 comparison timestamps at 100 Hz stepping for exact timing match.
-        let stamps = [0.64_f32, 0.80, 1.35, 1.80, 2.00, 2.24, 2.72, 3.40];
-        let mut p2 = FacePlayer::new();
-        p2.step(0.0, &parked);
-        for _ in 0..100 {
-            p2.step(0.02, &parked);
-        }
-        let mut next_stamp = 0usize;
-        for step in 0..=400usize {
-            let out = p2.step(0.01, &arrived);
-            if next_stamp < stamps.len() && (out.t - stamps[next_stamp]).abs() <= 0.006 {
-                let mut r = Raster::new(W as usize, H as usize);
-                let mut pen = Pen {
-                    draw: &mut r,
-                    ox: 0.0,
-                    oy: 0.0,
-                    s: 1.0,
-                    calls: 0,
-                };
-                p2.paint(&mut pen, false).unwrap();
-                let name = format!("rust_{:.2}.png", stamps[next_stamp]);
-                std::fs::write(dir.join(name), r.png()).unwrap();
-                next_stamp += 1;
-            }
-            let _ = step;
-        }
-        assert_eq!(next_stamp, stamps.len(), "all 8 timestamps exported");
-
-        // Render 14 frames from 1.90s to 2.16s at 0.02s intervals (transition continuity check).
-        let mut p3 = FacePlayer::new();
-        p3.step(0.0, &parked);
-        for _ in 0..100 {
-            p3.step(0.02, &parked);
-        }
-        let mut prev_mean: Option<[f32; 3]> = None;
-        for step in 0..=220usize {
-            let out = p3.step(0.01, &arrived);
-            let k = (out.t * 100.0).round() as i32;
-            if (190..=216).contains(&k) && k % 2 == 0 {
-                let mut r = Raster::new(W as usize, H as usize);
-                let mut pen = Pen {
-                    draw: &mut r,
-                    ox: 0.0,
-                    oy: 0.0,
-                    s: 1.0,
-                    calls: 0,
-                };
-                p3.paint(&mut pen, false).unwrap();
-                let name = format!("trans_{:.2}.png", k as f32 / 100.0);
-                std::fs::write(dir.join(name), r.png()).unwrap();
-                let (mut sr, mut sg, mut sb, mut cnt) = (0.0_f32, 0.0_f32, 0.0_f32, 0usize);
-                for px in &r.px {
-                    if px[0] > 40.0 || px[1] > 40.0 || px[2] > 40.0 {
-                        sr += px[0];
-                        sg += px[1];
-                        sb += px[2];
-                        cnt += 1;
-                    }
-                }
-                if cnt > 0 {
-                    let mean = [sr / cnt as f32, sg / cnt as f32, sb / cnt as f32];
-                    let delta = prev_mean.map_or(0.0, |pm| {
-                        ((mean[0] - pm[0]).powi(2)
-                            + (mean[1] - pm[1]).powi(2)
-                            + (mean[2] - pm[2]).powi(2))
-                        .sqrt()
-                    });
-                    println!(
-                        "TRANS t={:.2}s lit={} mean_rgb=({:.1},{:.1},{:.1}) delta={:.2}",
-                        k as f32 / 100.0,
-                        cnt,
-                        mean[0],
-                        mean[1],
-                        mean[2],
-                        delta
-                    );
-                    prev_mean = Some(mean);
-                }
-            }
-            let _ = step;
-        }
-
-        // Render 4x zoomed pin close-up at t = 1.35s (480x480 centred on the pin).
-        let mut zr = Raster::new(480, 480);
-        let mut zpen = Pen {
-            draw: &mut zr,
-            ox: -268.0 * 4.0 + 240.0,
-            oy: -106.0 * 4.0 + 200.0,
-            s: 4.0,
-            calls: 0,
-        };
-        arrival_pin_at(&mut zpen, 1.35, [255.0, 212.0, 164.0], EyeTone::Warm).unwrap();
-        std::fs::write(dir.join("rust_zoom.png"), zr.png()).unwrap();
     }
 }

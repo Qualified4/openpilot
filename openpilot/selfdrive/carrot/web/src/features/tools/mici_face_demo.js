@@ -5,10 +5,10 @@ export const FACE_DEMO_CATEGORIES = Object.freeze([
     id: "arrival",
     title: "도착 인사",
     items: Object.freeze([
-      Object.freeze({ action: "arrive_calm", label: "얌전함", durationMs: 4400 }),
-      Object.freeze({ action: "arrive_normal", label: "보통", durationMs: 4400 }),
-      Object.freeze({ action: "arrive_live", label: "신남", durationMs: 4400 }),
-      Object.freeze({ action: "arrive_rough", label: "거침", durationMs: 4400 }),
+      Object.freeze({ action: "arrive_calm", label: "얌전함", durationMs: 5000 }),
+      Object.freeze({ action: "arrive_normal", label: "보통", durationMs: 5000 }),
+      Object.freeze({ action: "arrive_live", label: "신남", durationMs: 5000 }),
+      Object.freeze({ action: "arrive_rough", label: "거침", durationMs: 5000 }),
     ]),
   }),
   Object.freeze({

@@ -874,23 +874,6 @@ pub(super) fn eye_tone_for(pal: &Palette, eye: Rgb) -> EyeTone {
     }
 }
 
-/// Exact post-bloom body colour of an eye at vertical fraction `height` (0 top..1 bottom) and `lower` (0..1).
-pub(super) fn eye_body_rgb(eye: Rgb, tone: EyeTone, height: f32, lower: f32) -> Rgb {
-    let (white, black) = shade(height);
-    let c = mix(mix(eye, [255.0 / BLOOM; 3], white), BLACK, black);
-    let lit = c.map(|channel| (channel * BLOOM).min(255.0));
-    panel_body(lit, tone, lower, height)
-}
-
-/// Exact outer glow colour of an eye at `lower` (0..1).
-pub(super) fn eye_glow_rgb(eye: Rgb, tone: EyeTone, lower: f32) -> Rgb {
-    match tone {
-        EyeTone::Mint => emerald_edge(eye),
-        EyeTone::Warm => mix(eye, LOWER_ORANGE, 0.25 * lower),
-        _ => eye,
-    }
-}
-
 fn emerald_edge(c: Rgb) -> Rgb {
     let chroma = c[1] - c[0];
     if chroma <= 0.0 {
@@ -2838,8 +2821,8 @@ impl Painter {
             ..turn
         };
         self.shown_turn = turn;
-        // ---- arrival pin (drawn behind the eyes while dropping, owns centre during 0.98..2.06s) ----
-        hud::arrival_pin_behind(pen, rig, col(EYE), eye_tone_for(pal, tg.colors[EYE]))?;
+        // ---- arrival pin (behind the eyes it falls on and is thrown by) ----
+        hud::arrival_pin_behind(pen, rig)?;
 
         // ---- cheek blush (soft rounded ellipses under both eyes) ----
         let blush = a(p::BLUSH);
@@ -5006,6 +4989,97 @@ mod lid_b_curve_tests {
                 }
             }
         });
+    }
+
+    /// Plays the arrival of one mood from a settled Park, handing every frame to `each`.
+    fn play_arrival(
+        mood: crate::mood::DriveMood,
+        dt: f64,
+        mut each: impl FnMut(f32, &mut super::Painter, &crate::rig::Rig),
+    ) {
+        use crate::signals::{Gear, Signals};
+        let parked = Signals {
+            car_seen: true,
+            car_fresh: true,
+            started: true,
+            started_time: 10.0,
+            gear: Gear::Park,
+            standstill: true,
+            face_detected: true,
+            ..Signals::NEUTRAL
+        };
+        let (mut director, mut rig) = (crate::director::Director::new(), crate::rig::Rig::new());
+        let mut painter = super::Painter::new();
+        for i in 0..(6.0 / dt) as usize {
+            let now = 10.0 + i as f64 * dt;
+            let arrived = i as f64 * dt >= 1.0;
+            let mut out = director.step(now, Signals { arrived, ..parked });
+            out.overlays.arrival_mood = mood;
+            let tg = crate::targets::targets(&out, &crate::targets::DAY);
+            rig.update(if i == 0 { 0.0 } else { dt as f32 }, now as f32, tg);
+            if tg.greeting.is_some() {
+                each(out.t, &mut painter, &rig);
+            }
+        }
+    }
+
+    const ARRIVAL_MOODS: [crate::mood::DriveMood; 4] = [
+        crate::mood::DriveMood::Calm,
+        crate::mood::DriveMood::Normal,
+        crate::mood::DriveMood::Live,
+        crate::mood::DriveMood::Rough,
+    ];
+
+    /// The eyes lift, throw and spring up as two clean outlines in every frame of all four arrivals.
+    #[test]
+    fn arrival_lift_never_draws_a_wedge() {
+        for mood in ARRIVAL_MOODS {
+            let (mut outlines, mut sharpest) = (0, (0.0_f32, 0.0_f32));
+            // An odd rate as well, so frames also land between the 60 Hz ones.
+            for dt in [1.0 / 60.0, 1.0 / 143.0] {
+                play_arrival(mood, dt, |age, painter, rig| {
+                    DRAWN.set(Some(vec![]));
+                    let mut draw = null::NullDraw(0);
+                    let mut pen = super::Pen { draw: &mut draw, ox: 0.0, oy: 0.0, s: 1.0, calls: 0 };
+                    painter
+                        .paint(&mut pen, rig, &crate::targets::DAY, 10.0 + age, None)
+                        .expect("draw");
+                    let drawn = DRAWN.take().unwrap_or_default();
+                    if (1.32..4.7).contains(&age) {
+                        assert_eq!(drawn.len(), 2, "{mood:?} at {age:.2}");
+                    }
+                    for (_, _, outline) in drawn {
+                        let (turn, crossed) = outline_shape(&outline);
+                        assert!(!crossed, "{mood:?} at {age:.2}");
+                        outlines += 1;
+                        // The mood's expression after it shares its lids with other scenes.
+                        if (1.24..3.2).contains(&age) && turn > sharpest.0 {
+                            sharpest = (turn, age);
+                        }
+                    }
+                });
+            }
+            println!("{mood:?}: {outlines} outlines, sharpest {sharpest:?}");
+            assert!(outlines > 1000 && sharpest.0 < 90.0, "{mood:?} {sharpest:?}");
+        }
+    }
+
+    #[cfg(feature = "raster")]
+    #[test]
+    #[ignore = "writes the frames of all four arrivals to ARRIVAL_EXPORT_DIR"]
+    fn export_arrival_frames() {
+        let dir = std::env::var("ARRIVAL_EXPORT_DIR").expect("ARRIVAL_EXPORT_DIR");
+        for mood in ARRIVAL_MOODS {
+            play_arrival(mood, 0.02, |age, painter, rig| {
+                let mut raster = crate::raster::Raster::new(super::W as usize, super::H as usize);
+                let mut pen = super::Pen { draw: &mut raster, ox: 0.0, oy: 0.0, s: 1.0, calls: 0 };
+                painter
+                    .paint(&mut pen, rig, &crate::targets::DAY, 10.0 + age, None)
+                    .expect("draw");
+                let name = format!("{dir}/{mood:?}-{:03.0}.png", age * 100.0);
+                std::fs::write(name, raster.png()).expect("write");
+            });
+        }
     }
 
     /// Sweeps the values that shape an eye instead of a list of scenes, so a new expression is covered

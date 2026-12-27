@@ -1794,6 +1794,11 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 }
                 GreetingKind::Arrival => {
                     let mood = ov.arrival_mood;
+                    // Lids press together with every heave under the pin.
+                    let strain = crate::paint::hud::lift_strain(t);
+                    x.set(F::LidT, crate::paint::hud::LIFT_LID * strain);
+                    x.set(F::Tilt, 0.10 * strain);
+                    let t = t - crate::paint::hud::ARRIVAL_LIFT_SECS;
                     match mood {
                         crate::mood::DriveMood::Calm => {
                             let sm = if t <= 2.65 {
@@ -1857,8 +1862,10 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                                 } else {
                                     -0.30
                                 };
-                                x.set(F::LidT, lid);
-                                x.set(F::Tilt, tilt);
+                                if t > 2.55 {
+                                    x.set(F::LidT, lid);
+                                    x.set(F::Tilt, tilt);
+                                }
                             } else {
                                 let sm = if t <= 3.90 {
                                     0.50

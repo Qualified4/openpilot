@@ -44,7 +44,7 @@ fn arrival_plays_once_per_drive_and_resets_on_new_drive() {
     assert_eq!(first.scene, Scene::Greeting);
     assert_eq!(first.overlays.greeting, GreetingKind::Arrival);
 
-    // Runs for ~4.2s then returns to Ready.
+    // Runs for ~4.8s then returns to Ready.
     let mut stayed_arrival = 1usize;
     let mut returned = false;
     for _ in 0..100 {
@@ -59,8 +59,8 @@ fn arrival_plays_once_per_drive_and_resets_on_new_drive() {
     }
     assert!(returned, "arrival must finish after its duration");
     assert!(
-        (80..=88).contains(&stayed_arrival),
-        "expected ~4.2s (84 frames at 20 Hz), got {stayed_arrival}"
+        (92..=100).contains(&stayed_arrival),
+        "expected ~4.8s (96 frames at 20 Hz), got {stayed_arrival}"
     );
 
     // Toggling arrived off and back on in the same drive must not replay.

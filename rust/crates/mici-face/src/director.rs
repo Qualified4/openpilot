@@ -103,7 +103,7 @@ impl GreetingKind {
             Self::Morning | Self::Evening => 3.0,
             Self::Noon => 2.4,
             Self::Night => 3.5,
-            Self::Arrival => 4.2,
+            Self::Arrival => 4.8,
         }
     }
 }
