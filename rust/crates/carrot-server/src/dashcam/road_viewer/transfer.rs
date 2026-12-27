@@ -1,7 +1,7 @@
 use super::{
     client::{
-        self, Cause, Credentials, Fault, Result, Session, CANCELED, INVALID, LOCAL_FILE, MAX_CHUNK,
-        STREAM,
+        self, Cause, Credentials, Failure, Fault, Result, Session, CANCELED, INVALID, LOCAL_FILE,
+        MAX_CHUNK, STREAM,
     },
     diagnostics::{self, Diagnostics, Outcome, RecoveryGuard, Report},
     ledger::Store,
@@ -26,13 +26,19 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt},
-    sync::{oneshot, watch, Semaphore},
+    sync::{oneshot, watch, OwnedSemaphorePermit, Semaphore},
     task::JoinHandle,
 };
 
-// All batches share these three payload slots. At 8 MiB per slot the
-// in-flight upload payloads are bounded by 24 MiB.
+mod lanes;
+mod parallel;
+
+// Batches prepared at a time, and files sent at a time in sequential sessions.
 pub(super) const PARALLEL: usize = 3;
+/// All payloads in flight, in sequential and parallel sessions together.
+const PAYLOAD_MEMORY: usize = 24 * 1024 * 1024;
+/// Request deadline of a PUT in a sequential session.
+const PUT_DEADLINE: Duration = Duration::from_secs(120);
 const INITIAL_CHUNK: usize = 1024 * 1024;
 const CHUNK_TARGET: Duration = Duration::from_secs(4);
 const FIRST_SAMPLE_WAIT: Duration = Duration::from_millis(
@@ -77,6 +83,8 @@ struct Batch {
     skipped: Option<Fault>,
     digests: Vec<String>,
     unconfirmed_files: usize,
+    /// The next begin needs a new batch ID.
+    renew: bool,
 }
 
 pub struct Checkpoint {
@@ -226,6 +234,9 @@ pub struct Run {
     staging: Arc<Staging>,
     read_state: ReadState,
     slots: Semaphore,
+    memory: Arc<Semaphore>,
+    arbiter: lanes::Arbiter,
+    recoveries: Vec<Mutex<parallel::Recovery>>,
     chunk_sizing: Mutex<ChunkSizing>,
     first_sample: watch::Sender<bool>,
     meter: Mutex<Meter>,
@@ -245,6 +256,11 @@ impl Run {
         read_state: ReadState,
     ) -> Self {
         Self {
+            recoveries: checkpoint
+                .summaries
+                .iter()
+                .map(|_| Mutex::default())
+                .collect(),
             checkpoint,
             job: Arc::new(job),
             root,
@@ -255,6 +271,8 @@ impl Run {
             staging,
             read_state,
             slots: Semaphore::new(PARALLEL),
+            memory: Arc::new(Semaphore::new(PAYLOAD_MEMORY)),
+            arbiter: lanes::Arbiter::default(),
             chunk_sizing: Mutex::default(),
             first_sample: watch::channel(false).0,
             meter: Mutex::default(),
@@ -435,18 +453,60 @@ impl Run {
         });
     }
 
-    async fn retry<T, F: Future<Output = Result<T>>>(
+    fn recovery(&self, index: usize) -> std::sync::MutexGuard<'_, parallel::Recovery> {
+        self.recoveries[index]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Room for one payload, given back when the last user of its bytes is done.
+    async fn payload(&self, length: usize) -> Result<Payload> {
+        let permits = u32::try_from(length).map_err(|_| INVALID)?;
+        let permit = Arc::clone(&self.memory)
+            .acquire_many_owned(permits)
+            .await
+            .map_err(|_| CANCELED)?;
+        Ok(Payload {
+            bytes: vec![0; length],
+            _permit: permit,
+        })
+    }
+
+    /// Repeats a request other than a PUT. `upload_busy` is waited out by the
+    /// clock and does not use up attempts.
+    async fn control<F: Future<Output = std::result::Result<Value, Failure>>>(
         &self,
+        cancelable: bool,
         operation: impl Fn() -> F,
-    ) -> Result<T> {
-        for attempt in 0..RETRIES {
-            self.ensure_active()?;
-            match operation().await {
-                Err(error) if error.transient() && attempt + 1 < RETRIES => backoff(attempt).await,
-                result => return result,
+    ) -> Result<Value> {
+        let mut failures = 0;
+        let mut busy = 0;
+        let mut busy_since = None;
+        loop {
+            if cancelable {
+                self.ensure_active()?;
             }
+            let failure = match operation().await {
+                Ok(reply) => return Ok(reply),
+                Err(failure) => failure,
+            };
+            let delay = if failure.fault == Fault("upload_busy") {
+                let since = *busy_since.get_or_insert_with(Instant::now);
+                let left = lanes::BUSY_LIMIT.saturating_sub(since.elapsed());
+                if left.is_zero() {
+                    return Err(failure.fault);
+                }
+                busy += 1;
+                lanes::busy_delay(busy - 1).min(left)
+            } else {
+                failures += 1;
+                if !failure.retriable() || failures >= RETRIES {
+                    return Err(failure.fault);
+                }
+                lanes::jitter(backoff_delay(failures - 1))
+            };
+            self.pause(delay, cancelable).await?;
         }
-        unreachable!();
     }
 
     async fn prepare(
@@ -534,9 +594,13 @@ impl Run {
             client::begin(&self.http, &self.credentials, &manifest, plan.streaming).await
         };
         if ahead {
-            begin().await
+            // Anything that may pass is left to the attempt at its turn.
+            begin().await.map_err(|failure| match failure {
+                failure if failure.retriable() => Fault("unreachable"),
+                failure => failure.fault,
+            })
         } else {
-            self.retry(begin).await
+            self.control(true, begin).await
         }
     }
 
@@ -547,8 +611,14 @@ impl Run {
         after: Option<watch::Receiver<bool>>,
         admitted: watch::Sender<bool>,
     ) -> Result<Sent> {
-        self.while_offroad(index, self.send_batch_inner(index, ahead, after, admitted))
-            .await
+        let mut after = after;
+        loop {
+            let work = self.send_batch_inner(index, ahead, after.take(), &admitted);
+            match self.while_offroad(index, work).await? {
+                Sent::Again => {}
+                sent => return Ok(sent),
+            }
+        }
     }
 
     async fn send_batch_inner(
@@ -556,7 +626,7 @@ impl Run {
         index: usize,
         ahead: bool,
         after: Option<watch::Receiver<bool>>,
-        admitted: watch::Sender<bool>,
+        admitted: &watch::Sender<bool>,
     ) -> Result<Sent> {
         let summary = &self.checkpoint.summaries[index];
         // Admission is ordered, so queued segments observe the preceding
@@ -565,7 +635,10 @@ impl Run {
             after.wait_for(|ready| *ready).await.map_err(|_| CANCELED)?;
         }
         self.ensure_active()?;
-        let previous = self.checkpoint.batch(index).plan.clone();
+        let (previous, renew) = {
+            let batch = self.checkpoint.batch(index);
+            (batch.plan.clone(), batch.renew)
+        };
         let streaming = !self.checkpoint.legacy_checksum.load(Ordering::Relaxed);
         let staged = match self.prepare_stale(index, previous.as_ref()).await {
             Err(Fault("unreadable_log")) => {
@@ -575,6 +648,15 @@ impl Run {
             other => other?,
         };
         let mut plan = match previous {
+            Some(plan) if renew => {
+                let plan = self
+                    .prepare(index, plan.streaming, Some(&plan), staged.as_ref())
+                    .await?;
+                let mut batch = self.checkpoint.batch(index);
+                batch.plan = Some(plan.clone());
+                batch.renew = false;
+                plan
+            }
             Some(plan) => plan,
             None => {
                 if !ahead {
@@ -628,6 +710,13 @@ impl Run {
         }
         let session = Session::parse(reply.clone())?;
         self.checkpoint.batch(index).session = Some(session.clone());
+        if let Some(terms) = parallel::terms(&reply)? {
+            let stored = parallel::ranges(&reply, &plan.payload)?;
+            admitted.send_replace(true);
+            return self
+                .send_parallel(index, &plan, session, terms, stored, staged.as_ref())
+                .await;
+        }
         let cap = reply["chunk_size"]
             .as_u64()
             .filter(|cap| (1..=MAX_CHUNK as u64).contains(cap))
@@ -640,13 +729,24 @@ impl Run {
             .buffered(PARALLEL)
             .try_collect::<Vec<_>>();
         let hashes = self.ticking(files).await?;
+        self.finish_with(index, &plan, session, hashes, false)
+    }
+
+    fn finish_with(
+        &self,
+        index: usize,
+        plan: &Plan,
+        session: Session,
+        hashes: Vec<String>,
+        parallel: bool,
+    ) -> Result<Sent> {
         let body = if plan.streaming {
             Some(serde_json::to_vec(&json!({"sha256":hashes})).map_err(|_| INVALID)?)
         } else {
             None
         };
         self.checkpoint.batch(index).digests = hashes;
-        Ok(Sent::Finish(session, body))
+        Ok(Sent::Finish(session, body, parallel))
     }
 
     async fn fallback(
@@ -664,15 +764,8 @@ impl Run {
             // Don't keep an incompatible session or reuse its offsets with a
             // different manifest. Keep its latest token for cancellation.
             self.checkpoint.batch(index).session = Some(session.clone());
-            match self
-                .retry(|| {
-                    session.request(&self.http, &self.credentials.url, Method::DELETE, "", None)
-                })
-                .await
-            {
-                Ok(reply) if reply["state"] == "completed" => return Ok(reply),
-                Ok(_) | Err(Fault("session_not_found" | "session_expired")) => {}
-                Err(error) => return Err(error),
+            if let Some(receipt) = self.discard(&session, true).await? {
+                return Ok(json!({"state":"completed","result":receipt}));
             }
         }
         {
@@ -795,27 +888,32 @@ impl Run {
             file.seek(std::io::SeekFrom::Start(offset))
                 .await
                 .map_err(|_| LOCAL_FILE)?;
-            let mut payload = vec![0; (item.size - offset).min(send_size as u64) as usize];
-            file.read_exact(&mut payload).await.map_err(|_| CHANGED)?;
+            let seat = self.arbiter.sequential(index).await;
+            let length = (item.size - offset).min(send_size as u64) as usize;
+            let mut payload = self.payload(length).await?;
+            file.read_exact(&mut payload.bytes)
+                .await
+                .map_err(|_| CHANGED)?;
             let previous_digest = digest.clone();
             if plan.streaming {
-                digest.update(&payload);
-                hashed += payload.len() as u64;
+                digest.update(&payload.bytes);
+                hashed += length as u64;
             }
-            let end = offset + payload.len() as u64;
+            let end = offset + length as u64;
             let start = Instant::now();
-            let path = format!("/files/{file_index}?offset={offset}");
             self.check_io(summary.stale)?;
             let sent = session
-                .request_traced(
+                .put(
                     &self.http,
                     &self.credentials.url,
-                    Method::PUT,
-                    &path,
-                    Some(payload),
+                    file_index,
+                    offset,
+                    payload.into(),
+                    PUT_DEADLINE,
                 )
                 .await;
             let elapsed = start.elapsed();
+            drop(seat);
             let report = |kind, status, backoff, recovery| Report {
                 kind,
                 status,
@@ -865,17 +963,7 @@ impl Run {
                     self.tick();
                     tokio::time::sleep(delay).await;
                     let probe = Instant::now();
-                    let status_reply = self
-                        .retry(|| {
-                            session.request(
-                                &self.http,
-                                &self.credentials.url,
-                                Method::GET,
-                                "",
-                                None,
-                            )
-                        })
-                        .await;
+                    let status_reply = self.status(session).await;
                     let received =
                         match status_reply.and_then(|reply| offsets(&reply, &plan.payload)) {
                             Ok(offsets) => offsets[file_index],
@@ -926,7 +1014,8 @@ impl Run {
         index: usize,
         session: &Session,
         body: &Option<Vec<u8>>,
-    ) -> Result<Value> {
+        parallel: bool,
+    ) -> Result<Option<Value>> {
         let summary = &self.checkpoint.summaries[index];
         let plan = self.checkpoint.batch(index).plan.clone().ok_or(INVALID)?;
         for (item, identity) in summary.files.iter().zip(&plan.sources) {
@@ -937,10 +1026,10 @@ impl Run {
             &format!("Road Viewer: registering {}", summary.segment),
         );
         let result = self
-            .retry(|| async {
+            .control(true, || async {
                 self.check_io(summary.stale)?;
                 session
-                    .request(
+                    .request_traced(
                         &self.http,
                         &self.credentials.url,
                         Method::POST,
@@ -949,9 +1038,13 @@ impl Run {
                     )
                     .await
             })
-            .await?;
+            .await;
+        let result = match result {
+            Err(fault) if parallel => return self.unfinished(index, session, fault).await,
+            result => result?,
+        };
         validate_result(&result)?;
-        Ok(result)
+        Ok(Some(result))
     }
 
     async fn completed(&self, index: usize, receipt: Value) {
@@ -1040,22 +1133,30 @@ impl Run {
                     let (admitted, _) = watch::channel(false);
                     sent = self.send_batch(index, false, None, admitted).await?;
                 }
-                self.ensure_active()?;
-                match sent {
-                    Sent::Skipped(fault) => self.checkpoint.batch(index).skipped = Some(fault),
-                    Sent::Receipt(receipt) => self.completed(index, receipt).await,
-                    Sent::Finish(session, body) => {
-                        if let Some(next) = queue.front_mut() {
-                            // Like the reference, admit the next session before
-                            // registration takes the receiver's storage lock.
-                            let _ = next.ready.wait_for(|ready| *ready).await;
+                loop {
+                    self.ensure_active()?;
+                    match sent {
+                        Sent::Skipped(fault) => self.checkpoint.batch(index).skipped = Some(fault),
+                        Sent::Receipt(receipt) => self.completed(index, receipt).await,
+                        Sent::Finish(session, body, parallel) => {
+                            if let Some(next) = queue.front_mut() {
+                                // Like the reference, admit the next session before
+                                // registration takes the receiver's storage lock.
+                                let _ = next.ready.wait_for(|ready| *ready).await;
+                            }
+                            let work = self.register(index, &session, &body, parallel);
+                            match self.while_offroad(index, work).await? {
+                                Some(receipt) => self.completed(index, receipt).await,
+                                None => {
+                                    let (admitted, _) = watch::channel(false);
+                                    sent = self.send_batch(index, false, None, admitted).await?;
+                                    continue;
+                                }
+                            }
                         }
-                        let receipt = self
-                            .while_offroad(index, self.register(index, &session, &body))
-                            .await?;
-                        self.completed(index, receipt).await;
+                        Sent::Deferred | Sent::Again => return Err(INVALID),
                     }
-                    Sent::Deferred => return Err(INVALID),
+                    break;
                 }
                 self.ensure_active()?;
             }
@@ -1101,15 +1202,17 @@ impl Run {
                     if bad_source {
                         *batch = Batch::default();
                     }
-                    return Some(session);
+                    return Some((index, session));
                 }
                 None
             });
             stream::iter(release)
-                .for_each_concurrent(PARALLEL, |session| async move {
-                    let _ = session
-                        .request(&self.http, &self.credentials.url, Method::DELETE, "", None)
-                        .await;
+                .for_each_concurrent(PARALLEL, |(index, session)| async move {
+                    if let (Ok(Some(receipt)), true) =
+                        (self.discard(&session, false).await, canceled)
+                    {
+                        self.completed(index, receipt).await;
+                    }
                 })
                 .await;
             if bad_source {
@@ -1144,7 +1247,27 @@ enum Sent {
     Deferred,
     Skipped(Fault),
     Receipt(Value),
-    Finish(Session, Option<Vec<u8>>),
+    /// The body of `finish`, and whether the session is a parallel one.
+    Finish(Session, Option<Vec<u8>>, bool),
+    /// The batch has to be begun again.
+    Again,
+}
+
+struct Payload {
+    bytes: Vec<u8>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for Payload {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl From<Payload> for bytes::Bytes {
+    fn from(payload: Payload) -> Self {
+        Self::from_owner(payload)
+    }
 }
 
 // Each batch contains one segment. A duplicate matches the rlog hash, but
@@ -1263,10 +1386,6 @@ impl ChunkSizing {
 
 fn backoff_delay(attempt: usize) -> Duration {
     Duration::from_millis((500 << attempt).min(30_000))
-}
-
-async fn backoff(attempt: usize) {
-    tokio::time::sleep(backoff_delay(attempt)).await;
 }
 
 #[cfg(test)]
@@ -1455,7 +1574,7 @@ mod tests {
 
     #[test]
     fn negotiated_chunk_limit_applies_at_every_rate() {
-        assert_eq!(PARALLEL * MAX_CHUNK, 24 * 1024 * 1024);
+        assert_eq!(PARALLEL * MAX_CHUNK, PAYLOAD_MEMORY);
         assert_eq!(next_chunk_size(1024, 1024, Duration::ZERO), 1024);
         assert_eq!(
             next_chunk_size(MAX_CHUNK, 1024 * 1024, Duration::from_secs(40)),

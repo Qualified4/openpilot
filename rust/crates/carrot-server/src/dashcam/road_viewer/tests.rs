@@ -7,6 +7,9 @@ use tokio::{net::UnixListener, sync::Notify, task::JoinSet};
 #[path = "transfer_tests.rs"]
 mod transfer_tests;
 
+#[path = "parallel_tests.rs"]
+mod parallel_tests;
+
 #[test]
 fn validates_origin_format_and_private_credentials() {
     for bad in [

@@ -15,7 +15,7 @@ use url::Url;
 
 pub(super) const LOG_LIMIT: u8 = 20;
 
-const KINDS: [&str; 11] = [
+const KINDS: [&str; 12] = [
     "timeout",
     "connect",
     "dns",
@@ -24,6 +24,7 @@ const KINDS: [&str; 11] = [
     "http",
     "upload_busy",
     "offset_conflict",
+    "chunk_window_exceeded",
     "invalid_response",
     "offset_mismatch",
     "other",
@@ -65,6 +66,7 @@ pub(super) fn kind(failure: Failure) -> &'static str {
     match (failure.fault, failure.cause) {
         (Fault("upload_busy"), _) => "upload_busy",
         (Fault("offset_conflict"), _) => "offset_conflict",
+        (Fault("chunk_window_exceeded"), _) => "chunk_window_exceeded",
         (_, Cause::Timeout) => "timeout",
         (_, Cause::Connect) => "connect",
         (_, Cause::Dns) => "dns",
@@ -295,6 +297,10 @@ mod tests {
         assert_eq!(
             failure(Fault("offset_conflict"), Cause::Http(409)),
             "offset_conflict"
+        );
+        assert_eq!(
+            failure(Fault("chunk_window_exceeded"), Cause::Http(409)),
+            "chunk_window_exceeded"
         );
         assert_eq!(failure(Fault("invalid_response"), Cause::Http(502)), "http");
         assert_eq!(failure(Fault("unreachable"), Cause::Connect), "connect");

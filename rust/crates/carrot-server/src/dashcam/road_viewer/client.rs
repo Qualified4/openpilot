@@ -21,7 +21,7 @@ storage_limit_exceeded insufficient_disk_space no_deletable_logs batch_too_large
 invalid_batch invalid_segments invalid_segment duplicate_segment invalid_file duplicate_file rlog_required
 invalid_checksum_mode unsupported_checksum_mode
 invalid_chunk invalid_offset incomplete_upload batch_conflict offset_conflict upload_incomplete upload_busy
-checksum_mismatch session_completed";
+chunk_window_exceeded checksum_mismatch session_completed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fault(pub &'static str);
@@ -30,6 +30,8 @@ pub type Result<T> = std::result::Result<T, Fault>;
 pub const STALE_TIMESTAMP: Fault = Fault("stale_timestamp");
 pub const INVALID: Fault = Fault("invalid_response");
 pub const CANCELED: Fault = Fault("canceled");
+/// A JSON error whose code is not in `ERRORS`.
+const UNNAMED: Fault = Fault("upload_failed");
 pub const LOCAL_FILE: Fault = Fault("local_file_error");
 const SETTINGS: Fault = Fault("local_settings_error");
 
@@ -54,12 +56,10 @@ impl Fault {
 
     fn remote(value: &Value) -> Self {
         let remote = value["error"].as_str();
-        Self(
-            ERRORS
-                .split_whitespace()
-                .find(|code| Some(*code) == remote)
-                .unwrap_or("upload_failed"),
-        )
+        ERRORS
+            .split_whitespace()
+            .find(|code| Some(*code) == remote)
+            .map_or(UNNAMED, Self)
     }
 }
 
@@ -179,6 +179,8 @@ pub fn builder() -> Result<reqwest::ClientBuilder> {
         .user_agent(DEFAULT_USER_AGENT)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
+        // Each PUT in flight has its own connection.
+        .http1_only()
         .connect_timeout(Duration::from_secs(15)))
 }
 
@@ -201,6 +203,12 @@ pub struct Failure {
     pub cause: Cause,
 }
 
+impl From<Fault> for Failure {
+    fn from(fault: Fault) -> Self {
+        Self::other(fault)
+    }
+}
+
 impl Failure {
     fn other(fault: Fault) -> Self {
         Self {
@@ -214,19 +222,44 @@ impl Failure {
     pub fn gateway(self) -> bool {
         self.fault == INVALID && matches!(self.cause, Cause::Http(502..=504 | 520..=524))
     }
+
+    /// A status without one of the application's codes that passes by itself.
+    /// Such a 404 comes from a proxy, not from the application.
+    pub fn passing(self) -> bool {
+        self.unnamed() && matches!(self.cause, Cause::Http(404 | 429 | 502..=504 | 520..=524))
+    }
+
+    /// The connection could not be made or broke off.
+    pub fn connection(self) -> bool {
+        matches!(self.fault.0, "unreachable" | "dns_error") && self.cause != Cause::Timeout
+    }
+
+    /// Worth sending again for a request other than a PUT.
+    pub fn retriable(self) -> bool {
+        matches!(self.fault.0, "unreachable" | "dns_error")
+            || self.fault == STALE_TIMESTAMP
+            || self.passing()
+            || (self.unnamed() && self.cause == Cause::Http(500))
+    }
+
+    fn unnamed(self) -> bool {
+        self.fault == INVALID || self.fault == UNNAMED
+    }
 }
 
 async fn request(builder: reqwest::RequestBuilder, deadline: u64) -> Result<Value> {
-    request_traced(builder, deadline).await.map_err(|f| f.fault)
+    request_traced(builder, Duration::from_secs(deadline))
+        .await
+        .map_err(|f| f.fault)
 }
 
 async fn request_traced(
     builder: reqwest::RequestBuilder,
-    deadline: u64,
+    deadline: Duration,
 ) -> std::result::Result<Value, Failure> {
     let mut response = builder
         .header(reqwest::header::USER_AGENT, DEFAULT_USER_AGENT)
-        .timeout(Duration::from_secs(deadline))
+        .timeout(deadline)
         .send()
         .await
         .map_err(|error| sending(&error))?;
@@ -347,7 +380,7 @@ pub async fn begin(
     credentials: &Credentials,
     manifest: &Value,
     streaming: bool,
-) -> Result<Value> {
+) -> std::result::Result<Value, Failure> {
     let bytes = serde_json::to_vec(manifest).map_err(|_| INVALID)?;
     let stamp = timestamp(SystemTime::now())?;
     let nonce = nonce();
@@ -366,11 +399,13 @@ pub async fn begin(
         .header("X-RV-Timestamp", stamp.to_string())
         .header("X-RV-Nonce", nonce)
         .header("X-RV-Signature", hex::encode(mac.finalize().into_bytes()))
-        .header("X-RV-Max-Chunk", MAX_CHUNK.to_string());
+        .header("X-RV-Max-Chunk", MAX_CHUNK.to_string())
+        // Always: reconnecting without it turns the session sequential.
+        .header("X-RV-Parallel", "1");
     if streaming {
         builder = builder.header("X-RV-Checksum", STREAM);
     }
-    request(builder.body(bytes), 45).await
+    request_traced(builder.body(bytes), Duration::from_secs(45)).await
 }
 
 #[derive(Clone, Deserialize)]
@@ -412,13 +447,7 @@ impl Session {
         suffix: &str,
         body: Option<Vec<u8>>,
     ) -> std::result::Result<Value, Failure> {
-        let deadline = if suffix == "/finish" {
-            180
-        } else if method == Method::PUT {
-            120
-        } else {
-            45
-        };
+        let deadline = if suffix == "/finish" { 180 } else { 45 };
         let content_type = if suffix == "/finish" && body.is_some() {
             "application/json"
         } else {
@@ -432,6 +461,26 @@ impl Session {
             Some(body) => builder.body(body),
             None => builder,
         };
+        request_traced(builder, Duration::from_secs(deadline)).await
+    }
+
+    pub async fn put(
+        &self,
+        http: &Client,
+        url: &str,
+        file: usize,
+        offset: u64,
+        body: bytes::Bytes,
+        deadline: Duration,
+    ) -> std::result::Result<Value, Failure> {
+        let builder = http
+            .put(format!(
+                "{url}{UPLOADS}/{}/files/{file}?offset={offset}",
+                self.id
+            ))
+            .bearer_auth(&self.token)
+            .header("Content-Type", "application/octet-stream")
+            .body(body);
         request_traced(builder, deadline).await
     }
 }
@@ -455,7 +504,7 @@ mod tests {
     }
 
     async fn get(url: &str, deadline: u64) -> std::result::Result<Value, Failure> {
-        request_traced(Client::new().get(url), deadline).await
+        request_traced(Client::new().get(url), Duration::from_secs(deadline)).await
     }
 
     #[tokio::test]
@@ -481,7 +530,9 @@ mod tests {
             .unwrap();
         let error = http.get(&url).send().await.unwrap_err();
         assert!(error.is_connect() && error.is_timeout(), "{error:?}");
-        let failure = request_traced(http.get(&url), 5).await.unwrap_err();
+        let failure = request_traced(http.get(&url), Duration::from_secs(5))
+            .await
+            .unwrap_err();
         assert_eq!(failure.fault, Fault("unreachable"));
         assert_eq!(failure.cause, Cause::Connect);
         drop(listener);
