@@ -253,8 +253,8 @@ pub struct Signals {
     pub lead_d: f32,
     pub lead_v: f32,
     pub fcw: bool,
-    /// The planner stops for a light (1 red) or reads go after such a stop (2 green). Not trafficState
-    /// alone: that guess is also red behind a stopped car.
+    /// The planner brakes or stands for a light (1 red) or read go within such a stop (2 green, also for
+    /// a moment after the car left). Not trafficState alone: that guess is also red behind a stopped car.
     pub traffic: u8,
     pub set_kph: f32,
     pub lane_change: bool,

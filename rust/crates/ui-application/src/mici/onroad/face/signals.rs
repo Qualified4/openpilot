@@ -22,27 +22,52 @@ use openpilot_cereal::{
 use openpilot_messaging::state::State;
 pub use openpilot_mici_face::signals::*;
 
-/// The planner's own stop for a traffic light, remembered until the car leaves.
+/// How long green stays up after the change, also when the car already moves.
+const GREEN_SECS: f64 = 2.5;
+
+/// The planner's own stop for a traffic light, from the first braking frame until green has been shown.
 /// Its `xState` drops the stop in the same frame that it releases on green, so green needs the memory.
-#[derive(Default)]
-pub struct LightStop {
-    held: bool,
+#[derive(Clone, Copy, Default)]
+pub enum LightStop {
+    #[default]
+    Off,
+    Red,
+    Green {
+        since: f64,
+    },
 }
 
 impl LightStop {
     /// `Signals::traffic` for one fresh plan: 1 while the planner stops for a light, 2 once it reads go.
-    fn step(&mut self, plan: longitudinal_plan::Reader<'_>, standstill: bool, soft: bool) -> u8 {
+    fn step(
+        &mut self,
+        plan: longitudinal_plan::Reader<'_>,
+        now: f64,
+        standstill: bool,
+        soft: bool,
+    ) -> u8 {
         // publication/longitudinal.rs: xState 2 E2eCruise, 3 E2eStop, 5 E2eStopped; trafficState 1 red, 2 green.
         let (state, light) = (plan.get_x_state(), plan.get_traffic_state());
         let stopping = matches!(state, 3 | 5);
-        // Soft hold and a stop distance set by hand report the same states without a light. trafficState
-        // alone is the model's stop guess and is also red behind a stopped car.
-        self.held = (self.held && (stopping || (state == 2 && standstill)))
-            || (stopping && light == 1 && !soft);
-        match light {
-            _ if !self.held => 0,
-            2 => 2,
-            _ => u8::from(stopping),
+        *self = match *self {
+            // Soft hold and a stop distance set by hand report the same states without a light. trafficState
+            // alone is the model's stop guess and is also red behind a stopped car.
+            _ if stopping && light == 1 && !soft => Self::Red,
+            Self::Red if light == 2 && (stopping || state == 2) => Self::Green { since: now },
+            Self::Red if stopping => Self::Red,
+            Self::Green { since }
+                if light != 1
+                    && (now - since < GREEN_SECS
+                        || (light == 2 && (stopping || (state == 2 && standstill)))) =>
+            {
+                Self::Green { since }
+            }
+            _ => Self::Off,
+        };
+        match self {
+            Self::Off => 0,
+            Self::Red => 1,
+            Self::Green { .. } => 2,
         }
     }
 }
@@ -327,12 +352,13 @@ fn plan(s: &mut Signals, sm: &State, light: &mut LightStop) -> Read {
     s.fcw = plan.get_fcw();
     let fresh = sm
         .topic("longitudinalPlan")
-        .is_ok_and(|topic| topic.seen && topic.valid && topic.alive);
-    if fresh && s.car_fresh && !plan.get_signal_detection_suspended() {
+        .ok()
+        .filter(|topic| topic.seen && topic.valid && topic.alive);
+    if let Some(topic) = fresh.filter(|_| s.car_fresh && !plan.get_signal_detection_suspended()) {
         let soft = messages::car_state(sm)?.get_soft_hold_active() > 0;
-        s.traffic = light.step(plan, s.standstill, soft);
+        s.traffic = light.step(plan, topic.receive_time, s.standstill, soft);
     } else {
-        *light = LightStop::default();
+        *light = LightStop::Off;
     }
     // The mode is a setting, so it stays true while the plan itself is marked invalid.
     if sm

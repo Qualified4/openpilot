@@ -345,3 +345,88 @@ fn interrupted_greeting_never_replays_its_tail() {
         assert_ne!(d.run(1).scene, Scene::Greeting);
     }
 }
+
+#[test]
+fn light_joins_the_driving_face_and_yields_to_warnings() {
+    let lit = |d: &Drive| {
+        let t = &d.player.rig.targets;
+        (d.player.rig.prop(p::I_LIGHT) > 0.99, t.light_green)
+    };
+    let mut d = Drive::new(true);
+    d.s.v_ego = 8.;
+    let face = d.run(1).scene;
+    d.s.traffic = 1;
+    assert_eq!(d.run(20).scene, face);
+    assert_eq!(lit(&d), (true, false));
+
+    // a blind spot keeps its own scene, the light only sits above it
+    d.s.left_blindspot = true;
+    assert_eq!(d.run(20).scene, Scene::Bsd);
+    assert_eq!(lit(&d), (true, false));
+    d.s.left_blindspot = false;
+
+    // the sign that holds the speed keeps the slot
+    let plain = d.s;
+    d.s.source = Source::Hda;
+    d.s.desired_speed = 30.;
+    d.s.camera_limit = 30;
+    d.run(100);
+    assert!(d.s.camera_braking());
+    assert_eq!(d.player.rig.prop(p::I_LIGHT), 0.);
+    d.s = plain;
+    d.run(20);
+
+    // a turn that is only announced leaves the slot to the light, one that slows the car keeps it
+    d.s.atc_active = true;
+    d.s.turn_dir = 1;
+    d.s.turn_dist = 200;
+    assert_eq!(d.run(20).scene, Scene::Atc);
+    assert_eq!(lit(&d), (true, false));
+    d.s.source = Source::Atc;
+    d.s.desired_speed = 30.;
+    d.run(100);
+    assert_eq!(d.player.rig.prop(p::I_LIGHT), 0.);
+    d.s = plain;
+    d.run(20);
+
+    // the driver slows the car: no reason to explain
+    d.s.long_active = false;
+    d.run(5);
+    assert_eq!(d.player.rig.prop(p::I_LIGHT), 0.);
+    d.s = plain;
+    d.run(20);
+
+    // a warning takes the light away in the same frame, red or green
+    for traffic in [1, 2] {
+        d.s.traffic = traffic;
+        d.run(20);
+        assert_eq!(lit(&d), (true, traffic == 2));
+        d.s.fcw = true;
+        assert_eq!(d.run(1).scene, Scene::Fcw);
+        assert_eq!(d.player.rig.prop(p::I_LIGHT), 0.);
+        d.s.fcw = false;
+        d.run(200);
+    }
+
+    // green stays through the departure and leaves in its own colour
+    d.s.traffic = 1;
+    d.s.standstill = true;
+    d.s.v_ego = 0.;
+    assert_eq!(d.run(20).scene, Scene::TrafficLight);
+    d.s.traffic = 2;
+    d.run(20);
+    d.s.standstill = false;
+    d.s.v_ego = 2.;
+    let mut scenes = Vec::new();
+    for _ in 0..20 {
+        scenes.push(d.run(1).scene);
+        assert_eq!(lit(&d), (true, true), "{scenes:?}");
+    }
+    assert!(scenes.contains(&Scene::Go));
+    d.s.traffic = 0;
+    d.run(1);
+    let left = d.player.rig.prop(p::I_LIGHT);
+    assert!(left > 0. && left < 1. && d.player.rig.targets.light_green);
+    d.run(20);
+    assert_eq!(d.player.rig.prop(p::I_LIGHT), 0.);
+}

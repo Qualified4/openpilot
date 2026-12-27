@@ -913,12 +913,42 @@ impl Rig {
                 person.v = 0.0;
             }
         }
+        // Green has run its time, so it may leave softly in its own colour. Anything that needs the
+        // slot or the driver cuts it on the spot, like every other observation below.
+        let light = &mut self.props[p::I_LIGHT];
+        let leaving = light.t == 0.0
+            && light.x > 0.0
+            && self.targets.light_green
+            && !targets.urgent
+            && [
+                p::I_CAM,
+                p::I_SCHOOL,
+                p::I_BUMP,
+                p::I_TURN,
+                p::I_CURVE,
+                p::I_UP,
+                p::I_DOWN,
+                p::I_TOLL,
+                p::I_LEAD,
+                p::I_GEAR,
+                p::I_FACE,
+                p::FCWCAR,
+                p::HZ,
+            ]
+            .into_iter()
+            .all(|icon| targets.props[icon] == 0.0);
+        if leaving {
+            targets.light_green = true;
+            light.v = light.v.min(0.0);
+        } else if light.t == 0.0 {
+            light.x = 0.0;
+            light.v = 0.0;
+        }
         // These props encode a current observation/direction. A fading spring would
         // draw the next scene's default colour or direction after the evidence ends.
         for index in [
             p::I_CURVE,
             p::I_TURN,
-            p::I_LIGHT,
             p::WIND,
             p::I_CAM,
             p::I_SCHOOL,

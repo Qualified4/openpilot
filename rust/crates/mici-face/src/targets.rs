@@ -2204,9 +2204,40 @@ fn top_icon(x: &T) -> bool {
         p::I_CURVE,
         p::I_UP,
         p::I_DOWN,
+        p::I_LIGHT,
     ]
     .into_iter()
     .any(|icon| x.o.props[icon] > 0.0)
+}
+
+/// Why the car slows: the light joins whatever plain driving scene is up, from the first braking frame,
+/// and its green outlasts the departure. Standing still, `Scene::TrafficLight` owns it.
+fn traffic_light(x: &mut T, out: &Output) {
+    let s = &out.signals;
+    let speed = out.scene == Scene::Speedup;
+    // Without longitudinal control the planner's stop is only a guess and slows nothing. The pedal drops
+    // that control too, so green after a real stop needs the engagement only.
+    let ours = s.long_active || (s.enabled && s.traffic == 2);
+    if !matches!(s.traffic, 1 | 2)
+        || !ours
+        || !(speed || out.scene == Scene::Go || (!s.standstill && out.scene.layer() == Layer::P3))
+        || s.gear != Gear::Drive
+        || out.scene == Scene::Hazard
+    {
+        return;
+    }
+    if speed {
+        // The light takes the arrow's slot. The number keeps its colour for the direction.
+        x.on(p::I_UP, 0.0);
+        x.on(p::I_DOWN, 0.0);
+    } else if !s.atc_braking() {
+        // A turn that is only announced does not slow the car. The light does.
+        x.on(p::I_TURN, 0.0);
+    }
+    if !top_icon(x) {
+        x.on(p::I_LIGHT, 1.0);
+        x.o.light_green = s.traffic == 2;
+    }
 }
 
 /// Owner rule: section control never smiles. Whatever scene plays during it (a gaze match, a
@@ -2968,6 +2999,7 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
             };
         }
     }
+    traffic_light(x, out);
     // Both Cam and the rolling Speedup scene own the same camera icon.
     // Keep the sign tied to the visible icon, never to a background target.
     if x.o.props[p::I_CAM] > 0. && s.camera_braking() {

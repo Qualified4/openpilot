@@ -508,34 +508,68 @@ fn planner_light_stop_reaches_the_traffic_light_icon() {
     };
     let last = |frames: &[(Frame, u32)]| drive(frames).last().unwrap().0;
 
-    // approach, stop, a one-frame gap in the model's reading, green, departure
+    const GREEN: Frame = Frame { x: 2, tl: 2, ..RED };
+
+    // cruise, braking for the light, stop, a one-frame gap in the model's reading, green, departure
     let seen = drive(&[
-        (Frame { x: 3, v: 8., ..RED }, 20),
-        (RED, 40),
-        (Frame { tl: 0, ..RED }, 1),
-        (RED, 20),
-        (Frame { x: 2, tl: 2, ..RED }, 10),
         (
             Frame {
                 x: 2,
-                tl: 2,
-                v: 2.,
+                tl: 0,
+                v: 15.,
                 ..RED
             },
-            5,
+            20,
+        ),
+        (Frame { x: 3, v: 8., ..RED }, 40),
+        (RED, 40),
+        (Frame { tl: 0, ..RED }, 1),
+        (RED, 20),
+        (GREEN, 20),
+        (Frame { v: 4., ..GREEN }, 60),
+    ]);
+    let lit: Vec<u8> = seen.iter().map(|f| f.0).collect();
+    assert!(lit[..20].iter().all(|l| *l == 0), "{lit:?}");
+    assert!(lit[20..121].iter().all(|l| *l == 1), "{lit:?}");
+    // 2.5 s from the change, across the departure
+    assert!(lit[121..170].iter().all(|l| *l == 2), "{lit:?}");
+    assert!(lit[173..].iter().all(|l| *l == 0), "{lit:?}");
+    // the approach keeps its driving face, the standing car waits with the light
+    assert!(seen[20..60].iter().all(|f| f.1 != Scene::TrafficLight));
+    assert!(seen[65..121].iter().all(|f| f.1 == Scene::TrafficLight));
+
+    // green while still braking, then a new red at once
+    let seen = drive(&[
+        (Frame { x: 3, v: 8., ..RED }, 20),
+        (Frame { v: 8., ..GREEN }, 30),
+        (Frame { x: 3, v: 8., ..RED }, 5),
+        (Frame { v: 8., ..GREEN }, 60),
+    ]);
+    let lit: Vec<u8> = seen.iter().map(|f| f.0).collect();
+    assert!(lit[..20].iter().all(|l| *l == 1), "{lit:?}");
+    assert!(lit[20..50].iter().all(|l| *l == 2), "{lit:?}");
+    assert!(lit[50..55].iter().all(|l| *l == 1), "{lit:?}");
+    assert!(lit[55..104].iter().all(|l| *l == 2), "{lit:?}");
+    assert!(lit[107..].iter().all(|l| *l == 0), "{lit:?}");
+
+    // braking and stopping behind a car, then following it away: never a light
+    let seen = drive(&[
+        (Frame { x: 0, v: 8., ..RED }, 40),
+        (Frame { x: 0, ..RED }, 40),
+        (Frame { x: 0, tl: 2, ..RED }, 10),
+        (
+            Frame {
+                x: 0,
+                tl: 2,
+                v: 4.,
+                ..RED
+            },
+            40,
         ),
     ]);
-    // the scene is for a standing car, so the approach keeps its own face
-    assert!(seen[..20].iter().all(|f| f.0 == 0));
-    assert!(
-        seen[25..81].iter().all(|f| *f == (1, Scene::TrafficLight)),
-        "{seen:?}"
-    );
-    assert!(
-        seen[81..91].iter().all(|f| *f == (2, Scene::TrafficLight)),
-        "{seen:?}"
-    );
-    assert_eq!(seen[95].0, 0);
+    assert!(seen.iter().all(|f| f.0 == 0), "{seen:?}");
+    // braking without a stop for a light
+    assert_eq!(last(&[(Frame { x: 2, v: 8., ..RED }, 40)]), 0);
 
     // green while the planner itself keeps standing (stop-only mode, turn signal)
     assert_eq!(last(&[(RED, 20), (Frame { tl: 2, ..RED }, 5)]), 2);

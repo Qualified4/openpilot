@@ -135,7 +135,7 @@ let calls = face.render(&mut canvas, rect, true)?; // true = 투명 배경
 | `radar_frame` | 같은 조건에서 `radarState`를 받을 때마다 커지는 정수(받은 순번). 아니면 `null` |
 | `pass_obs` | 길이 8 배열. 아래 3.4 |
 | `fcw` | `longitudinalPlan.fcw` |
-| `traffic` | 신호 정차 기억 `held`가 있어야 계산된다. `car_fresh` && 계획 신선 && `!signalDetectionSuspended`가 아니면 0이고 `held`를 지운다. 먼저 `held`를 갱신한다: `xState`가 3·5이고 `trafficState == 1`이고 `softHoldActive <= 0`이면 켜고, 이미 켜져 있으면 `xState`가 3·5이거나 `standstill` 중 2인 동안 유지한다. `held`일 때 `trafficState == 2`면 2, 아니고 `xState`가 3·5면 1, 나머지는 0. 접근 중에도 1이지만 아이콘은 `standstill`에서만 켜진다 |
+| `traffic` | 신호 정차 상태 `Off`·`Red`·`Green{since}`로 계산한다. `car_fresh` && 계획 신선 && `!signalDetectionSuspended`가 아니면 `Off`. 위에서부터 처음 맞는 것: ① `xState`가 3·5이고 `trafficState == 1`이고 `softHoldActive <= 0` → `Red`. ② `Red`에서 `trafficState == 2`이고 `xState`가 2·3·5 → `Green`(시각 기록). ③ `Red`에서 `xState`가 3·5 → `Red` 유지. ④ `Green`에서 `trafficState != 1`이고, 바뀐 지 2.5초 미만이거나 `trafficState == 2`인 채 `xState`가 3·5(또는 `standstill` 중 2) → `Green` 유지. ⑤ 나머지 → `Off`. 값은 `Red` 1, `Green` 2, `Off` 0. `standstill`과 무관하게 감속 시작부터 채우며, 앞차 추종(`xState == 0`)의 적색은 켜지 않는다. 정차 중에는 `TrafficLight` 장면이, 움직이는 동안과 `Go`·`Speedup`에서는 원래 장면 위에 아이콘만 얹는다. 이때 `long_active`가 필요하고, 녹색은 `enabled`면 된다. 경고, 카메라·방지턱·커브, 실제로 감속 중인 회전 아이콘이 먼저다 |
 | `lane_change` | `modelV2.meta.laneChangeState`가 laneChangeStarting 또는 laneChangeFinishing |
 | `calibration`, `cal_perc` | `calStatus`: `Uncalibrated`, `Recalibrating`, `Invalid`, 그 밖 `Calibrated`; `calPerc` |
 | `dm_level` | `alertLevel`: none 0, one 1, two 2, three 3 |

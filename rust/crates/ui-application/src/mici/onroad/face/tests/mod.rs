@@ -443,7 +443,7 @@ fn exits_cannot_show_reversed_directions_colours_or_motion() {
         let mut r = Rig::new();
         let s = Signals {
             turn_dir: -1,
-            traffic: 2,
+            traffic: u8::from(scene == Scene::TrafficLight),
             ..curve()
         };
         r.update(0., 0., targets(&frame(scene, s, 0.5), &DAY));
@@ -457,6 +457,26 @@ fn exits_cannot_show_reversed_directions_colours_or_motion() {
             assert_eq!(r.prop(prop), 0., "{scene:?} frame {i}");
         }
     }
+    // green may leave softly, but only as green
+    let mut r = Rig::new();
+    let green = Signals {
+        traffic: 2,
+        ..driving()
+    };
+    r.update(
+        0.,
+        0.,
+        targets(&frame(Scene::TrafficLight, green, 0.5), &DAY),
+    );
+    for i in 1..=20 {
+        r.update(
+            1. / 30.,
+            i as f32 / 30.,
+            targets(&frame(Scene::Cruise, driving(), 0.), &DAY),
+        );
+        assert!(r.prop(p::I_LIGHT) == 0. || r.targets.light_green);
+    }
+    assert_eq!(r.prop(p::I_LIGHT), 0.);
 }
 
 #[test]
