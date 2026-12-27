@@ -1,11 +1,11 @@
 /* Shared light palette for the main app, navigation and terminal guest. */
 html[data-theme="light"] {
-  --nordic-base: #f4f5f7;
+  --nordic-base: #f1f1f4;
   --nordic-surface: #fff;
-  --nordic-raised: #eceef2;
-  --nordic-line: #dce0e8;
-  --nordic-text: #111318;
-  --nordic-secondary: #525866;
+  --nordic-raised: #f4f4f7;
+  --nordic-line: #e5e5ea;
+  --nordic-text: #15161a;
+  --nordic-secondary: #5c616c;
   /* Deeper inks keep small labels above 4.5:1 on secondary surfaces. */
   --nordic-muted: #626978;
   --nordic-fill: #ffab3d;
@@ -17,7 +17,9 @@ html[data-theme="light"] {
   --nordic-mark: #c56100;
   --nordic-tint: #fff1db;
   --nordic-card-shadow: none;
-  --nordic-card-border: var(--nordic-line);
+  --nordic-card-border: transparent;
+  --nordic-danger: #b3261e;
+  --nordic-danger-tint: #fbe9e7;
   --nordic-progress-bar: var(--nordic-mark);
   --nordic-switch-track-on: var(--nordic-mark);
   --nordic-switch-border-on: var(--nordic-mark);
@@ -26,7 +28,7 @@ html[data-theme="light"] {
   --nordic-update-border: var(--nordic-card-border);
   --nordic-accent-border: color-mix(in srgb, var(--nordic-fill) 40%, transparent);
   --nordic-road-line: #747b8a;
-  --nordic-ok: #306744;
+  --nordic-ok: #2f6b46;
   --nordic-car-body-hi: #fff;
   --nordic-car-body: #e4e7ed;
   --nordic-car-body-lo: #b3b9c5;

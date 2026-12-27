@@ -22,6 +22,8 @@
   --fold-chevron: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M9 5L16 12L9 19"/></svg>');
   --fold-list: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 6H5M3 12H5M3 18H5M9 6H21M9 12H21M9 18H21"/></svg>');
   --fold-profile: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7M4 21C4 11 20 11 20 21"/></svg>');
+  --fold-link: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M9 15L15 9M8 11L5.5 13.5A3.5 3.5 0 0 0 10.5 18.5L13 16M11 8L13.5 5.5A3.5 3.5 0 0 1 18.500 10.500L16 13"/></svg>');
+  --fold-external: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M14 4H20V10M20 4L11 13M18 14V20H4V6H10"/></svg>');
 }
 :root {
   --nordic-nav-height: calc(72px + env(safe-area-inset-bottom, 0px));
@@ -30,11 +32,7 @@
   --fold-columns: repeat(2, minmax(0, 1fr));
 }
 html[data-theme="dark"] {
-  --nordic-text: #eceef2;
-  --nordic-secondary: #b0b7c3;
-  --nordic-muted: #9ca3af;
-  --nordic-line: #2b2f36;
-  --nordic-ok: #70bd94;
+  --nordic-muted: #9b9a9e;
   --nordic-car-body-hi: #acb3bd;
   --nordic-car-body: #626975;
   --nordic-car-body-lo: #242831;
@@ -42,7 +40,6 @@ html[data-theme="dark"] {
 body { font-family: Pretendard, Roboto, "DejaVu Sans", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", "KaiGen Gothic KR", sans-serif; }
 :where(.fold-home,.fold-device,#foldCategories,#foldMore,.fold-options,#foldDistance,.nordic-page-header,nav.topbar) button:where(:not(.btn,.nav-btn)),
 #foldHardware { background: transparent; color: inherit; border: 0; font: inherit; min-height: 44px; cursor: pointer; }
-:is(nav.topbar,#pageHome,#pageSetting,#pageTools) :focus-visible { outline: 2px solid var(--nordic-accent); outline-offset: -2px; }
 #btnHome { --icon: var(--fold-home); }
 #btnSetting, #nordicDeviceSettings { --icon: var(--fold-sliders); }
 #btnLogs, #foldHistory { --icon: var(--fold-history); }
@@ -184,7 +181,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 #pageTools .device-shortcuts > .device-console { grid-column: auto; }
 #pageTools .device-shortcuts > :is(#btnToolsWebSettings,#nordicDeviceSettings) { order: -1; }
 #pageTools .device-shortcuts > #btnReboot::before { color: var(--nordic-accent); }
-#pageTools .v2-device-column > :has(> #externalModelLibrary[hidden]) { display: none; }
+#pageTools .v2-device-column > :has(> .v2-card > #externalModelLibrary[hidden]) { display: none; }
 /* Swap actions in place. Keep a line even before the installed version is known. */
 .fold-software:has(#nordicHomeReboot[data-ready="true"]) #nordicCheckUpdate,
 #updateCard:has(#btnGitForceSync:not([hidden])) #nordicDeviceUpdate { display: none; }
@@ -194,7 +191,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 #nordicHomeUpdate > div:first-child { min-width: 0; }
 #nordicHomeUpdate .btn { width: 100%; height: 44px; white-space: nowrap; padding-block: 0; }
 #nordicHomeUpdate #nordicHomeReboot { padding-inline: 4px; }
-#nordicHomeUpdate h2, #updateCard h3 { padding-right: 32px; }
+#nordicHomeUpdate h2, #updateCard .update-version { padding-right: 36px; }
 #nordicHomeUpdate h2 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .update-detail {
   position: absolute;
@@ -211,7 +208,6 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 #updateCard { position: relative; }
 #deviceUpdateDetail { top: 8px; right: 8px; }
 .update-detail[data-error="true"] { color: var(--md-error); }
-.update-detail:focus-visible { outline: 2px solid var(--nordic-accent); }
 /* Master list and its existing detail editor */
 #pageSetting.page--setting { padding: 0 var(--fold-edge); max-width: 1600px; margin: 0 auto; }
 #pageSetting #settingScreenHost > :is(#settingScreenGroups,#settingScreenItems) { padding: 0; mask-image: none; scrollbar-gutter: auto; }
@@ -530,8 +526,6 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
       font-weight: 600;
       -webkit-tap-highlight-color: transparent;
     }
-    & .nav-btn:focus:not(:focus-visible) { outline: none; box-shadow: none; }
-    & .nav-btn:focus-visible { outline: 2px solid var(--nordic-accent); outline-offset: -2px; }
     & .nav-btn > span:last-child { gap: 3px; line-height: 1.15; }
     & .nav-btn > span:last-child::before { width: 19px; height: 19px; }
     & .nav-btn.active {

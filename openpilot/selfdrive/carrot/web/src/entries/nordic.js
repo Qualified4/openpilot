@@ -698,8 +698,13 @@ async function refreshNordicDevice() {
       (software?.commit || gitParams?.GitCommit)?.slice(0, 8)].filter(Boolean).join(" · ") || "—");
   }
 
+  function paintRoadViewer(label) {
+    setText("deviceRvStatus", label);
+    setText("toolsRvValue", label);
+  }
+
   paintNetwork();
-  setText("deviceRvStatus", loading);
+  paintRoadViewer(loading);
   await Promise.allSettled([
     readNetwork(),
     getJson("/api/tools/device_info").then(({ info }) => {
@@ -711,7 +716,7 @@ async function refreshNordicDevice() {
     }, () => { if (current()) window.paintFoldIdentity?.(null); }),
     bulkGet(["GitBranch", "GitCommit"]).then(params => { gitParams = params; paintVersion(); }),
     getJson("/api/road-viewer/status").then(result => result.state, () => null).then(state => {
-      if (current()) setText("deviceRvStatus", roadViewerStatusLabel(state));
+      if (current()) paintRoadViewer(roadViewerStatusLabel(state));
     }),
     window.CarrotToolsRuntime.refreshGitPullStatus(),
   ]);

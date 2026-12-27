@@ -386,9 +386,9 @@ test("AC-2 & AC-3: light theme B-plan role tokens, computed colors, and WCAG con
   const ink = parseRgba(homeCheck.activeTabColor);
   const mark = parseRgba(homeCheck.logoFill);
   const white = { r: 255, g: 255, b: 255, a: 1 };
-  const baseBg = { r: 244, g: 245, b: 247, a: 1 };
-  const raisedBg = { r: 236, g: 238, b: 242, a: 1 };
-  const lineBg = { r: 220, g: 224, b: 232, a: 1 };
+  const baseBg = { r: 241, g: 241, b: 244, a: 1 };
+  const raisedBg = { r: 244, g: 244, b: 247, a: 1 };
+  const lineBg = { r: 229, g: 229, b: 234, a: 1 };
   const tintBg = { r: 255, g: 241, b: 219, a: 1 };
 
   const btnContrast = contrastRatio(onFill, fill);
@@ -481,7 +481,7 @@ test("AC-2 & AC-3: light theme B-plan role tokens, computed colors, and WCAG con
   }
   await visit(page, "tools");
   const groupTitleColor = await page.evaluate(() => getComputedStyle(document.querySelector("#userSystemTitle")).color);
-  assert.equal(groupTitleColor, "rgb(146, 68, 0)");
+  assert.equal(groupTitleColor, "rgb(21, 22, 26)");
 
   // Verify search input focus ring uses B-plan ink (#924400 80%) and has no #865403 brown leak
   await visit(page, "home");
@@ -513,7 +513,7 @@ test("AC-2 & AC-3: light theme B-plan role tokens, computed colors, and WCAG con
   assert.deepEqual(errors, []);
 });
 
-test("AC-4: light theme cards have box-shadow: none + visible opaque borders, while floating elements keep shadows", { skip }, async t => {
+test("AC-4: light theme cards are borderless and shadowless on the gray canvas, while floating elements keep shadows", { skip }, async t => {
   const browser = await chromium.launch(launchOpts);
   t.after(() => browser.close());
 
@@ -547,9 +547,7 @@ test("AC-4: light theme cards have box-shadow: none + visible opaque borders, wh
     assert.ok(results.length > 0, `Expected visible cards on ${tab}`);
     for (const item of results) {
       assert.equal(item.boxShadow, "none", `Card ${item.sel}#${item.id} on ${tab} must have box-shadow: none, got ${item.boxShadow}`);
-      assert.ok(parseFloat(item.borderTopWidth) >= 1, `Card ${item.sel}#${item.id} must have >=1px border`);
-      const borderColor = parseRgba(item.borderTopColor);
-      assert.ok(borderColor && borderColor.a === 1, `Card ${item.sel}#${item.id} border must be opaque, got ${item.borderTopColor}`);
+      assert.equal(parseRgba(item.borderTopColor)?.a, 0, `Card ${item.sel}#${item.id} on ${tab} must have no visible border, got ${item.borderTopColor}`);
       checked.push(item);
     }
   }
@@ -574,7 +572,7 @@ test("AC-4: light theme cards have box-shadow: none + visible opaque borders, wh
     return out;
   });
   assert.equal(settingCardTokens.cardShadow, "none");
-  assert.equal(settingCardTokens.cardBorderColor, "rgb(220, 224, 232)");
+  assert.equal(settingCardTokens.cardBorderColor, "rgba(0, 0, 0, 0)");
   assert.equal(settingCardTokens.cardBorderWidth, "1px");
 
   // Mobile 390x844: floating pill tab & notification sheet MUST keep shadows
@@ -604,7 +602,7 @@ test("AC-4: light theme cards have box-shadow: none + visible opaque borders, wh
     assert.notEqual(sheetShadow, "none", "Mobile notification sheet must keep box-shadow");
   }
 
-  // Verify update-waiting card (behind: 3) keeps opaque #dce0e8 border & box-shadow: none, and filled buttons have no border
+  // Verify update-waiting card (behind: 3) stays borderless and shadowless, and filled buttons have no border
   const { page: updatePage, errors: updateErrors } = await openApp(browser, webRoot, 390, 844, {
     theme: "light",
     git: { ...gitBase, behind: 3 },
@@ -635,10 +633,10 @@ test("AC-4: light theme cards have box-shadow: none + visible opaque borders, wh
   });
   assert.equal(updateCardCheck.active, "true");
   assert.equal(updateCardCheck.boxShadow, "none");
-  assert.equal(updateCardCheck.borderTopColor, "rgb(220, 224, 232)");
+  assert.equal(updateCardCheck.borderTopColor, "rgba(0, 0, 0, 0)");
   assert.equal(updateCardCheck.hybridBtnBg, "rgb(255, 171, 61)");
   assert.equal(updateCardCheck.hybridBtnBorder, "rgba(0, 0, 0, 0)");
-  assert.equal(updateCardCheck.infoListBorder, "rgb(220, 224, 232)");
+  assert.equal(updateCardCheck.infoListBorder, "rgba(0, 0, 0, 0)");
   await updatePage.close();
 
   assert.deepEqual(desktopErrors, []);

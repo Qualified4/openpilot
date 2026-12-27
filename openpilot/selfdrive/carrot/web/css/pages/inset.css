@@ -1,0 +1,263 @@
+/* Inset groups: borderless cards on a gray canvas. The right end of a row tells
+   its role: "›" moves, a switch toggles, a pill runs, a round chevron folds. */
+:root { --inset-radius: 20px; }
+#pageHome :is(#nordicHero, .fold-hardware, .fold-services, .nordic-card, .nordic-quick-value.btn),
+#pageTools :is(.v2-card, .fold-hardware, .fold-services, .device-shortcuts > .btn),
+#pageSetting :is(#foldDistance, #foldHardware, #nordicMaster, .setting-screen-items--detail .setting),
+#pageLogs :is(.dashcam-storage, .dashcam-transfer-bar) {
+  border-color: var(--nordic-card-border);
+}
+#pageHome :is(.fold-services, .nordic-card, .nordic-quick-value.btn),
+#pageTools :is(.v2-card, .fold-services),
+#pageSetting :is(#nordicMaster, #foldHardware, .setting-screen-items--detail .setting) { border-radius: var(--inset-radius); }
+#pageTools .device-shortcuts > .btn { border-radius: 16px; }
+
+.ui-group { min-width: 0; }
+.v2-device-grid .ui-group__title {
+  margin: 0;
+  padding: 4px 4px 8px;
+  color: var(--nordic-secondary);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+#pageTools :is(.v2-device-grid, .v2-device-column) { gap: 16px; }
+#pageTools .v2-card.tool-list { padding: 0; overflow: hidden; }
+
+/* Rows */
+#pageTools .tool-row.tool-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 60px;
+  margin: 0;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--nordic-text);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  white-space: normal;
+}
+#pageTools .tool-row.tool-row[hidden] { display: none; }
+#pageTools :is(button, a).tool-row { cursor: pointer; }
+#pageTools :is(button, a).tool-row.tool-row:active { background: color-mix(in srgb, var(--nordic-text) 5%, transparent); }
+.tool-row__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 15.5px;
+  font-weight: 620;
+  letter-spacing: -.015em;
+  line-height: 1.35;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.tool-row__value {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 60%;
+  color: var(--nordic-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.tool-row--nav::after {
+  content: "";
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background: var(--nordic-muted);
+  mask: var(--fold-chevron) center / contain no-repeat;
+}
+.tool-row--external::after { mask-image: var(--fold-external); }
+.tool-row__badge {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--nordic-raised);
+  color: var(--nordic-secondary);
+}
+.tool-row__badge::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  background: currentColor;
+  mask: var(--icon) center / contain no-repeat;
+}
+.tool-row__badge--link { --icon: var(--fold-link); }
+.tool-row__badge--profile { --icon: var(--fold-profile); }
+.tool-row__badge--car { --icon: var(--fold-car); }
+.tool-row__badge--video { --icon: var(--fold-video); }
+.tool-row__badge--save { --icon: var(--fold-update); }
+.tool-row__badge--terminal { --icon: var(--fold-terminal); }
+.tool-row__badge--face { --icon: var(--fold-face); }
+[aria-expanded="true"] > .tool-row__badge { background: var(--nordic-tint); color: var(--nordic-accent); }
+
+.ui-chevron {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--nordic-raised);
+  color: var(--nordic-text);
+}
+.ui-chevron::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: var(--fold-chevron) center / contain no-repeat;
+  transform: rotate(90deg);
+  transition: transform 160ms ease;
+}
+[aria-expanded="true"] > .ui-chevron::before { transform: rotate(-90deg); }
+
+/* Dividers start under the label, after the badge. */
+#pageTools :is(.tool-list > .tool-row + .tool-row, .tools-group + .tools-group, .tool-sub > .tool-row ~ .tool-row)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 60px;
+  height: 1px;
+  background: var(--nordic-line);
+}
+#pageTools .tools-group { position: relative; margin: 0; border: 0; border-radius: 0; }
+
+/* Second level */
+.tool-sub {
+  margin: 0 12px 16px 48px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--nordic-raised);
+}
+#pageTools .tool-sub > * { position: relative; }
+#pageTools .tool-sub > .tool-row ~ .tool-row::before { left: 16px; }
+#pageTools .tool-sub .tool-row.tool-row { min-height: 56px; padding: 4px 12px 4px 16px; }
+.tool-sub .tool-row__label { font-size: 15px; font-weight: 560; }
+.tool-row--danger > .tool-row__label { color: var(--nordic-danger); }
+.tool-row__actions { display: flex; flex: none; gap: 8px; }
+
+#pageTools .tool-pill.btn {
+  position: relative;
+  isolation: isolate;
+  min-width: 60px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 14px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--nordic-accent);
+  font-size: 14px;
+  font-weight: 680;
+  white-space: nowrap;
+}
+/* The pill looks 36px tall and is 44px to the finger. */
+#pageTools .tool-pill.btn::before {
+  content: "";
+  position: absolute;
+  inset: 4px 0;
+  z-index: -1;
+  border-radius: 18px;
+  background: var(--nordic-tint);
+}
+#pageTools .tool-pill.btn--danger { color: var(--nordic-danger); }
+#pageTools .tool-pill.btn--danger::before { background: var(--nordic-danger-tint); }
+#pageTools .tool-pill.btn:active::before { filter: brightness(.92); }
+
+.tool-switch {
+  position: relative;
+  flex: none;
+  width: 52px;
+  height: 30px;
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--nordic-secondary) 60%, var(--nordic-line));
+  transition: background-color 150ms ease;
+}
+.tool-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 150ms ease;
+}
+[aria-checked="true"] > .tool-switch { background: var(--nordic-mark, var(--nordic-accent)); }
+[aria-checked="true"] > .tool-switch::after { transform: translateX(22px); }
+
+/* Cards beside the grouped rows follow the same surfaces. */
+#pageTools .device-metrics { margin-top: 0; }
+#pageTools .nordic-theme-row { justify-content: space-between; }
+#pageTools .nordic-theme-row select { background: var(--nordic-raised); border-color: transparent; }
+#pageTools .v2-card :is(.nordic-update-actions, .model-library) .btn { border-radius: 22px; }
+#updateCard .hybrid-steps li:not([aria-current="step"]) { border-color: transparent; background: var(--nordic-raised); }
+#updateCard .hybrid-steps li[aria-current="step"] { border-color: transparent; }
+#miciFaceDemoCard .mici-face-demo__head { margin: 0; }
+
+:is(#pageHome, #pageTools) .fold-hardware { background: radial-gradient(ellipse at 79% 16%, #a8afb73d, transparent 50%), var(--nordic-surface); }
+#pageTools .fold-demo.btn, #pageHome .fold-demo.btn { background: var(--nordic-raised); border-color: transparent; border-radius: 22px; }
+#pageSetting .setting-context { --setting-card-radius: var(--inset-radius); --setting-card-outline: var(--nordic-card-border); }
+#logsTabs { border-radius: 14px; }
+#pageHome :is(.nordic-card .btn, #nordicLiveDrive) { border-color: transparent; border-radius: 22px; }
+#pageSetting :is(#foldCategories, #foldMore) button:not(.btn, [aria-pressed="true"]) { border-color: transparent; }
+#pageSetting :is(#foldCategories, #foldMore) button:not(.btn) { border-radius: 16px; }
+#nordicMaster [role="switch"] strong::after,
+#nordicMaster [aria-checked="true"] strong::after { background: #fff; }
+.nordic-setting-notes summary { border-color: transparent; border-radius: 16px; }
+.nordic-setting-notes summary, #nordicMaster summary, .fold-extra summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; }
+:is(.nordic-setting-notes, #nordicMaster, .fold-extra) summary::after {
+  content: "";
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: var(--fold-chevron) center / contain no-repeat;
+  transform: rotate(90deg);
+}
+:is(.nordic-setting-notes, #nordicMaster) [open] > summary::after,
+:is(.nordic-setting-notes, .fold-extra)[open] > summary::after { transform: rotate(-90deg); }
+
+#pageLogs #dashcamRoutes > .dashcam-route-card:first-child { border-radius: var(--inset-radius) var(--inset-radius) 0 0; }
+#pageLogs #dashcamRoutes > .dashcam-route-card:last-child { border-bottom: 0; border-radius: 0 0 var(--inset-radius) var(--inset-radius); }
+#pageLogs #dashcamRoutes > .dashcam-route-card:only-child { border-radius: var(--inset-radius); }
+#pageLogs .dashcam-route-main { padding: 12px; }
+#pageLogs .dashcam-storage { border-radius: 16px; padding: 12px; }
+#pageLogs :is(.dashcam-transfer-bar, .nordic-route-actions) > .btn { border-color: transparent; border-radius: 22px; padding-inline: 14px; }
+#pageLogs .dashcam-transfer-bar > .btn { background: var(--nordic-surface); }
+#pageLogs .dashcam-expand-btn svg {
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  padding: 6px;
+  border-radius: 50%;
+  background: var(--nordic-raised);
+}
+
+#nordicDeveloper, #miciFaceDemoCard { grid-column: 1 / -1; }
+@media (max-width: 480px) {
+  #homeUpdateDetail { right: -4px; }
+}
+@media (min-width: 850px) {
+  #pageTools .v2-device-grid { column-gap: 24px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.ui-chevron::before, .tool-switch, .tool-switch::after) { transition: none; }
+}

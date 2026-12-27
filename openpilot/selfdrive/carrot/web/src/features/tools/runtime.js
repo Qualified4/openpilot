@@ -732,6 +732,7 @@ function renderToolsMeta() {
 function renderToolsShortcuts() {
   const actionRoot = document.getElementById("toolsPrimaryActions");
   actionRoot?.setAttribute("aria-label", getUIText("tools_shortcuts", "Tools shortcuts"));
+  setText("toolsLanguageValue", getAvailableWebLanguages().find((item) => item.lang === LANG)?.nativeName);
 }
 
 function toolsMetaSet(s) {
@@ -1895,7 +1896,7 @@ function initToolsPage() {
 }
 
 // Home can open details before the tools page has ever been initialized.
-for (const [id, versionId] of [["homeUpdateDetail", "nordicHomeVersion"], ["deviceUpdateDetail", "deviceVersion"]]) {
+for (const [id, versionId, titleKey] of [["homeUpdateDetail", "nordicHomeVersion", "nordic_device_update"], ["deviceUpdateDetail", "deviceVersion", "v2_software"]]) {
   const detail = document.getElementById(id);
   detail?.addEventListener("click", () => {
     const status = gitPullStatus || {};
@@ -1909,7 +1910,7 @@ for (const [id, versionId] of [["homeUpdateDetail", "nordicHomeVersion"], ["devi
       status.request_error, status.fetch_error, status.error, auto.error, auto.error_code,
       document.getElementById("toolsUpdateAgo")?.textContent,
     ].filter(Boolean).join("\n");
-    appAlert(redactUpdateText(text), { title: detail.previousElementSibling.textContent });
+    appAlert(redactUpdateText(text), { title: getUIText(titleKey, "Update") });
   });
 }
 

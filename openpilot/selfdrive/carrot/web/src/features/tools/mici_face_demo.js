@@ -2,16 +2,6 @@ export const FACE_DEMO_ENDPOINT = "/api/mici_face_demo";
 
 export const FACE_DEMO_CATEGORIES = Object.freeze([
   Object.freeze({
-    id: "greeting",
-    title: "첫인사",
-    items: Object.freeze([
-      Object.freeze({ action: "greet_morning", label: "아침", durationMs: 3200 }),
-      Object.freeze({ action: "greet_day", label: "낮", durationMs: 2600 }),
-      Object.freeze({ action: "greet_evening", label: "저녁", durationMs: 3200 }),
-      Object.freeze({ action: "greet_night", label: "밤", durationMs: 3700 }),
-    ]),
-  }),
-  Object.freeze({
     id: "arrival",
     title: "도착 인사",
     items: Object.freeze([
@@ -19,6 +9,16 @@ export const FACE_DEMO_CATEGORIES = Object.freeze([
       Object.freeze({ action: "arrive_normal", label: "보통", durationMs: 4400 }),
       Object.freeze({ action: "arrive_live", label: "신남", durationMs: 4400 }),
       Object.freeze({ action: "arrive_rough", label: "거침", durationMs: 4400 }),
+    ]),
+  }),
+  Object.freeze({
+    id: "greeting",
+    title: "첫인사",
+    items: Object.freeze([
+      Object.freeze({ action: "greet_morning", label: "아침", durationMs: 3200 }),
+      Object.freeze({ action: "greet_day", label: "낮", durationMs: 2600 }),
+      Object.freeze({ action: "greet_evening", label: "저녁", durationMs: 3200 }),
+      Object.freeze({ action: "greet_night", label: "밤", durationMs: 3700 }),
     ]),
   }),
   Object.freeze({
@@ -311,9 +311,10 @@ function renderCardMarkup() {
 
   return `
     <h3 class="mici-face-demo__head">
-      <button id="btnMiciFaceDemoToggle" type="button" class="mici-face-demo__toggle" aria-expanded="false" aria-controls="miciFaceDemoBody">
-        <span id="miciFaceDemoTitle">캐빈 시연</span>
-        <span class="mici-face-demo__chevron" aria-hidden="true"></span>
+      <button id="btnMiciFaceDemoToggle" type="button" class="mici-face-demo__toggle tool-row" aria-expanded="false" aria-controls="miciFaceDemoBody">
+        <span class="tool-row__badge tool-row__badge--face" aria-hidden="true"></span>
+        <span id="miciFaceDemoTitle" class="tool-row__label">캐빈 시연</span>
+        <span class="ui-chevron" aria-hidden="true"></span>
       </button>
     </h3>
     <div id="miciFaceDemoBody" class="mici-face-demo__body" hidden>

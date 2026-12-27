@@ -31,6 +31,7 @@ function applyCurrentCarLabel(label, { persist = true, blank = false } = {}) {
   if (text) {
     currentCarLastKnownLabel = text;
     if (curCarLabelCar) curCarLabelCar.textContent = text;
+    setText("toolsCarValue", text);
     if (persist) {
       try {
         localStorage.setItem(CURRENT_CAR_CACHE_KEY, text);
@@ -193,7 +194,9 @@ function applyRecordFabState(isOn = recordStateIsOn) {
 
   const elapsed = recordElapsedSuffix();
   btnRecordToggle.classList.toggle("active", recordStateIsOn);
-  btnRecordToggle.textContent = `${getUIText("record", "Record")}${elapsed}`;
+  const recordText = `${getUIText("record", "Record")}${elapsed}`;
+  setText("recordToggleLabel", recordText);
+  btnRecordToggle.setAttribute("aria-checked", String(recordStateIsOn));
   btnRecordToggle.dataset.state = recordStateIsOn ? "on" : "off";
   if (recordStateIsOn) startRecordElapsedTicker();
   else stopRecordElapsedTicker();
@@ -204,7 +207,6 @@ function applyRecordFabState(isOn = recordStateIsOn) {
   const label = recordStateIsOn
     ? `${getUIText("record_on", getUIText("record", "Recording"))}${elapsed}`
     : getUIText("record_off", getUIText("record", "Idle"));
-  btnRecordToggle.setAttribute("aria-label", label);
   btnRecordToggle.title = label;
   if (typeof btnHome !== "undefined" && btnHome) {
     const homeLabel = getUIText("home", "Home");

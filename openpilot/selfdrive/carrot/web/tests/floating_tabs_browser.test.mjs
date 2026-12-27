@@ -197,7 +197,7 @@ test("split settings cards share the original list outline in both themes", { sk
           getComputedStyle(document.querySelector(selector));
         return { borderTopColor, borderTopWidth, borderTopStyle, borderTopLeftRadius, boxShadow };
       }));
-    assert.equal(list.borderTopLeftRadius, "16px");
+    assert.equal(list.borderTopLeftRadius, "20px");
     assert.equal(list.borderTopWidth, "1px");
     assert.equal(list.borderTopStyle, "solid");
     assert.equal(list.boxShadow, "none");

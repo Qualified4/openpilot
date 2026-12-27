@@ -28,7 +28,7 @@ test("browser theme follows the system until explicitly fixed and recovers from 
     assert.deepEqual(schemes.map(meta => meta.content), [scheme, scheme]);
     assert.deepEqual(colors.map(meta => meta.content), bars);
   };
-  const dark = "#111214", light = "#F4F5F7";
+  const dark = "#0d0e10", light = "#F1F1F4";
   verify("auto", "dark", "dark light", [dark, light]);
   window.setNordicThemeMode("light");
   verify("light", "light", "only light", [light, light]);

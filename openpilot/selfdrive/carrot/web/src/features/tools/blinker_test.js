@@ -60,7 +60,7 @@ function render(root) {
 }
 
 function mount() {
-  const stack = document.querySelector('#nordicDeveloper');
+  const stack = document.querySelector('#toolsGroupBodyGit .tool-sub');
   if (!stack) return;
   const root = document.createElement('details');
   root.className = 'section ccnc-debug';

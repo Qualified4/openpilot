@@ -15,7 +15,7 @@ const repoFile = (path) => readFileSync(new URL(`../../../../../${path}`, import
 test("face demo catalog has unique labelled actions with durations in every category", () => {
   assert.deepEqual(
     FACE_DEMO_CATEGORIES.map((category) => category.id),
-    ["greeting", "arrival", "tap", "touch", "drive_break", "pdw", "gaze", "env", "speed", "driving",
+    ["arrival", "greeting", "tap", "touch", "drive_break", "pdw", "gaze", "env", "speed", "driving",
       "stopping", "monitor", "safety", "traffic", "control", "parking", "system", "hud"]
   );
   assert.equal(FACE_DEMO_ACTIONS.length, 114);

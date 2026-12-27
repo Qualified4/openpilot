@@ -10,7 +10,12 @@ let state = '';
 try { session = JSON.parse(localStorage.getItem(ASSISTANT_SESSION_KEY) || sessionStorage.getItem(ASSISTANT_SESSION_KEY)); } catch {}
 if (!sessionValid(session)) session = null;
 
+function paintLinkState() {
+  const node = document.getElementById('toolsAssistantValue');
+  if (node) node.textContent = session?.account_linked ? globalThis.getUIText?.('v2_connected', 'Connected') : text('not_connected', 'Not connected');
+}
 function storeSession() {
+  paintLinkState();
   try {
     if (session) localStorage.setItem(ASSISTANT_SESSION_KEY, JSON.stringify(session));
     else localStorage.removeItem(ASSISTANT_SESSION_KEY);
@@ -200,4 +205,6 @@ export function openAssistantDialog() {
 }
 
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { clearTimeout(timer); void poll(); } });
+window.addEventListener('carrot:languagechange', paintLinkState);
+paintLinkState();
 schedule();

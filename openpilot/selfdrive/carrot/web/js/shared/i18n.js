@@ -245,34 +245,11 @@ function renderUIText() {
 
   // Tools
   setText("toolsTitle", getUIText("nordic_device", s.tools));
-  setText("gitCommandsTitle", getUIText("git_commands", "Git Commands"));
-  setText("userSystemTitle", getUIText("user_system", "User / System"));
   setText("toolsQuickLinkTitle", getUIText("quick_link", "Link"));
-  setText("userSettingsTitle", getUIText("section_settings_backup", "Settings"));
-  setText("btnToolsCarSelect", getUIText("car_select", "Car Select"));
-  setText("btnToolsLanguage", getUIText("language", "Language"));
   setText("btnToolsWebSettings", getUIText("web_settings", "Web Settings"));
-  setText("toolsAssistantLabel", getUIText("assistant_title", "ChatGPT assistant"));
   setText("btnDeviceInfo", getUIText("info", "Info"));
-  setText("btnGitSync", getUIText("dev_sync", "Sync branch"));
-  setText("btnGitReset", getUIText("dev_reset", "Reset changes"));
-  setText("btnGitLog", getUIText("dev_log", "Commit history"));
-  setText("btnGitBranch", getUIText("dev_branch", "change branch"));
-  setText("btnGitResetRepo", getUIText("dev_repo", "reset repo"));
   setText("btnDeviceLang", "Device Lang");
-  setText("btnResetCalib", getUIText("dev_calib", "Reset Calib"));
-  setText("btnSendTmuxLog", getUIText("dev_capture", "capture tmux"));
-  setText("btnSendTmuxServerLog", getUIText("dev_send", "send tmux"));
-  setText("btnDeleteVideos", getUIText("dev_videos", "delete all videos"));
-  setText("btnDeleteLogs", getUIText("dev_logs", "delete all logs"));
-  setText("btnRebuildAll", getUIText("dev_build", "Rebuild All"));
   setText("btnReboot", getUIText("reboot", "Reboot"));
-  setText("btnBackupSettings", getUIText("backup", "Backup"));
-  setText("btnRestoreSettings", getUIText("restore", "Restore"));
-  setText("btnQrBackupSettings", getUIText("qr_backup", "QR Backup"));
-  setText("btnQrRestoreSettings", getUIText("qr_restore", "QR Restore"));
-  setText("btnCopySettings", getUIText("copy", "Copy"));
-  setText("btnViewSettings", getUIText("view", "View"));
   setText("sysCmdTitle", getUIText("section_sys_cmd", "System Command"));
   setText("sysCmdHelp", getUIText("sys_cmd_help", "Allowed: pull, status, branch, log, git ..., df, free, uptime"));
   setText("outputTitle", getUIText("section_output", "Output"));
@@ -311,7 +288,6 @@ function renderUIText() {
     btnSettingFabFingerprint.setAttribute("aria-label", s.setting_fingerprint_title || "Settings fingerprint");
     btnSettingFabFingerprint.title = s.setting_fingerprint_title || "Settings fingerprint";
   }
-  if (settingFabResetDefaultsLabel) settingFabResetDefaultsLabel.textContent = s.setting_reset_defaults || "Reset Settings";
   if (btnSettingFabResetDefaults) {
     btnSettingFabResetDefaults.setAttribute("aria-label", s.setting_reset_defaults || "Reset Settings");
     btnSettingFabResetDefaults.title = s.setting_reset_defaults || "Reset Settings";
