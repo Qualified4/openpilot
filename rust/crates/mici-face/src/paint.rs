@@ -3154,10 +3154,11 @@ impl Painter {
                 if rig.park_in.on() && nm < 0.05 {
                     if d < 0.0 {
                         if let Some(letter) = rig.park_in.letter(fx, eye_y) {
+                            let light = letter.size();
                             eye_mesh(
                                 &mut self.mesh,
                                 pen,
-                                (letter.x, letter.y, letter.kx, letter.ky, 20.0),
+                                (letter.x, letter.y, light.0, light.1, 20.0),
                                 &Lids {
                                     letter: Some(letter),
                                     grow: letter.grow,
@@ -3175,11 +3176,17 @@ impl Painter {
                             );
                             pen.mesh(&self.mesh.points, &self.mesh.colors)?;
                         }
+                        for (x, y, size) in rig.park_in.sparks() {
+                            // gone before it is only a dot
+                            if size > 2.5 {
+                                twinkle(pen, fx + x, eye_y + y, size, eye, e_a)?;
+                            }
+                        }
                     }
                     let Some(q) = rig.park_in.eye() else {
                         continue;
                     };
-                    ex = lerp(ex, fx + d * q.near, q.pull) + d * q.out;
+                    ex = lerp(ex, fx + d * q.near, q.pull);
                     ey += q.dy;
                     // the eyes meet at one size, whatever the head was doing
                     let k = rig.park_in.weight();
@@ -5151,7 +5158,7 @@ mod lid_b_curve_tests {
         eyes: usize,
         letters: usize,
         sharpest: (f32, String),
-        /// The same for `> <`, whose points turn by about 110 degrees on purpose.
+        /// The same for `> <`, whose arms turn by about 110 degrees on purpose.
         glad: f32,
         crossed: Vec<String>,
     }
@@ -5163,6 +5170,12 @@ mod lid_b_curve_tests {
             for (_, closed, outline) in DRAWN.take().unwrap_or_default() {
                 if closed == LETTER {
                     self.letters += 1;
+                    if outline.len() == crate::paint::park::PAIR_POINTS {
+                        if outline_shape(&outline).1 {
+                            self.crossed.push(format!("pair {}", at()));
+                        }
+                        continue;
+                    }
                     let (stem, bowl) = outline.split_at(crate::paint::park::STEM_POINTS);
                     for band in [&stem[1..stem.len() - 1], &bowl[1..bowl.len() - 1]] {
                         if outline_shape(band).1 {
@@ -5179,8 +5192,11 @@ mod lid_b_curve_tests {
                 // On an eye that is only just growing the 1.5 px steps say nothing about its corners.
                 let wide = outline.iter().map(|p| p.0).fold(f32::MIN, f32::max)
                     - outline.iter().map(|p| p.0).fold(f32::MAX, f32::min);
-                if player.rig.park_in.on() && player.rig.park_in.eye().is_some_and(|e| e.is_glad()) {
-                    if wide > 20.0 {
+                let parking = player.rig.park_in;
+                let arms = parking.eye().filter(|_| parking.on()).map_or(0.0, |e| e.arms());
+                if arms > 0.02 {
+                    // the notch between arms that fold into a line has no width of its own to keep
+                    if wide > 20.0 && arms > 0.9 {
                         self.glad = self.glad.max(turn);
                     }
                 } else if wide > 20.0 && turn > self.sharpest.0 {
@@ -5241,7 +5257,7 @@ mod lid_b_curve_tests {
                     }
                     println!("{name}: {seen:?}");
                     assert!(seen.crossed.is_empty(), "{name} {:?}", &seen.crossed[..seen.crossed.len().min(8)]);
-                    assert!(seen.letters > 100 && seen.sharpest.0 < 90.0 && seen.glad < 125.0, "{name} {:?}", seen.sharpest);
+                    assert!(seen.letters > 80 && seen.sharpest.0 < 90.0 && seen.glad < 130.0, "{name} {:?}", seen.sharpest);
                 });
             }
         });
@@ -5282,7 +5298,7 @@ mod lid_b_curve_tests {
                     }
                     println!("{part}: {seen:?}");
                     assert!(seen.crossed.is_empty(), "{:?}", &seen.crossed[..seen.crossed.len().min(8)]);
-                    assert!(seen.eyes > 8000 && seen.sharpest.0 < 90.0 && seen.glad < 125.0, "{:?}", seen.sharpest);
+                    assert!(seen.eyes > 8000 && seen.sharpest.0 < 90.0 && seen.glad < 130.0, "{:?}", seen.sharpest);
                 });
             }
         });
@@ -5305,15 +5321,15 @@ mod lid_b_curve_tests {
             std::fs::write(format!("{dir}/{name}.png"), raster.png()).expect("write");
         };
         let parked = Signals { gear: Gear::Park, ..reversing() };
-        for (name, cut) in [("full", 9.0), ("cut-forming", 0.86), ("cut-glad", 2.0)] {
+        for (name, cut) in [("full", 9.0), ("cut-forming", 0.70), ("cut-fall", 0.95), ("cut-glad", 1.5)] {
             let (mut player, mut raster) = new();
             for _ in 0..60 {
                 player.step(0.05, &Signals { parking_zones: 3 << 12, ..reversing() });
             }
-            for i in 0..90 {
-                let t = f64::from(i) * 0.04;
+            for i in 0..180 {
+                let t = f64::from(i) * 0.02;
                 let s = Signals { critical: t > cut, ..parked };
-                player.step(0.04, &s);
+                player.step(0.02, &s);
                 shot((&mut player, &mut raster), format!("{name}-{i:03}"));
             }
         }

@@ -815,14 +815,14 @@ mod tests {
             if seen.last() != Some(&out.scene) {
                 seen.push(out.scene);
             }
-            if out.scene == Scene::GearP && (0.88..0.92).contains(&out.t) {
+            if out.scene == Scene::GearP && (0.40..0.45).contains(&out.t) {
                 let mut raster = Raster::transparent(536, 240);
                 shot(&mut player, &mut raster, "park-letter");
                 let peak = raster.px.iter().map(|px| px[3]).fold(0.0_f32, f32::max);
                 assert!(peak <= 1.0 + 1e-3, "{peak}");
                 // the hole of the P stays open, its stem is solid
                 let at = |x: usize, y: usize| raster.px[y * 536 + x][3];
-                assert!(at(248, 112) > 0.95 && at(268, 97) < 0.9, "{} {}", at(248, 112), at(268, 97));
+                assert!(at(247, 105) > 0.95 && at(272, 80) < 0.9, "{} {}", at(247, 105), at(272, 80));
             }
         }
         assert_eq!(seen, [Scene::ParkProximity, Scene::GearP, Scene::Stop]);
