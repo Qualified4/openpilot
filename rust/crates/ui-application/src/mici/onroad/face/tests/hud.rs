@@ -84,6 +84,7 @@ const DEMOS: [&str; 117] = [
     "pass_look",
     "bsd_left",
     "bsd_right",
+    "fed_up",
     "lead_close",
     "hands_warn",
     "eyes_warn",
@@ -96,7 +97,6 @@ const DEMOS: [&str; 117] = [
     "egpu_off",
     "drive_stop",
     "stop_engage",
-    "stop_fed_up",
     "stop_doze",
     "touch_wake",
     "doze_go",
@@ -1200,9 +1200,16 @@ fn hud_demos_show_what_their_buttons_say() {
         assert!(tg.face[F::Gx as usize] * side > 10.0, "{action}");
     }
     // plain eyes first, then the thin drooping line
-    assert_eq!(at("stop_fed_up", 0.5).0.face[F::Droop as usize], 0.0);
-    assert_eq!(at("stop_fed_up", 2.0).0.face[F::Droop as usize], 1.0);
-    assert_eq!(at("drive_yawn", 0.5).0.face[F::Droop as usize], 1.0);
+    assert_eq!(at("fed_up", 0.5).0.face[F::Droop as usize], 0.0);
+    assert_eq!(at("fed_up", 2.0).0.face[F::Droop as usize], 1.0);
+    // it belongs to the head going back, never to the lowered eyes before and after
+    for (action, up, down) in [("drive_yawn", 1.5, [0.3, 2.2]), ("greet_morning", 1.2, [0.2, 1.5])] {
+        let face = at(action, up).0.face;
+        assert!(face[F::Droop as usize] == 1.0 && face[F::Gy as usize] < -10.0, "{action}");
+        for secs in down {
+            assert_eq!(at(action, secs).0.face[F::Droop as usize], 0.0, "{action} {secs}");
+        }
+    }
     assert!(at("lead_close", 1.0).0.props[p::I_LEAD] > 0.0);
     assert_eq!(at("hands_warn", 3.0).0.yoke_level, 2);
     assert_eq!(at("eyes_warn", 4.0).0.caption.as_str(), "전방 주시");

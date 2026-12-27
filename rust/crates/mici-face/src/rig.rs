@@ -678,8 +678,9 @@ impl Rig {
             let old = &self.targets.face;
             let new = &targets.face;
             let d = |k: F| (new[k as usize] - old[k as usize]).abs();
-            // a big change of shape hides behind one quick blink
-            if d(F::Ew) + d(F::Eh) + d(F::Er) > 16.0 || d(F::Tilt) > 0.2 {
+            // a big change of shape hides behind one quick blink, but the drooping line never blinks
+            let droops = new[F::Droop as usize].max(old[F::Droop as usize]) > 0.0;
+            if !droops && (d(F::Ew) + d(F::Eh) + d(F::Er) > 16.0 || d(F::Tilt) > 0.2) {
                 self.life.request_cut();
             }
             if d(F::Gx).max(d(F::Gy)) > 12.0 {

@@ -15,7 +15,7 @@ use super::{
     signals::{Gear, Signals, Source, Wifi, NO_ENTRY_GENERIC},
 };
 use openpilot_mici_face::{
-    mood::DriveMood, targets::FED_UP_AFTER, tunnel::FADE_OUT_SECS, ultra::Levels,
+    mood::DriveMood, targets::section_fed_up_age, tunnel::FADE_OUT_SECS, ultra::Levels,
     variation::Variation,
 };
 use std::{
@@ -121,6 +121,7 @@ pub enum DemoAction {
     Engage,
     Disengage,
     DriveCalm,
+    FedUp,
     LaneLeft,
     LaneRight,
     PassLook,
@@ -205,6 +206,7 @@ impl DemoAction {
             "speed_down" => Some(Self::SpeedDown),
             "engage" => Some(Self::Engage),
             "disengage" => Some(Self::Disengage),
+            "fed_up" => Some(Self::FedUp),
             "drive_calm" => Some(Self::DriveCalm),
             "lane_left" => Some(Self::LaneLeft),
             "lane_right" => Some(Self::LaneRight),
@@ -223,7 +225,6 @@ impl DemoAction {
             "egpu_off" => Some(Self::EgpuOff),
             "drive_stop" => Some(Self::Sequence(Sequence::Stop)),
             "stop_engage" => Some(Self::Sequence(Sequence::EngageStopped)),
-            "stop_fed_up" => Some(Self::Sequence(Sequence::FedUp)),
             "stop_doze" => Some(Self::Sequence(Sequence::Doze)),
             "touch_wake" => Some(Self::Sequence(Sequence::TouchWake)),
             "doze_go" => Some(Self::Sequence(Sequence::DozeGo)),
@@ -392,6 +393,7 @@ impl DemoAction {
             | Self::CurveSlow
             | Self::LaneLeft
             | Self::LaneRight
+            | Self::FedUp
             | Self::BsdLeft
             | Self::BsdRight
             | Self::LeadClose
@@ -489,8 +491,6 @@ impl PdwDemo {
 pub enum Sequence {
     Stop,
     EngageStopped,
-    /// A long stop: the eyes sag into thin lines, shortly before they would doze off.
-    FedUp,
     Doze,
     TouchWake,
     DozeGo,
@@ -585,7 +585,6 @@ impl Sequence {
         // Doze starts after 20 s. For either wake-up, start already asleep (with Zzz).
         let lead_in = match self {
             Self::Doze => f64::from(REST_AFTER) - 0.5,
-            Self::FedUp => f64::from(FED_UP_AFTER) - 1.0,
             Self::TouchWake | Self::DozeGo => f64::from(REST_AFTER) + 15.0,
             _ => 6.0,
         };
@@ -1295,6 +1294,13 @@ impl FaceDemo {
                 signals.right_blinker = !signals.left_blinker;
                 signals.lane_change = true;
                 Scene::Lane
+            }
+            DemoAction::FedUp => {
+                // The section's own droop, from just before it.
+                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                signals.section_active = true;
+                overlays.section_age = Some(section_fed_up_age() - 1.0 + t);
+                Scene::Cruise
             }
             DemoAction::PassLook => {
                 cruise_at(&mut signals, &mut overlays, CRUISE_KPH);

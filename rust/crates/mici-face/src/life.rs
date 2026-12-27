@@ -925,16 +925,24 @@ impl Life {
             Gesture::Yawn => {
                 let y = sin(PI * clamp(a / d, 0.0, 1.0));
                 o.lid_t += 0.42 * y;
-                o.gy -= 3.0 * y;
                 o.eh += 0.04 * y;
-                // the eyes sag first, then the breath opens them
-                o.droop += ease(a / 0.3) * ease((0.95 - a) / 0.45);
+                // the head goes back and the eyes sag on the way up; a stop keeps its own face
+                if cue.stopped {
+                    o.gy -= 3.0 * y;
+                } else {
+                    o.gy -= 13.0 * bell;
+                    o.droop += bell;
+                }
             }
             Gesture::Sigh => {
                 o.lid_t += 0.22 * bell;
-                o.gy += 3.0 * bell;
                 o.eh -= 0.06 * bell;
-                o.droop += bell;
+                if cue.stopped {
+                    o.gy += 3.0 * bell;
+                } else {
+                    o.gy -= 13.0 * bell;
+                    o.droop += bell;
+                }
             }
             Gesture::Chase => {
                 // three fixations, each landed with a saccade

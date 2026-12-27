@@ -108,6 +108,7 @@ export const FACE_DEMO_CATEGORIES = Object.freeze([
       Object.freeze({ action: "engage", label: "주행 활성화", durationMs: 3100 }),
       Object.freeze({ action: "disengage", label: "주행 비활성화", durationMs: 3700 }),
       Object.freeze({ action: "drive_calm", label: "평온 주행", durationMs: 5200 }),
+      Object.freeze({ action: "fed_up", label: "답답함", durationMs: 5200 }),
       Object.freeze({ action: "lane_left", label: "차선 변경 ←", durationMs: 5200 }),
       Object.freeze({ action: "lane_right", label: "차선 변경 →", durationMs: 5200 }),
       Object.freeze({ action: "pass_look", label: "추월 시선", durationMs: 5000 }),
@@ -125,7 +126,6 @@ export const FACE_DEMO_CATEGORIES = Object.freeze([
     items: Object.freeze([
       Object.freeze({ action: "drive_stop", label: "정차", durationMs: 5200 }),
       Object.freeze({ action: "stop_engage", label: "정차 중 활성화", durationMs: 5200 }),
-      Object.freeze({ action: "stop_fed_up", label: "답답함", durationMs: 5200 }),
       Object.freeze({ action: "stop_doze", label: "정차 중 졸음", durationMs: 16200 }),
       Object.freeze({ action: "touch_wake", label: "졸음 깨우기", durationMs: 5200 }),
       Object.freeze({ action: "doze_go", label: "조는 중 출발", durationMs: 5200 }),
