@@ -424,6 +424,11 @@ impl Life {
         }
     }
 
+    /// The eyes narrow: they change shape in the open, without the blink that would have hidden it.
+    pub fn drop_cut(&mut self) {
+        self.cut = false;
+    }
+
     /// A large gaze jump: fast saccade tuning, sometimes with a blink.
     pub fn gaze_jump(&mut self) {
         if self.gate < 0.5 {

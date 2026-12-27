@@ -2874,9 +2874,9 @@ impl Painter {
                 && !suppress_blink
                 && !tg.pass_pose.is_some_and(|pose| pose.suppress_blink)
             {
-                // aperiodic blinks: varied gaps, doubles, half blinks (life.rs); the thin drooping
-                // line has nothing to close
-                lerp(rig.life.openness, 1.0, ease(v(F::Droop) / 0.3))
+                // aperiodic blinks: varied gaps, doubles, half blinks (life.rs); narrowed eyes
+                // never blink (owner 2026-12-27)
+                lerp(rig.life.openness, 1.0, rig.squint())
             } else {
                 1.0
             } * clamp(tg.blink_scale, 0.0, 1.0);
@@ -5343,6 +5343,9 @@ mod lid_b_curve_tests {
                                 peak = peak.max(shape.map_or(1.0, |shape| player.rig.v(shape)));
                                 if look {
                                     seen.look(&mut player, || format!("{pick:?} {next:?} {stop} {age:.3}"));
+                                    if shape.is_some_and(|shape| player.rig.v(shape) > 0.3) {
+                                        assert!(player.painter.last_blink > 0.99, "{pick:?} blinks at {age:.3}");
+                                    }
                                 }
                             };
                             for _ in 0..60 {
@@ -5379,7 +5382,7 @@ mod lid_b_curve_tests {
         std::thread::scope(|scope| {
             for (name, held) in [("left", left), ("right", right), ("both", both), ("section", section)] {
                 scope.spawn(move || {
-                    let mut seen = Sweep::default();
+                    let (mut seen, mut closing) = (Sweep::default(), 0);
                     for drive in 1..=3_u32 {
                         let of = |s: Signals| Signals { started_time: f64::from(drive) * 37.0, ..s };
                         let mut player = crate::FacePlayer::new();
@@ -5389,6 +5392,10 @@ mod lid_b_curve_tests {
                         for frame in 0..(90.0 / DT) as usize {
                             player.step(DT, &of(held));
                             seen.look(&mut player, || format!("{name} {drive} {frame}"));
+                            if player.rig.squint() > 0.999 {
+                                closing += usize::from(player.rig.life.openness < 0.9);
+                                assert!(player.painter.last_blink > 0.99, "a blink at {name} {drive} {frame}");
+                            }
                         }
                         for cut in 0..16 {
                             let then = if cut % 2 == 0 { cruising() } else { critical };
@@ -5405,7 +5412,8 @@ mod lid_b_curve_tests {
                             }
                         }
                     }
-                    println!("{name}: {seen:?}");
+                    println!("{name}: closing {closing} {seen:?}");
+                    assert!(closing > 0, "{name}: life did want to blink behind narrowed eyes");
                     assert!(seen.crossed.is_empty(), "{:?}", &seen.crossed[..seen.crossed.len().min(8)]);
                     // eyes squeezed shut over the section's flat half lids have tips of 102 degrees
                     let sharp = if name == "section" { 104.0 } else { 95.0 };
@@ -5413,6 +5421,22 @@ mod lid_b_curve_tests {
                 });
             }
         });
+    }
+
+    /// Only narrowed eyes stop blinking: the open ones of a plain drive still shut now and then.
+    #[test]
+    fn open_eyes_of_a_plain_drive_still_blink() {
+        let mut player = crate::FacePlayer::new();
+        let (mut seen, mut blinks, mut shut) = (Sweep::default(), 0, false);
+        for frame in 0..180 * 30 {
+            player.step(1.0 / 30.0, &cruising());
+            seen.look(&mut player, || format!("{frame}"));
+            let now = player.painter.last_blink < 0.3;
+            blinks += usize::from(now && !shut);
+            shut = now;
+        }
+        println!("{blinks} blinks in 180 s");
+        assert!(blinks >= 15, "{blinks}");
     }
 
     /// Every scene that smiles with its eyes open, from the everyday eyes and back to them.
@@ -5450,6 +5474,9 @@ mod lid_b_curve_tests {
                 peak = peak.max(player.rig.v(F::Merry));
                 assert!(player.rig.v(F::LidB) < 0.3, "never the shut `^^`");
                 seen.look(&mut player, || format!("{scene:?} {t:.3}"));
+                if player.rig.v(F::Merry) > 0.3 {
+                    assert!(player.painter.last_blink > 0.99, "a blink in the smile: {scene:?} {t:.3}");
+                }
             }
             println!("{scene:?}: peak {peak} {seen:?}");
             assert!(peak > 0.9, "{scene:?} {:?} {peak}", out.overlays.greeting);

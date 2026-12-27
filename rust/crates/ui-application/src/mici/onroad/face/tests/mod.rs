@@ -2139,11 +2139,13 @@ fn blinks_keep_each_visible_eye_centered() {
         };
         let mut rig = Rig::new();
         let mut pose = targets(&out, &DAY);
-        pose.face[F::LidT as usize] = 0.34;
+        // as low as lids may hang before the eyes count as narrowed, which never blink
+        pose.face[F::LidT as usize] = 0.12;
         pose.face[F::Gx as usize] = 12.0;
         pose.face[F::Gy as usize] = 6.0;
         if scene == Scene::Cruise {
-            pose.face[F::LidB as usize] = 0.24;
+            pose.face[F::LidT as usize] = 0.02;
+            pose.face[F::LidB as usize] = 0.1;
             pose.face[F::Asym as usize] = 0.6;
             pose.face[F::Tilt as usize] = -0.3;
         }

@@ -102,6 +102,14 @@ pub enum F {
     Merry,
 }
 pub const FACE_COUNT: usize = 38;
+
+/// 0 for open eyes, 1 for narrowed ones, which do not blink: every drawn half eye, line and half moon,
+/// and any eye the lids or its own height leave at four fifths of the everyday height or less.
+fn squint(v: impl Fn(F) -> f32) -> f32 {
+    let drawn = v(F::Droop).max(v(F::Doubt).abs()).max(v(F::Sour)).max(v(F::Merry));
+    let height = v(F::Eh) / 78.0 * (1.0 - v(F::LidT) - v(F::LidB));
+    ease(drawn / 0.3).max(ease((0.86 - height) / 0.06))
+}
 /// (rest value, stiffness, damping ratio) from mockup `FACE`.
 const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (66.0, 200.0, 0.5),
@@ -638,6 +646,11 @@ impl Rig {
         self.props.get(index).map_or(0.0, |s| s.x)
     }
 
+    /// How far the eyes on screen are narrowed (`squint`).
+    pub(crate) fn squint(&self) -> f32 {
+        squint(|key| self.v(key))
+    }
+
     /// Life on top of the scene: offsets, blink-cut, saccades and the lids' follow-through. Safety
     /// scenes, numbers, sleep and wake get none of it and drop every transient this very frame.
     fn live(&mut self, dt: f32, targets: &Targets) {
@@ -687,9 +700,10 @@ impl Rig {
             let old = &self.targets.face;
             let new = &targets.face;
             let d = |k: F| (new[k as usize] - old[k as usize]).abs();
-            // a big change of shape hides behind one quick blink, but the drooping line never blinks
-            let droops = new[F::Droop as usize].max(old[F::Droop as usize]) > 0.0;
-            if !droops && (d(F::Ew) + d(F::Eh) + d(F::Er) > 16.0 || d(F::Tilt) > 0.2) {
+            // a big change of shape hides behind one quick blink, but narrowed eyes never blink
+            if squint(|k| new[k as usize]).max(squint(|k| old[k as usize])) > 0.0 {
+                self.life.drop_cut();
+            } else if (d(F::Ew) + d(F::Eh) + d(F::Er) > 16.0) || d(F::Tilt) > 0.2 {
                 self.life.request_cut();
             }
             if d(F::Gx).max(d(F::Gy)) > 12.0 {
