@@ -6,8 +6,9 @@
 use super::{
     bump::JOLT_SECS,
     director::{
-        shot_timing, Badge, Corner, Director, DriveBreakKind, GazeReactKind, GreetingKind, Output,
-        Overlays, PassInfo, SeatGazeVariant, TapReactKind, PET_RELEASE_TAIL_SECS, REST_AFTER,
+        shot_timing, Badge, BsdLook, Corner, Director, DriveBreakKind, GazeReactKind, GreetingKind,
+        Output, Overlays, PassInfo, SeatGazeVariant, TapReactKind, PET_RELEASE_TAIL_SECS,
+        REST_AFTER,
     },
     pass::{pass_duration, PassMode},
     scene::Scene,
@@ -46,9 +47,8 @@ const TUNNEL_IN_SECS: f64 = 5.5;
 const TUNNEL_INSIDE_SECS: f64 = 2.5;
 /// Driving scenes and HUD graphics: long enough for a full cycle of their motion.
 const HUD_SECS: f64 = 5.0;
-/// One round of the look at a car on one side: the glances, the steady watch from 2.4 s and the
-/// question mark from 7 s to 11 s.
-const BSD_ONE_SIDE_SECS: f64 = 11.0;
+/// The look at a car on one side, ending while the glances still rest on the car.
+const BSD_ONE_SIDE_SECS: f64 = 4.5;
 /// Set speed between demos as well, so the corner number never counts from or to 0.
 const CRUISE_KPH: f32 = 80.0;
 /// The bump comes after a moment of slowing down, and the calm face is seen again behind it.
@@ -524,11 +524,12 @@ impl Sequence {
         s
     }
 
-    fn prepare(self) -> Box<DemoDrive> {
+    fn prepare(self, bsd_look: BsdLook) -> Box<DemoDrive> {
         let mut drive = Box::new(DemoDrive {
             director: Director::new(),
             tapped: false,
         });
+        drive.director.set_next_bsd_look(bsd_look);
         // Skip the uneventful wait, keeping samples close enough for the continuity checks.
         // Doze starts after 20 s. For either wake-up, start already asleep (with Zzz).
         let lead_in = match self {
@@ -676,6 +677,8 @@ pub struct FaceDemo {
     current: Option<ActiveDemo>,
     idle_since: Option<f64>,
     presses: [u8; VARIED.len()],
+    /// Shared by the left and right buttons, so any press shows another look than the one before.
+    bsd_look: BsdLook,
     read_buf: [u8; MAX_CMD_BYTES],
 }
 
@@ -700,6 +703,7 @@ impl FaceDemo {
             current: None,
             idle_since: None,
             presses: [0; VARIED.len()],
+            bsd_look: BsdLook::default(),
             read_buf: [0; MAX_CMD_BYTES],
         }
     }
@@ -714,6 +718,15 @@ impl FaceDemo {
         let gaze =
             SeatGazeVariant::ALL[(count / Variation::ALL.len()) % SeatGazeVariant::ALL.len()];
         (Variation::ALL[count % Variation::ALL.len()], gaze)
+    }
+
+    /// The look this press shows. Only a car on one side uses it up.
+    fn next_bsd_look(&mut self, action: DemoAction) -> BsdLook {
+        let look = self.bsd_look;
+        if let DemoAction::Sequence(Sequence::Bsd(BsdDemo::Left | BsdDemo::Right)) = action {
+            self.bsd_look = look.next();
+        }
+        look
     }
 
     pub(super) fn variation(&self, now: f64, out: &Output) -> (Variation, f32) {
@@ -827,6 +840,7 @@ impl FaceDemo {
                                         ParsedCommand::Action(action) => {
                                             let (variation, gaze_variant) =
                                                 self.next_variation(action);
+                                            let bsd_look = self.next_bsd_look(action);
                                             self.active = true;
                                             self.current = Some(ActiveDemo {
                                                 action,
@@ -835,7 +849,7 @@ impl FaceDemo {
                                                 variation,
                                                 drive: match action {
                                                     DemoAction::Sequence(seq) => {
-                                                        Some(seq.prepare())
+                                                        Some(seq.prepare(bsd_look))
                                                     }
                                                     _ => None,
                                                 },

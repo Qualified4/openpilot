@@ -4893,10 +4893,11 @@ mod lid_b_curve_tests {
         }
     }
 
-    /// Every frame of the blind-spot looks: both sides, alone and behind a car, held through a whole
-    /// cycle, let go or handed over at any stage. No drawn outline may fold, cross or grow a spike.
+    /// Every frame of the three blind-spot looks: both sides, alone and behind a car, held through a
+    /// whole cycle, let go or handed over at any stage. No drawn outline may fold, cross or grow a spike.
     #[test]
     fn blind_spot_looks_never_draw_a_wedge() {
+        use crate::director::BsdLook;
         use crate::signals::{Gear, Signals};
         let driving = Signals {
             started: true,
@@ -4934,8 +4935,9 @@ mod lid_b_curve_tests {
         };
         // Drives `steps` after a settled first one and checks what is drawn: all of the last step, and
         // of the ones before it the time the looks need to catch up, or everything if `whole`.
-        let drive = |seen: &mut Seen, name: &str, steps: &[(Signals, f64)], whole: bool| {
+        let drive = |seen: &mut Seen, name: &str, look: BsdLook, steps: &[(Signals, f64)], whole: bool| {
             let mut player = crate::FacePlayer::new();
+            player.director.set_next_bsd_look(look);
             let mut draw = null::NullDraw(0);
             for _ in 0..90 {
                 player.step(2.0 * DT, &steps[0].0);
@@ -4981,17 +4983,20 @@ mod lid_b_curve_tests {
                         let mut seen = Seen::default();
                         let one = with(base, left, !left);
                         let both = with(base, true, true);
-                        let road = format!("{road} left={left}");
-                        let steps = [(base, 0.0), (one, 13.0), (base, 1.0)];
-                        drive(&mut seen, &road, &steps, true);
-                        let steps = [(base, 0.0), (both, 4.0), (one, 7.0), (base, 1.0)];
-                        drive(&mut seen, &road, &steps, true);
-                        for stage in 0..36 {
-                            let held = 0.1 + 0.33 * f64::from(stage);
-                            let fcw = Signals { fcw: true, ..one };
-                            for next in [base, both, with(base, !left, left), fcw] {
-                                let steps = [(base, 0.0), (one, held), (next, 0.8)];
-                                drive(&mut seen, &format!("{road} held {held:.2}"), &steps, false);
+                        for look in [BsdLook::Watch, BsdLook::Glance, BsdLook::Doubt] {
+                            let road = format!("{road} left={left} {look:?}");
+                            let steps = [(base, 0.0), (one, 5.0), (base, 1.0)];
+                            drive(&mut seen, &road, look, &steps, true);
+                            let steps = [(base, 0.0), (both, 4.0), (one, 5.0), (base, 1.0)];
+                            drive(&mut seen, &road, look, &steps, true);
+                            for stage in 0..14 {
+                                let held = 0.1 + 0.33 * f64::from(stage);
+                                let fcw = Signals { fcw: true, ..one };
+                                for next in [base, both, with(base, !left, left), fcw] {
+                                    let steps = [(base, 0.0), (one, held), (next, 0.8)];
+                                    let name = format!("{road} held {held:.2}");
+                                    drive(&mut seen, &name, look, &steps, false);
+                                }
                             }
                         }
                         println!("{seen:?}");
