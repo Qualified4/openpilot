@@ -284,6 +284,7 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
     ret.set_navi_tunnel(fresh_hda_4a3_tunnel(&state.inputs, now)?);
     ret.set_navi_toll(fresh_hda_4a3_toll(&state.inputs, now)?);
     ret.set_parking_proximity(fresh_spas1_parking_proximity(&state.inputs, now));
+    ret.set_parking_zones(fresh_spas1_parking_zones(&state.inputs, now));
     let (fcw, aeb) = fresh_stock_alerts(&state.inputs, now)?;
     ret.set_stock_fcw(fcw);
     ret.set_stock_aeb(aeb);
@@ -450,20 +451,37 @@ pub(crate) fn decode_spas1_parking_proximity(raw: &[u8]) -> u8 {
     }
 }
 
-fn fresh_spas1_parking_proximity(inputs: &super::parser_inputs::Inputs, now: u64) -> u8 {
-    let Some(state) = inputs.pt.states.get(&0x165) else {
-        return 0;
-    };
-    let Some(&stamp) = state.timestamps.back() else {
-        return 0;
-    };
-    if now < stamp || now - stamp > SPAS1_MAX_AGE_NS {
+/// Packs the ten ultrasonic zones of `0x165 SPAS1` as received, 3 bits each from bit 0: front
+/// left/centre/right, rear left/centre/right, side front left/right, side rear left/right.
+/// For the display only. 0 when the payload is not 24 bytes long.
+pub(crate) fn decode_spas1_parking_zones(raw: &[u8]) -> u32 {
+    if raw.len() != 24 {
         return 0;
     }
-    let Some(raw) = inputs.pt.raw.get(&0x165) else {
-        return 0;
-    };
-    decode_spas1_parking_proximity(raw)
+    [5_usize, 6, 7, 15, 17]
+        .iter()
+        .enumerate()
+        .fold(0, |zones, (i, idx)| {
+            let pair = raw.get(*idx).map_or(0, |b| u32::from(b & 0x3f));
+            zones | pair << (6 * i)
+        })
+}
+
+/// The newest `0x165` payload, unless it is older than `SPAS1_MAX_AGE_NS`.
+fn fresh_spas1(inputs: &super::parser_inputs::Inputs, now: u64) -> Option<&[u8]> {
+    let stamp = *inputs.pt.states.get(&0x165)?.timestamps.back()?;
+    if now < stamp || now - stamp > SPAS1_MAX_AGE_NS {
+        return None;
+    }
+    inputs.pt.raw.get(&0x165).map(|raw| &raw[..])
+}
+
+fn fresh_spas1_parking_proximity(inputs: &super::parser_inputs::Inputs, now: u64) -> u8 {
+    fresh_spas1(inputs, now).map_or(0, decode_spas1_parking_proximity)
+}
+
+fn fresh_spas1_parking_zones(inputs: &super::parser_inputs::Inputs, now: u64) -> u32 {
+    fresh_spas1(inputs, now).map_or(0, decode_spas1_parking_zones)
 }
 
 #[cfg(test)]
@@ -760,6 +778,18 @@ mod tests {
         receive_pt(&mut inputs, t0 + 200_000_000, 0x165, sign_frame(lv2));
         assert_eq!(fresh_spas1_parking_proximity(&inputs, t0 + 200_000_000), 2);
 
+        // Byte 17 holds the rear side zones: `parkingZones` has them, the older maximum does not.
+        let mut side = clear.clone();
+        side[17] = 2 | (3 << 3);
+        receive_pt(&mut inputs, t0 + 250_000_000, 0x165, sign_frame(side));
+        assert_eq!(fresh_spas1_parking_proximity(&inputs, t0 + 250_000_000), 5);
+        let zones = fresh_spas1_parking_zones(&inputs, t0 + 250_000_000);
+        assert_eq!(
+            std::array::from_fn::<_, 10, _>(|i| zones >> (3 * i) & 7),
+            [5, 5, 5, 5, 5, 5, 5, 5, 2, 3]
+        );
+        assert_eq!(fresh_spas1_parking_zones(&inputs, t0 + 1_300_000_000), 0);
+
         // Byte 15 upper = 3 -> max 3
         let mut lv3 = clear;
         lv3[15] = 5 | (3 << 3);
@@ -780,5 +810,23 @@ mod tests {
         assert_eq!(decode_spas1_parking_proximity(&[0xFF; 16]), 0);
         assert_eq!(decode_spas1_parking_proximity(&[0xFF; 23]), 0);
         assert_eq!(decode_spas1_parking_proximity(&[0xFF; 25]), 0);
+        for len in [0, 8, 23, 25, 32] {
+            assert_eq!(decode_spas1_parking_zones(&vec![0xFF; len]), 0);
+        }
+    }
+
+    /// One zone at a time: every field lands in its own place and in no other.
+    #[test]
+    fn spas1_0x165_parking_zones_keep_their_places() {
+        let fields = [
+            (5, 0), (5, 3), (6, 0), (6, 3), (7, 0), (7, 3), (15, 0), (15, 3), (17, 0), (17, 3),
+        ];
+        for (zone, (byte, shift)) in fields.into_iter().enumerate() {
+            for value in 0..8_u8 {
+                let mut raw = [0_u8; 24];
+                raw[byte] = value << shift | 0xC0;
+                assert_eq!(decode_spas1_parking_zones(&raw), u32::from(value) << (3 * zone));
+            }
+        }
     }
 }

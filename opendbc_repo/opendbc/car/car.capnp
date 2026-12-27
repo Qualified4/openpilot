@@ -330,6 +330,7 @@ struct CarState {
   vehicleNaviRoute @146 :UInt8; # 0x4B9 SEGMENT route state: 0 unknown/stale, 1 unguided, 2 guiding, 3 recalculating
   naviToll @147 :Bool; # 0x4A3 HDA_INFO_4A3 TollExist == 1 (fresh within 1 s)
   slopeAccel @148 :Float32; # m/s^2, gravity along the car from its own IMU (IMU_LongAccelVal less aEgo), uphill positive. 0 when not measured
+  parkingZones @149 :UInt32; # display only. CAN-FD 0x165 ultrasonic zones as received, 3 bits each from bit 0: front L/C/R, rear L/C/R, side front L/R, side rear L/R. 0 off/stale, 1..3 near, 5 clear (3 blinks with 5)
 
   struct VehicleNaviCameraPoint {
     speedLimit @0 :Float32; # km/h
