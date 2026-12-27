@@ -3379,19 +3379,19 @@ fn camera_warning_render_trace() {
             assert_eq!(cam, 0.);
             assert!(r.prop(p::BORDER) > 0.);
             assert_eq!(r.colors[EYE], DAY.bad);
+            // The border warns from the first frame. The eyes wait for the number, then pop in the centre.
             for x in [204, 332] {
-                let rows = match i {
-                    44..=51 => 198..199,
-                    52..=55 => 112..199,
-                    _ => 112..113,
+                let red = |y: usize| {
+                    let [red, green, blue, _] = raster.px[y * raster.w + x];
+                    // The glow around a popping eye is far darker.
+                    red > 40. && red > green * 2. && red > blue * 2.
                 };
-                assert!(
-                    rows.into_iter().any(|y| {
-                        let [red, green, blue, _] = raster.px[y * raster.w + x];
-                        red > green * 2. && red > blue * 2.
-                    }),
-                    "missing red eye {i} {x}"
-                );
+                assert!(!red(198), "eye below the number {i} {x}");
+                if nm > 0.42 {
+                    assert!(!red(112), "eye before the number left {i} {x}");
+                } else if nm < 0.35 {
+                    assert!(red(112), "missing red eye {i} {x}");
+                }
             }
         }
         // The warning ends at 64; the breath follows once the car has settled.
@@ -3538,6 +3538,36 @@ fn interrupted_camera_roll_does_not_restart_and_new_camera_gets_its_own_cue() {
     assert_eq!(r.v(F::Nm), 0.);
     assert_eq!(r.targets.val, 80);
     assert!(r.confirm_time > 0.5);
+}
+
+/// A warning that cuts the big number lets it fly to the corner, and the eyes then pop open in the
+/// centre exactly as after any other number: never a second pair rising from below it.
+#[test]
+fn eyes_pop_in_the_centre_after_a_number_cut_by_a_warning() {
+    let render = |nm: f32, cut: bool| {
+        let mut rig = Rig::new();
+        rig.targets.props[p::SPD] = 1.;
+        rig.props[p::SPD].x = 1.;
+        rig.targets.val = 60;
+        rig.targets.face[F::Nm as usize] = 0.;
+        rig.face[F::Nm as usize].x = nm;
+        rig.warning_glide = cut;
+        let mut raster = Raster::new(536, 240);
+        let mut pen = Pen {
+            draw: &mut *raster,
+            ox: 0.,
+            oy: 0.,
+            s: 1.,
+            calls: 0,
+        };
+        Painter::new()
+            .paint(&mut pen, &rig, &DAY, 0., None)
+            .unwrap();
+        raster.px.clone()
+    };
+    for nm in [0.98, 0.8, 0.6, 0.45, 0.35, 0.2, 0.1] {
+        assert!(render(nm, true) == render(nm, false), "Nm {nm}");
+    }
 }
 
 #[test]

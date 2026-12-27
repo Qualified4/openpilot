@@ -528,6 +528,7 @@ pub struct Rig {
     pub grip_time: f32,
     /// Seconds since the number started handing back to the eyes (drives the small confirm sparkle).
     pub confirm_time: f32,
+    /// A warning took the scene while the camera number was up: the number still flies to the corner.
     pub warning_glide: bool,
     /// How the limit in the centre leaves when its slowdown has ended.
     pub limit_exit: LimitExit,

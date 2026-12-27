@@ -2713,7 +2713,7 @@ impl Painter {
             let remaining = (CORE - rig.burst_age) / BURST_COLLAPSE;
             ease((24.0 - 71.0 * remaining) / 18.0)
         } else if back {
-            if rig.warning_glide || pop_p > 0.0 {
+            if pop_p > 0.0 {
                 1.0
             } else {
                 0.0
@@ -2920,20 +2920,10 @@ impl Painter {
             w = lerp(w, sketch::DROOP_WIDTH, clamp(v(F::Droop), 0.0, 1.0));
             let (dw, dh) = (CW * 0.62, CAP * 0.62);
             let sq = sin(PI * e1);
-            // Open below the flying digits from the first warning frame.
-            // Rise into the normal pose once the last digit clears the left eye.
-            let rise = if rig.warning_glide {
-                ease((glide - 0.68) / 0.32)
-            } else {
-                1.0
-            };
             if snap {
                 // The core is the two eye meshes occupying the same small capsule.
                 w = lerp(28.0, w, split);
                 h = lerp(16.0, h, split);
-            } else if rig.warning_glide {
-                w *= lerp(0.5, 1.0, ease(glide / 0.7));
-                h = lerp(18.0 + 14.0 * glide, h, rise);
             } else if back {
                 let sp = sin(PI * pop_p);
                 w *= pop_g * (1.0 - 0.12 * sp);
@@ -3029,11 +3019,6 @@ impl Painter {
                 let hh = h * asym * if back { hsc } else { lerp(hsc, 1.0, e1) };
                 let ex = pivot.0 + (ex - fx) * scale;
                 let ey = pivot.1 + (ey - fy - 40.0) * scale;
-                let ey = if rise < 1.0 {
-                    lerp(198.0, ey, rise)
-                } else {
-                    ey
-                };
                 let (ex, ey) = if snap {
                     (lerp(fx, ex, split), lerp(fy_n + 4.0, ey, split))
                 } else {
