@@ -18,12 +18,12 @@ test("face demo catalog has unique labelled actions with durations in every cate
     ["arrival", "greeting", "tap", "touch", "drive_break", "pdw", "gaze", "env", "speed", "driving",
       "stopping", "monitor", "safety", "traffic", "control", "parking", "system", "hud"]
   );
-  assert.equal(FACE_DEMO_ACTIONS.length, 114);
+  assert.equal(FACE_DEMO_ACTIONS.length, 117);
   assert.equal(new Set(FACE_DEMO_ACTIONS).size, FACE_DEMO_ACTIONS.length);
   for (const { items } of FACE_DEMO_CATEGORIES) {
     for (const item of items) {
       assert.ok(item.label);
-      const maxMs = { boot: 8000, stop_doze: 16200 }[item.action] ?? 6000;
+      const maxMs = { boot: 8000, stop_doze: 16200, pdw_around: 8200, pdw_boxed: 6200, pdw_park: 6600 }[item.action] ?? 6000;
       assert.ok(item.durationMs >= 1500 && item.durationMs <= maxMs, item.action);
     }
   }

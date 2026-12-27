@@ -7,14 +7,16 @@ use super::{
     bump::JOLT_SECS,
     director::{
         shot_timing, Badge, BsdLook, Corner, Director, DriveBreakKind, GazeReactKind, GreetingKind,
-        Output, Overlays, PassInfo, SeatGazeVariant, TapReactKind, PET_RELEASE_TAIL_SECS,
+        Output, Overlays, ParkMood, PassInfo, SeatGazeVariant, TapReactKind, PET_RELEASE_TAIL_SECS,
         REST_AFTER,
     },
     pass::{pass_duration, PassMode},
     scene::Scene,
     signals::{Gear, Signals, Source, Wifi, NO_ENTRY_GENERIC},
 };
-use openpilot_mici_face::{mood::DriveMood, tunnel::FADE_OUT_SECS, variation::Variation};
+use openpilot_mici_face::{
+    mood::DriveMood, tunnel::FADE_OUT_SECS, ultra::Levels, variation::Variation,
+};
 use std::{
     fs,
     io::Read,
@@ -36,7 +38,8 @@ pub const PDW_HOLD_SECS: f64 = 3.5;
 /// Park sleep duration before triggering `Scene::ParkWake` head shake.
 pub const PARK_SLEEP_PHASE_SECS: f64 = 2.0;
 const PARK_WAKE_SECS: f64 = 2.6;
-const PARK_CLEAR_SECS: f64 = 2.4;
+/// How long each side is shown on the tour around the car.
+const PDW_SIDE_SECS: f64 = 0.8;
 const TICKLE_SECS: f64 = 2.5;
 const TUNNEL_DAY_SECS: f64 = 3.0;
 const TUNNEL_NIGHT_IN_SECS: f64 = 2.4;
@@ -97,10 +100,7 @@ pub enum DemoAction {
     Tickle,
     Drive30m,
     Drive90m,
-    Pdw1,
-    Pdw2,
-    Pdw3,
-    PdwRelief,
+    Pdw(PdwDemo),
     EyeDriver,
     EyePassenger,
     EyeBothAlt,
@@ -177,10 +177,13 @@ impl DemoAction {
             "tickle" => Some(Self::Tickle),
             "drive_30m" => Some(Self::Drive30m),
             "drive_90m" => Some(Self::Drive90m),
-            "pdw_1" => Some(Self::Pdw1),
-            "pdw_2" => Some(Self::Pdw2),
-            "pdw_3" => Some(Self::Pdw3),
-            "pdw_relief" => Some(Self::PdwRelief),
+            "pdw_1" => Some(Self::Pdw(PdwDemo::Level(1))),
+            "pdw_2" => Some(Self::Pdw(PdwDemo::Level(2))),
+            "pdw_3" => Some(Self::Pdw(PdwDemo::Level(3))),
+            "pdw_relief" => Some(Self::Pdw(PdwDemo::Relief)),
+            "pdw_around" => Some(Self::Pdw(PdwDemo::Around)),
+            "pdw_boxed" => Some(Self::Pdw(PdwDemo::Boxed)),
+            "pdw_park" => Some(Self::Pdw(PdwDemo::Park)),
             "eye_driver" => Some(Self::EyeDriver),
             "eye_passenger" => Some(Self::EyePassenger),
             "eye_both_alt" => Some(Self::EyeBothAlt),
@@ -289,10 +292,7 @@ impl DemoAction {
                 | Self::GreetEvening
                 | Self::GreetNight
                 | Self::Arrive(_)
-                | Self::Pdw1
-                | Self::Pdw2
-                | Self::Pdw3
-                | Self::PdwRelief
+                | Self::Pdw(_)
                 | Self::ParkSleepWake
                 | Self::ReverseR
         )
@@ -340,8 +340,7 @@ impl DemoAction {
             Self::Tickle => TICKLE_SECS,
             Self::Drive30m => DriveBreakKind::Yawn.duration(),
             Self::Drive90m => DriveBreakKind::Cheer.duration(),
-            Self::Pdw1 | Self::Pdw2 | Self::Pdw3 => PDW_HOLD_SECS,
-            Self::PdwRelief => PARK_CLEAR_SECS,
+            Self::Pdw(demo) => demo.duration(),
             Self::EyeDriver | Self::EyePassenger => gaze_variant.duration(),
             Self::EyeBothAlt => GazeReactKind::BothAlternate.duration(),
             Self::EyeBothShy => GazeReactKind::BothShy.duration(),
@@ -419,6 +418,69 @@ struct ActiveDemo {
 }
 
 const BOOT_SECS: f64 = 4.4;
+
+/// The parking ultrasonics, zone by zone (`ultra::ZONE_DIR` has the order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PdwDemo {
+    /// A car straight behind, held at one step, with the hazard lights at the last one.
+    Level(u8),
+    /// Backing up to it and driving away again.
+    Relief,
+    /// The closest step on every side in turn, clockwise from the front.
+    Around,
+    /// Both sides at once, then everything.
+    Boxed,
+    /// 1 → 2 → 3 → 2 → 3 behind, clear, then P.
+    Park,
+}
+
+impl PdwDemo {
+    fn zones(self, elapsed: f64) -> (Levels, u8) {
+        const REAR: &[usize] = &[4];
+        const TOUR: [usize; 10] = [1, 2, 7, 9, 5, 4, 3, 8, 6, 0];
+        let step = |secs: f64, levels: &[u8]| {
+            levels.get((elapsed / secs) as usize).copied().unwrap_or(0)
+        };
+        let (at, level): (&[usize], u8) = match self {
+            Self::Level(level) => (REAR, level),
+            Self::Relief => (REAR, step(0.6, &[1, 2, 3, 2, 1])),
+            Self::Around => {
+                let i = ((elapsed / PDW_SIDE_SECS) as usize).min(TOUR.len() - 1);
+                (&TOUR[i..=i], 3)
+            }
+            Self::Boxed if elapsed < 3.0 => (&[6, 7, 8, 9], step(0.75, &[1, 2, 3, 3])),
+            Self::Boxed => (&TOUR, 3),
+            Self::Park => (REAR, step(0.6, &[1, 2, 3, 2, 3])),
+        };
+        let mut zones = Levels::default();
+        for i in at {
+            zones[*i] = level;
+        }
+        (zones, level)
+    }
+
+    /// When P goes in.
+    const fn park_at(self) -> f64 {
+        match self {
+            Self::Park => 3.4,
+            _ => f64::INFINITY,
+        }
+    }
+
+    const fn hazard(self) -> bool {
+        matches!(self, Self::Level(3))
+    }
+
+    fn duration(self) -> f64 {
+        match self {
+            Self::Level(_) => PDW_HOLD_SECS,
+            Self::Relief => 4.0,
+            Self::Around => 10.0 * PDW_SIDE_SECS,
+            Self::Boxed => 6.0,
+            Self::Park => self.park_at() + shot_timing(Scene::GearP).1,
+        }
+    }
+}
 
 /// These buttons need real edges, timers and overlays, not just the named scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -587,7 +649,11 @@ fn preview(scene: Scene, t: &mut f32, s: &mut Signals, ov: &mut Overlays) -> Sce
             return Scene::Wake;
         }
         Scene::Boot | Scene::Sleep => s.started = false,
-        Scene::GearP => s.gear = Gear::Park,
+        Scene::GearP => {
+            s.gear = Gear::Park;
+            s.standstill = true;
+            ov.park_mood = ParkMood::Happy;
+        }
         Scene::GearD | Scene::DmFound | Scene::HoldRefuse => *t += shot_timing(scene).0 as f32,
         Scene::Hazard => {
             s.left_blinker = true;
@@ -1052,32 +1118,23 @@ impl FaceDemo {
                 overlays.drive_break_mins = 90;
                 Scene::DriveBreak
             }
-            DemoAction::Pdw1 => {
-                signals.gear = Gear::Reverse;
-                signals.left_blinker = true;
-                signals.right_blinker = true;
-                overlays.park_prox_level = 1;
-                Scene::ParkProximity
-            }
-            DemoAction::Pdw2 => {
-                signals.gear = Gear::Reverse;
-                signals.left_blinker = true;
-                signals.right_blinker = true;
-                overlays.park_prox_level = 2;
-                Scene::ParkProximity
-            }
-            DemoAction::Pdw3 => {
-                signals.gear = Gear::Reverse;
-                signals.left_blinker = true;
-                signals.right_blinker = true;
-                overlays.park_prox_level = 3;
-                Scene::ParkProximity
-            }
-            DemoAction::PdwRelief => {
-                signals.gear = Gear::Reverse;
-                signals.left_blinker = true;
-                signals.right_blinker = true;
-                Scene::ParkClear
+            DemoAction::Pdw(demo) => {
+                let (zones, level) = demo.zones(elapsed);
+                overlays.park_zones = zones;
+                overlays.park_prox_level = level;
+                signals.standstill = true;
+                if elapsed >= demo.park_at() {
+                    // straight from the last level into P
+                    t = (elapsed - demo.park_at()) as f32;
+                    signals.gear = Gear::Park;
+                    overlays.park_mood = ParkMood::Happy;
+                    Scene::GearP
+                } else {
+                    signals.gear = Gear::Reverse;
+                    signals.left_blinker = demo.hazard();
+                    signals.right_blinker = demo.hazard();
+                    Scene::ParkProximity
+                }
             }
             DemoAction::EyeDriver => {
                 overlays.gaze_react = GazeReactKind::Driver(cur.gaze_variant);
@@ -1754,7 +1811,8 @@ mod tests {
         assert!(out.signals.left_blinker && out.signals.right_blinker);
         let tgt = targets(&out, &DAY);
         assert_eq!(tgt.gear, b'R');
-        assert_eq!(tgt.sweat_count, 2);
+        assert_eq!(tgt.sweat_count, 0, "no decoration around the eyes");
+        assert_eq!(tgt.ultra.zones[4], 3);
 
         // 3. Pet hold stays active for 3s then releases smoothly
         write_cmd(&path, "pet_hold", 4, NOW_MS + 1000);

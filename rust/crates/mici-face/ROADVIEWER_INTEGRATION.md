@@ -126,6 +126,7 @@ let calls = face.render(&mut canvas, rect, true)?; // true = 투명 배경
 | `steering_deg`, `v_cruise`, `set_kph` | `steeringAngleDeg`, `vCruiseCluster`, `vCruise` |
 | `yaw_rate` | `car_fresh`일 때 `yawRate`, 아니면 `null` |
 | `navi_tunnel`, `bump_distance`, `parking_proximity` | `naviTunnel`, `speedBumpDistance`, `parkingProximity` |
+| `parking_zones` | `parkingZones`(구역별 초음파, 3비트 × 10). 필드가 없는 로그는 0이며, 이때 눈은 `parking_proximity`로 방향 없이 반응한다 |
 | `camera_limit` | `car_fresh` && `speedLimitDistance > 0` && `speedLimit`이 10~200의 정수일 때 그 값, 아니면 0 |
 | `section_hold` | `car_fresh` && `vehicleNaviSectionActive` && `speedLimitDistance <= 1` |
 | `navi_posted` | `carState.vehicleNaviSpeed`의 정수부 |

@@ -226,8 +226,6 @@ impl Doze {
 pub enum ParkExpr {
     #[default]
     None,
-    /// `> <` happy closed eyes on actual P entry (0..1 strength).
-    Happy(f32),
     /// `? ?` curious eyes on P -> D within 60 s (0..1 strength).
     Question(f32),
 }
@@ -247,6 +245,10 @@ pub struct Targets {
     pub zzz_age: Option<f32>,
     pub wake_age: Option<f32>,
     pub park_expr: ParkExpr,
+    /// Clock of the P motion (`paint::park`): the eyes merge into a `P`, drop it and spring back as `> <`.
+    pub park_in: Option<f32>,
+    /// What the parking ultrasonics ask of the eyes, on top of the scene.
+    pub ultra: crate::ultra::Input,
     /// `(age, is_touch_burst)`: `false` = 뽁뽁뽁 bubble pops on P-sleep wake, `true` = radial 팡 burst on touch wake.
     pub wake_pops: Option<(f32, bool)>,
     pub pass_pose: Option<PassPose>,
@@ -373,6 +375,8 @@ impl Default for Targets {
             zzz_age: None,
             wake_age: None,
             park_expr: ParkExpr::None,
+            park_in: None,
+            ultra: Default::default(),
             wake_pops: None,
             pass_pose: None,
             jolt: JoltPose::default(),
@@ -803,22 +807,14 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
         Scene::GearP => {
             x.o.gear = b'P';
-            x.on(p::I_GEAR, 1.0);
-            x.o.p_t = Some(t);
+            // the eyes turn into the letter themselves: no second `P`
+            if ov.park_mood != ParkMood::Happy {
+                x.on(p::I_GEAR, 1.0);
+                x.o.p_t = Some(t);
+            }
             let p = t;
             match ov.park_mood {
-                ParkMood::Happy => {
-                    let strength = ease(p / 0.22) * (1.0 - ease((p - 1.55) / 0.55));
-                    x.o.park_expr = ParkExpr::Happy(strength);
-                    x.set(F::Ew, 70.0);
-                    x.set(F::Eh, 72.0);
-                    if p < 1.55 {
-                        x.on(p::SPARK, 1.0);
-                    }
-                    if (0.08..0.65).contains(&p) {
-                        x.set(F::Hop, 0.55);
-                    }
-                }
+                ParkMood::Happy => x.o.park_in = Some(t),
                 ParkMood::MildSmile => {
                     // Distinctly gentler than EgpuOn (which uses LidB=1.0, Hop=0.6, SPARK=1.0).
                     let env = ease(p / 0.3) * (1.0 - ease((p - 1.5) / 0.65));
@@ -1625,46 +1621,9 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             if s.left_blinker && s.right_blinker {
                 x.on(p::HZ, 1.0);
             }
-            // Owner-refined understated ultrasonic feedback (2026-12-13):
-            // 1: very subtle warm-yellow tint + slightly sharper focused eyes
-            // 2: soft amber tone + slightly rounder eyes + 1 clean sweat drop (no jitter)
-            // 3: soft orange-coral tone (distinct from emergency red) + slightly furrowed tense eyes
-            //    (no flat squashing) + max 2 sweat drops + very subtle tremble only (no pulsing halo)
+            // The everyday eyes. Everything the sensors do to them (backing off, the glance, the lids
+            // and the tint) comes from `ultra`, in one motion through every level.
             x.o.suppress_blink = true;
-            let base_eye = x.o.colors[EYE];
-            match ov.park_prox_level {
-                1 => {
-                    x.eye(mix_rgb(base_eye, hex(0xFFE082), 0.35));
-                    x.set(F::Ew, 69.0);
-                    x.set(F::Eh, 81.0);
-                    x.set(F::Er, 33.0);
-                    x.set(F::Gx, sin(t * 1.6) * 6.0);
-                    x.set(F::Gy, -2.0);
-                }
-                2 => {
-                    x.eye(hex(0xFFB057));
-                    x.set(F::Square, 0.0);
-                    x.set(F::Ew, 76.0);
-                    x.set(F::Eh, 84.0);
-                    x.set(F::Er, 38.0);
-                    x.set(F::Gx, sin(t * 1.8) * 3.0);
-                    x.set(F::Gy, -4.0);
-                    x.on(p::SWEAT, 0.9);
-                    x.o.sweat_count = 1;
-                }
-                _ => {
-                    x.eye(hex(0xFF8368));
-                    x.set(F::Ew, 70.0);
-                    x.set(F::Eh, 68.0);
-                    x.set(F::Er, 28.0);
-                    x.set(F::LidT, 0.20);
-                    x.set(F::Tilt, 0.22);
-                    x.set(F::Gy, -6.0);
-                    x.set(F::Jx, sin(t * 22.0) * 2.2);
-                    x.on(p::SWEAT, 1.0);
-                    x.o.sweat_count = 2;
-                }
-            }
         }
         Scene::ParkClear => {
             if s.gear == Gear::Reverse {
@@ -2196,9 +2155,32 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
     }
     dm_gauge(&mut x, out, pal);
     finish(&mut x, out, pal, target);
+    parking(&mut x, out);
     life_cue(&mut x, out);
     no_smile_in_section(&mut x, out);
     x.o
+}
+
+/// The two parking motions that live in the rig across scenes.
+fn parking(x: &mut T, out: &Output) {
+    if x.o.park_in.is_some() {
+        x.o.suppress_blink = true;
+        // the P speaks for itself; the caption returns with the everyday eyes
+        x.o.caption = Default::default();
+    }
+    let near = out.scene == Scene::ParkProximity;
+    use crate::ultra::Release;
+    x.o.ultra = crate::ultra::Input {
+        zones: if near { out.overlays.park_zones } else { Default::default() },
+        level: if near { out.overlays.park_prox_level } else { 0 },
+        release: if out.scene.layer() <= Layer::P1 {
+            Release::Now
+        } else if matches!(out.scene, Scene::GearP | Scene::Greeting) {
+            Release::Quick
+        } else {
+            Release::Calm
+        },
+    };
 }
 
 /// Owner rule: section control never smiles. Whatever scene plays during it (a gaze match, a
@@ -3086,14 +3068,6 @@ fn arrival_smile(t: f32) -> f32 {
     } else {
         0.0
     }
-}
-
-fn mix_rgb(a: Rgb, b: Rgb, k: f32) -> Rgb {
-    [
-        lerp(a[0], b[0], k),
-        lerp(a[1], b[1], k),
-        lerp(a[2], b[2], k),
-    ]
 }
 
 pub fn format_drive_break_caption(caption: &mut Caption, mins: u16) {

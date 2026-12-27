@@ -485,6 +485,9 @@ const WAKE_AXES: [F; 11] = [
 ];
 
 pub struct Rig {
+    /// The parking ultrasonics and the P motion outlive the scenes that start them.
+    pub ultra: crate::ultra::Ultra,
+    pub park_in: crate::paint::park::ParkIn,
     doze_pause: f32,
     wake_pose: Doze,
     wake_axes: [f32; WAKE_AXES.len()],
@@ -543,6 +546,8 @@ impl Rig {
         }
         Self {
             face,
+            ultra: Default::default(),
+            park_in: Default::default(),
             doze_pause: 0.0,
             wake_pose: Doze::default(),
             wake_axes: [0.0; WAKE_AXES.len()],
@@ -578,6 +583,8 @@ impl Rig {
 
     /// Starts life over (a seek or a new drive): no gesture, delay line or mood carries across.
     pub fn restart_life(&mut self) {
+        self.ultra = Default::default();
+        self.park_in = Default::default();
         self.doze_pause = 0.0;
         self.life = Life::new();
         self.lag.reset();
@@ -736,6 +743,8 @@ impl Rig {
         } else {
             0.0
         };
+        self.ultra.step(dt, &targets.ultra);
+        self.park_in.step(dt, targets.park_in);
         for (spring, target) in self.face.iter_mut().zip(targets.face) {
             spring.t = if target.is_finite() { target } else { spring.t };
         }

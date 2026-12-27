@@ -10,6 +10,7 @@ use super::{
     scene::{Layer, Scene},
     signals::{Calibration, Events, Gear, Signals, Source, Wifi},
     toll::TollWatch,
+    ultra::ZoneHold,
 };
 
 /// Gear debounce: P→R→N→D passes R for 0.08–0.09 s and N for 0.05–0.11 s on the real car.
@@ -23,16 +24,16 @@ pub const FACE_LOST: f64 = 1.0;
 /// A frame gap longer than this (UI paused, face hidden) restarts the hold timers.
 pub(crate) const MAX_GAP: f64 = 1.0;
 pub const REST_AFTER: f32 = 20.0;
-/// Cooldown for the `> <` happy park expression and window for `? ?` / mild-smile re-entry.
+/// Window for the `? ?` eyes when P is left again, once per window.
 pub const PARK_COOLDOWN: f64 = 60.0;
+/// A gear lever that chatters around P does not start the P motion over within this time.
+pub const PARK_REPLAY_SECS: f64 = 2.0;
 /// Continuous Park duration before entering Park sleep (separate from D-stop 20 s doze / 34.2 s zzz).
 pub const PARK_SLEEP_AFTER: f64 = 30.0;
 /// 3+ taps within this window trigger the tickle (`> <`) reaction.
 pub const TICKLE_WINDOW_SECS: f64 = 2.0;
 /// Smooth return tail after releasing a petting long-press.
 pub const PET_RELEASE_TAIL_SECS: f64 = 0.35;
-/// Hold a falling ultrasonic level through a blink, including all-clear.
-pub const PARK_PROX_HOLD_SECS: f64 = 0.65;
 /// Continuous onroad driving interval (30 min = 1800 s) for the driving refresher.
 pub const DRIVE_BREAK_INTERVAL_SECS: f64 = 1800.0;
 /// Continuous gaze-at-device duration required to trigger eye-contact reaction.
@@ -312,6 +313,8 @@ pub struct Overlays {
     pub drive_break_mins: u16,
     /// Active parking ultrasonic proximity level `1..=3` (`Scene::ParkProximity`).
     pub park_prox_level: u8,
+    /// The held level of each zone behind it, all 0 when only the maximum is known.
+    pub park_zones: crate::ultra::Levels,
     /// True while the petting long-press is actively held (`Scene::Pet`).
     pub pet_active: bool,
     /// Seconds since the car went over a speed bump, while the face still bounces from it.
@@ -582,7 +585,7 @@ pub const fn shot_timing(scene: Scene) -> (f64, f64) {
         Scene::Wake => (0.0, 3.4),
         Scene::EgpuOn => (0.7, 1.9),
         Scene::EgpuFail => (0.0, 4.6),
-        Scene::GearP => (0.0, 2.2),
+        Scene::GearP => (0.0, crate::paint::park::SECS as f64),
         Scene::GearD => (1.0, 2.4),
         Scene::ParkWake => (0.0, 2.6),
         Scene::TouchWake => (0.0, 2.1),
@@ -1069,50 +1072,6 @@ impl TunnelState {
     }
 }
 
-/// Parking ultrasonic (`0x165`) proximity state with 0.65 s flicker hold on decreases.
-#[derive(Clone, Copy, Debug, Default)]
-struct ParkProxState {
-    thresholds: [Debounce; 3],
-}
-
-impl ParkProxState {
-    fn active(&self) -> bool {
-        self.thresholds[0].on
-    }
-
-    fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    /// Returns `(active_level, cleared_with_relief)`.
-    fn step(&mut self, now: f64, s: &Signals) -> (u8, bool) {
-        if !s.started || !s.car_fresh {
-            self.reset();
-            return (0, false);
-        }
-        let level = match s.parking_proximity {
-            level @ 1..=3 => level,
-            5 => 0,
-            _ => {
-                // Sensor off, timeout or unknown: no hold and no relief.
-                self.reset();
-                return (0, false);
-            }
-        };
-        // SPAS1 blinks 580 ms on / 420 ms off. A second zone can keep the
-        // maximum at 1 or 2 in the off phase. Hold each threshold separately
-        // so a drop to 2 cannot count towards the all-clear timeout.
-        let was_active = self.active();
-        let mut shown = 0;
-        for (i, threshold) in self.thresholds.iter_mut().enumerate() {
-            if threshold.step(now, usize::from(level) > i, 0.0, PARK_PROX_HOLD_SECS) {
-                shown += 1;
-            }
-        }
-        (shown, was_active && shown == 0)
-    }
-}
-
 /// Per-seat gaze hold, look-away re-arming (edge trigger), and cooldown.
 #[derive(Clone, Copy, Debug)]
 struct SeatGazeTracker {
@@ -1502,7 +1461,7 @@ pub struct Director {
     motion: MotionEdges,
     pass: PassWatch,
     tunnel: TunnelState,
-    park_prox: ParkProxState,
+    park_prox: ZoneHold,
     gaze: GazeState,
     drive_break: DriveBreakState,
     rng_state: u64,
@@ -1614,7 +1573,7 @@ impl Director {
             motion: MotionEdges::default(),
             pass: PassWatch::new(),
             tunnel: TunnelState::default(),
-            park_prox: ParkProxState::default(),
+            park_prox: ZoneHold::default(),
             gaze: GazeState::default(),
             drive_break: DriveBreakState::default(),
             rng_state: 0x9E37_79B9_7F4A_7C15,
@@ -2193,10 +2152,8 @@ impl Director {
                 s.car_fresh && self.prev_gear != Gear::Park && s.gear != Gear::Park;
             self.drive_break.accumulate(now, non_park_fresh);
         }
-        let (prox_level, prox_cleared) = self.park_prox.step(now, &s);
-        if prox_cleared {
-            self.fire(now, Scene::ParkClear, true);
-        } else if prox_level > 0 {
+        let (prox_zones, prox_level) = self.park_prox.step(now, &s);
+        if prox_level > 0 {
             self.cancel_pet();
             if self.shot.is_some_and(|sh| {
                 matches!(
@@ -2518,7 +2475,12 @@ impl Director {
                     | Scene::TrafficLight
             );
         if prox_eligible {
-            if prox_level > 0 {
+            // The gear filter still says R for a moment after P is in and the sensors went off:
+            // the eyes stay with the ultrasonics until the P motion takes them.
+            let into_p = self.scene == Scene::ParkProximity
+                && scene == Scene::GearR
+                && s.gear == Gear::Park;
+            if prox_level > 0 || into_p {
                 timeline = None;
                 scene = Scene::ParkProximity;
             } else if let Some(sh) = soft_shot.filter(|sh| sh.scene == Scene::ParkClear) {
@@ -2801,6 +2763,13 @@ impl Director {
         } else {
             None
         };
+        // Whatever covers the P motion ends it: the rest of it never resumes behind a warning.
+        if scene != Scene::GearP
+            && self.park_mood == ParkMood::Happy
+            && self.shot.is_some_and(|shot| shot.scene == Scene::GearP)
+        {
+            self.shot = None;
+        }
         overlays.park_mood = if matches!(scene, Scene::GearP | Scene::GearD) {
             self.park_mood
         } else {
@@ -2849,11 +2818,10 @@ impl Director {
         overlays.gaze_react = self.gaze_react;
         overlays.drive_break = self.drive_break_kind;
         overlays.drive_break_mins = self.drive_break_mins;
-        overlays.park_prox_level = if scene == Scene::ParkProximity {
-            prox_level
-        } else {
-            0
-        };
+        if scene == Scene::ParkProximity {
+            overlays.park_prox_level = prox_level;
+            overlays.park_zones = prox_zones;
+        }
         overlays.bump_jolt = self.bump.step(now, &s, scene.layer() <= Layer::P1);
         overlays.pet_active = scene == Scene::Pet && self.pet_held;
         overlays.section_cheer = section_cheer;
@@ -3404,12 +3372,18 @@ impl Director {
                         self.park_since = Some(now);
                         if self
                             .park_happy_at
-                            .is_none_or(|at| now - at >= PARK_COOLDOWN - 1e-6)
+                            .is_none_or(|at| now - at >= PARK_REPLAY_SECS - 1e-6)
                         {
                             self.park_happy_at = Some(now);
-                            self.park_cycle_at = Some(now);
+                            // the curious eyes on P -> D keep their own minute
+                            if self
+                                .park_cycle_at
+                                .is_none_or(|at| now - at >= PARK_COOLDOWN - 1e-6)
+                            {
+                                self.park_cycle_at = Some(now);
+                                self.park_question_fired = false;
+                            }
                             self.park_d_seen = false;
-                            self.park_question_fired = false;
                             self.park_mood = ParkMood::Happy;
                             self.fire(now, Scene::GearP, true);
                         } else if self

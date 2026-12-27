@@ -144,6 +144,7 @@ fn car(s: &mut Signals, sm: &State) -> Result<bool, crate::Error> {
     s.navi_tunnel = cs.get_navi_tunnel();
     s.bump_distance = cs.get_speed_bump_distance();
     s.parking_proximity = cs.get_parking_proximity();
+    s.parking_zones = cs.get_parking_zones();
     s.navi_route = if s.car_fresh {
         cs.get_vehicle_navi_route()
     } else {

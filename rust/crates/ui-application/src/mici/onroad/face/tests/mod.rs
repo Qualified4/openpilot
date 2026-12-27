@@ -4666,8 +4666,8 @@ fn reverse_gear_standstill_departure_keeps_gear_r_without_go_scene() {
 }
 
 #[test]
-fn park_entry_happy_question_mild_smile_and_60s_cooldown() {
-    use super::director::{ParkMood, PARK_COOLDOWN};
+fn park_entry_plays_every_time_and_only_chatter_and_the_question_wait() {
+    use super::director::{ParkMood, PARK_COOLDOWN, PARK_REPLAY_SECS};
     use super::targets::{p as prop, ParkExpr};
 
     let park = Signals {
@@ -4702,8 +4702,8 @@ fn park_entry_happy_question_mild_smile_and_60s_cooldown() {
         .find(|o| o.scene == Scene::GearP && o.overlays.park_mood == ParkMood::Happy)
         .expect("actual D->P must fire ParkMood::Happy");
     let tg_happy = targets(happy, &DAY);
-    assert!(matches!(tg_happy.park_expr, ParkExpr::Happy(_)));
-    assert!(tg_happy.props[prop::SPARK] > 0.5);
+    assert!(tg_happy.park_in.is_some());
+    assert_eq!(tg_happy.props[prop::SPARK], 0.0);
 
     // 3. Within 60 s, P -> D fires `? ?` (Question) once.
     let d1 = run(&mut d, &mut now, drive_stop, 1.5);
@@ -4714,25 +4714,9 @@ fn park_entry_happy_question_mild_smile_and_60s_cooldown() {
     let tg_q = targets(question, &DAY);
     assert!(matches!(tg_q.park_expr, ParkExpr::Question(_)));
 
-    // 4. Within 60 s, D -> P re-entry fires MildSmile (gentler than EgpuOn: LidB<=0.55, no SPARK).
-    let p2 = run(&mut d, &mut now, park, 1.5);
-    assert!(
-        p2.iter().all(|o| o.overlays.park_mood != ParkMood::Happy),
-        "> < must not fire twice within 60 s"
-    );
-    let mild = p2
-        .iter()
-        .find(|o| {
-            o.scene == Scene::GearP
-                && o.overlays.park_mood == ParkMood::MildSmile
-                && o.t > 0.35
-                && o.t < 1.3
-        })
-        .expect("re-entering P within 60 s must fire MildSmile");
-    let tg_mild = targets(mild, &DAY);
-    assert!(tg_mild.face[F::LidB as usize] > 0.2 && tg_mild.face[F::LidB as usize] <= 0.55);
-    assert_eq!(tg_mild.face[F::Hop as usize], 0.0);
-    assert_eq!(tg_mild.props[prop::SPARK], 0.0);
+    // 4. D -> P again within 60 s plays the P motion in full.
+    let p2 = run(&mut d, &mut now, park, 1.0);
+    assert!(p2.iter().any(|o| targets(o, &DAY).park_in.is_some()));
 
     // 5. Second P -> D within same 60 s window must NOT repeat `? ?`.
     let d2 = run(&mut d, &mut now, drive_stop, 1.5);
@@ -4742,14 +4726,18 @@ fn park_entry_happy_question_mild_smile_and_60s_cooldown() {
         "? ? must fire at most once per 60 s cycle"
     );
 
-    // 6. After 60 s cooldown passes, actual D -> P fires `> <` again.
+    // 6. A lever that comes back to P within the chatter time gets a mild smile, not a restart.
     run(&mut d, &mut now, drive_stop, PARK_COOLDOWN + 1.0);
-    let p3 = run(&mut d, &mut now, park, 1.5);
-    assert!(
-        p3.iter()
-            .any(|o| o.scene == Scene::GearP && o.overlays.park_mood == ParkMood::Happy),
-        "> < must be allowed again after 60 s"
-    );
+    let p3 = run(&mut d, &mut now, park, 0.5);
+    assert!(p3.iter().any(|o| o.overlays.park_mood == ParkMood::Happy));
+    run(&mut d, &mut now, drive_stop, 0.6);
+    let p4 = run(&mut d, &mut now, park, PARK_REPLAY_SECS - 1.2);
+    let mild = p4
+        .iter()
+        .find(|o| o.scene == Scene::GearP)
+        .expect("P still shows");
+    assert_eq!(mild.overlays.park_mood, ParkMood::MildSmile);
+    assert!(p4.iter().all(|o| targets(o, &DAY).park_in.is_none()));
 }
 
 #[test]
@@ -6363,7 +6351,7 @@ fn startup_greeting_yields_to_hazards_during_proximity() {
 }
 
 #[test]
-fn startup_greeting_preserves_reverse_chevrons_during_park_clear() {
+fn startup_greeting_preserves_reverse_chevrons_when_the_sensors_clear() {
     let (off, on) = greeting_ignition(13);
     let mut d = Director::new();
     d.step(0.0, off);
@@ -6383,7 +6371,7 @@ fn startup_greeting_preserves_reverse_chevrons_during_park_clear() {
     let clearing = scenes(&mut d, &mut now, clear, 0.75);
     assert!(!clearing.contains(&Scene::Greeting));
     let out = d.step(now + DT, clear);
-    assert_eq!(out.scene, Scene::ParkClear);
+    assert_eq!(out.scene, Scene::GearR);
     assert!(targets(&out, &DAY).r_t.is_some());
 }
 
@@ -6505,7 +6493,7 @@ fn drive_break_fires_every_30_minutes_with_hour_minute_captions_and_glyphs() {
 }
 
 #[test]
-fn parking_ultrasonic_refined_levels_flicker_hold_relief_and_warning_priority() {
+fn parking_ultrasonic_levels_flicker_hold_clear_and_warning_priority() {
     let mut d = Director::new();
     let mut now = 0.0;
     let rev_base = Signals {
@@ -6521,7 +6509,7 @@ fn parking_ultrasonic_refined_levels_flicker_hold_relief_and_warning_priority() 
     assert_eq!(d.step(now + DT, rev_base).scene, Scene::GearR);
     now += DT;
 
-    // Level 1 -> subtle warm-yellow tint, no sweat, no jitter.
+    // Every level: the everyday eyes, moved and tinted by the ultrasonics alone. No sweat, no jitter.
     let lv1 = Signals {
         parking_proximity: 1,
         ..rev_base
@@ -6534,7 +6522,6 @@ fn parking_ultrasonic_refined_levels_flicker_hold_relief_and_warning_priority() 
     assert_eq!(t1.sweat_count, 0);
     assert_eq!(t1.face[F::Jx as usize], 0.0);
 
-    // Level 2 -> amber, 1 sweat drop, no jitter.
     let lv2 = Signals {
         parking_proximity: 2,
         ..rev_base
@@ -6543,10 +6530,10 @@ fn parking_ultrasonic_refined_levels_flicker_hold_relief_and_warning_priority() 
     now += DT;
     assert_eq!(o2.scene, Scene::ParkProximity);
     let t2 = targets(&o2, &DAY);
-    assert_eq!(t2.sweat_count, 1);
+    assert_eq!(t2.sweat_count, 0);
+    assert_eq!(t2.ultra.level, 2);
     assert_eq!(t2.face[F::Jx as usize], 0.0);
 
-    // Level 3 -> orange-coral (distinct from DAY.bad), max 2 sweat drops, no flat squash, no halo.
     let lv3 = Signals {
         parking_proximity: 3,
         ..rev_base
@@ -6556,11 +6543,12 @@ fn parking_ultrasonic_refined_levels_flicker_hold_relief_and_warning_priority() 
     assert_eq!(o3.scene, Scene::ParkProximity);
     let t3 = targets(&o3, &DAY);
     assert_ne!(t3.colors[super::targets::EYE], DAY.bad);
-    assert_eq!(t3.sweat_count, 2);
+    assert_eq!(t3.sweat_count, 0);
+    assert_eq!(t3.face, t1.face);
     assert!(t3.face[F::Eh as usize] >= 60.0, "no flat squashing in lv3");
     assert_eq!(t3.face[F::Halo as usize], 0.0, "no pulsing halo in lv3");
 
-    // 3 <-> 5 flicker shorter than 0.65 s holds level 3.
+    // 3 <-> 5 flicker shorter than 0.55 s holds level 3.
     let clear = Signals {
         parking_proximity: 5,
         ..rev_base
@@ -6569,10 +6557,10 @@ fn parking_ultrasonic_refined_levels_flicker_hold_relief_and_warning_priority() 
     assert_eq!(d.step(now + DT, clear).scene, Scene::ParkProximity);
     now += DT;
 
-    // Sustained 5 >= 0.65 s triggers understated ParkClear relief.
-    run(&mut d, &mut now, clear, 0.35);
-    assert_eq!(d.step(now + DT, clear).scene, Scene::ParkClear);
-    now += DT;
+    // Sustained 5 lets go without any relief expression.
+    let cleared = run(&mut d, &mut now, clear, 3.0);
+    assert!(cleared.iter().all(|o| o.scene != Scene::ParkClear));
+    assert_eq!(cleared.last().unwrap().scene, Scene::GearR);
 
     // Level 3 -> 0 (sensor off / timeout) clears IMMEDIATELY with NO relief.
     d.step(now + DT, lv3);
@@ -6583,13 +6571,57 @@ fn parking_ultrasonic_refined_levels_flicker_hold_relief_and_warning_priority() 
     };
     assert_eq!(d.step(now + DT, off).scene, Scene::GearR);
 
+    // One zone at a time, straight from the message: the closest one leads, a blink holds it.
+    let zones = |levels: [u32; 10]| Signals {
+        parking_zones: (0..10).map(|i| levels[i] << (3 * i)).sum(),
+        ..rev_base
+    };
+    d.step(now + DT, zones([5, 5, 5, 5, 3, 5, 5, 5, 2, 5]));
+    let blink = d.step(now + 2.0 * DT, zones([5, 5, 5, 5, 5, 5, 5, 5, 2, 5]));
+    now += 2.0 * DT;
+    assert_eq!(blink.overlays.park_zones, [0, 0, 0, 0, 3, 0, 0, 0, 2, 0]);
+    assert_eq!(blink.overlays.park_prox_level, 3);
+
     // Emergency warning always beats ultrasonic.
     let warn = Signals {
         critical: true,
         parking_proximity: 3,
         ..rev_base
     };
+    let out = d.step(now + DT, warn);
+    assert_eq!(out.scene, Scene::Takeover);
+    assert_eq!(targets(&out, &DAY).ultra.level, 0);
+}
+
+/// A warning over the P motion ends it for good: the everyday face comes back behind the warning.
+#[test]
+fn a_warning_over_the_park_motion_is_not_followed_by_the_rest_of_it() {
+    let base = Signals {
+        started: true,
+        car_seen: true,
+        car_fresh: true,
+        gear: Gear::Drive,
+        standstill: true,
+        face_detected: true,
+        ..Signals::NEUTRAL
+    };
+    let park = Signals {
+        gear: Gear::Park,
+        ..base
+    };
+    let mut d = Director::new();
+    let mut now = 0.0;
+    run(&mut d, &mut now, base, 1.0);
+    let p = run(&mut d, &mut now, park, 0.9);
+    assert_eq!(p.last().unwrap().scene, Scene::GearP);
+    let warn = Signals {
+        critical: true,
+        ..park
+    };
     assert_eq!(d.step(now + DT, warn).scene, Scene::Takeover);
+    now += DT;
+    let after = run(&mut d, &mut now, park, 3.0);
+    assert!(after.iter().all(|o| o.scene != Scene::GearP), "{after:?}");
 }
 
 /// Owner 2026-12-14: meeting the eyes also works while stopped, as long as the face is not dozing.

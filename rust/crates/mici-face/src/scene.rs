@@ -110,6 +110,7 @@ scenes! {
     TunnelEntry => ("tunnel_entry", P3),
     TunnelExit => ("tunnel_exit", P3),
     ParkProximity => ("park_proximity", P2),
+    // no longer played: clear sensors let the eyes settle inside the same motion (`ultra`)
     ParkClear => ("park_clear", P2),
     Greeting => ("greeting", P2),
     TapReact => ("tap_react", P3),

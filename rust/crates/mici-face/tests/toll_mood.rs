@@ -282,7 +282,7 @@ fn park_proximity_level2_and_swirl_scenes_use_round_eyes() {
     };
     let mut ov2 = Overlays::default();
     ov2.park_prox_level = 2;
-    assert_eq!(make(Scene::ParkProximity, 1.0, ov2).face[F::Square as usize], 0.0);
+    assert_eq!(make(Scene::ParkProximity, 1.0, ov2).face[F::Square as usize], 1.0);
     let mut ov1 = Overlays::default();
     ov1.park_prox_level = 1;
     assert_eq!(make(Scene::ParkProximity, 1.0, ov1).face[F::Square as usize], 1.0);

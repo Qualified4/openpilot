@@ -55,10 +55,13 @@ export const FACE_DEMO_CATEGORIES = Object.freeze([
     id: "pdw",
     title: "주차 초음파",
     items: Object.freeze([
-      Object.freeze({ action: "pdw_1", label: "1단계 주의", durationMs: 3700 }),
-      Object.freeze({ action: "pdw_2", label: "2단계 근접", durationMs: 3700 }),
-      Object.freeze({ action: "pdw_3", label: "3단계 경고 (R+비상등)", durationMs: 3700 }),
-      Object.freeze({ action: "pdw_relief", label: "해제 안도", durationMs: 2600 }),
+      Object.freeze({ action: "pdw_1", label: "뒤 1단계", durationMs: 3700 }),
+      Object.freeze({ action: "pdw_2", label: "뒤 2단계", durationMs: 3700 }),
+      Object.freeze({ action: "pdw_3", label: "뒤 3단계 (R+비상등)", durationMs: 3700 }),
+      Object.freeze({ action: "pdw_relief", label: "가까워졌다 멀어짐", durationMs: 4200 }),
+      Object.freeze({ action: "pdw_around", label: "방향별 한 바퀴", durationMs: 8200 }),
+      Object.freeze({ action: "pdw_boxed", label: "양쪽 · 사방 동시", durationMs: 6200 }),
+      Object.freeze({ action: "pdw_park", label: "후진 접근 → 주차 P", durationMs: 6600 }),
     ]),
   }),
   Object.freeze({
@@ -192,7 +195,7 @@ export const FACE_DEMO_CATEGORIES = Object.freeze([
     id: "parking",
     title: "기어 · 비상등",
     items: Object.freeze([
-      Object.freeze({ action: "gear_p", label: "주차 P", durationMs: 2400 }),
+      Object.freeze({ action: "gear_p", label: "주차 P", durationMs: 3200 }),
       Object.freeze({ action: "gear_d", label: "주행 D", durationMs: 2600 }),
       Object.freeze({ action: "hazard", label: "비상등", durationMs: 5200 }),
       Object.freeze({ action: "p_egpu", label: "주차 중 eGPU 준비", durationMs: 5200 }),

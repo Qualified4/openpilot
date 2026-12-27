@@ -21,6 +21,7 @@ pub mod signals;
 pub mod targets;
 pub mod toll;
 pub mod tunnel;
+pub mod ultra;
 pub mod variation;
 pub mod wind;
 pub mod yoke;

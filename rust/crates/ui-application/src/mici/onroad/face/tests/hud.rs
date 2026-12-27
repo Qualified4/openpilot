@@ -32,7 +32,7 @@ const RECT: Rect = Rect {
     height: H,
 };
 /// Every demo button (the Carrot Web test checks `DemoAction::parse` against the page).
-const DEMOS: [&str; 114] = [
+const DEMOS: [&str; 117] = [
     "greet_morning",
     "greet_day",
     "greet_evening",
@@ -55,6 +55,9 @@ const DEMOS: [&str; 114] = [
     "pdw_2",
     "pdw_3",
     "pdw_relief",
+    "pdw_around",
+    "pdw_boxed",
+    "pdw_park",
     "eye_driver",
     "eye_passenger",
     "eye_both_alt",
@@ -876,7 +879,7 @@ fn every_scene_is_reached_by_an_offroad_demo() {
         .filter(|s| !seen.contains(s))
         .collect();
     // No signal starts `GapBand` yet, so it has no demo. Drop it here once it gets one.
-    assert_eq!(missing, [Scene::GapBand], "scenes without an offroad demo");
+    assert_eq!(missing, [Scene::ParkClear, Scene::GapBand], "scenes without an offroad demo");
 }
 
 #[test]

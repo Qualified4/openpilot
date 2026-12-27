@@ -6,6 +6,7 @@ pub mod bsd;
 pub mod corner;
 pub mod gpu;
 pub mod hud;
+pub mod park;
 
 use super::cue;
 use super::glyphs::{self, Face};
@@ -155,6 +156,12 @@ struct Lids {
     level: bsd::LevelLids,
     /// Draws this symbol instead of an eye.
     symbol: Option<bsd::Symbol>,
+    /// The P motion: its share of the outline, the pose and the side of the eye.
+    park: Option<(f32, park::EyePose, f32)>,
+    /// Draws the `P` instead of an eye.
+    letter: Option<park::Letter>,
+    /// 0 the everyday light, 1 the plain light of a coloured eye.
+    heat: f32,
 }
 
 /// Mockup-space pen: maps 536×240 onto the target rect and multiplies a global alpha.
@@ -1271,7 +1278,10 @@ fn eye_mesh(
     }
     let n = mesh.poly.len();
     let level = o.level.weight();
-    if let Some(symbol) = o.symbol {
+    if let Some(letter) = o.letter {
+        mesh.poly.clear();
+        letter.outline(&mut mesh.poly);
+    } else if let Some(symbol) = o.symbol {
         for (i, p) in mesh.poly.iter_mut().enumerate() {
             let q = symbol.point(i, n);
             *p = (cx + q.0 * w / 66.0, cy + q.1 * h / 78.0);
@@ -1281,6 +1291,12 @@ fn eye_mesh(
             let q = o.level.point(i, n);
             p.0 = lerp(p.0, cx + q.0 * w / 66.0, level);
             p.1 = lerp(p.1, cy + q.1 * h / 78.0, level);
+        }
+    } else if let Some((k, pose, side)) = o.park {
+        for (i, p) in mesh.poly.iter_mut().enumerate() {
+            let q = pose.outline(i, n, side);
+            p.0 = lerp(p.0, cx + q.0 * w / 66.0, k);
+            p.1 = lerp(p.1, cy + q.1 * h / 78.0, k);
         }
     }
     // mockup path: quadraticCurveTo(P[i], mid(i, i+1)) from mid(i−1, i), sampled at t = ½ of each
@@ -1344,7 +1360,7 @@ fn eye_mesh(
     };
     let glow = |y: f32, outside: f32| {
         let hue = if tone == EyeTone::Warm {
-            mix(eye, LOWER_ORANGE, 0.25 * lower(y))
+            mix(eye, LOWER_ORANGE, 0.25 * lower(y) * (1.0 - o.heat))
         } else {
             rim
         };
@@ -1362,12 +1378,19 @@ fn eye_mesh(
             let core = (1.0 - dx * dx - dy * dy).max(0.0);
             return rgba(mix(lit, WHITE, 0.65 * strength * core), alpha);
         }
-        rgba(panel_body(lit, tone, lower(y), (y - g0) / gh), alpha)
+        let own = panel_body(lit, tone, lower(y), (y - g0) / gh);
+        if o.heat <= 0.0 {
+            return rgba(own, alpha);
+        }
+        let plain = panel_body(lit, EyeTone::Other, lower(y), (y - g0) / gh);
+        rgba(mix(own, plain, o.heat), alpha)
     };
     #[cfg(test)]
     lid_b_curve_tests::DRAWN.with_borrow_mut(|log| {
+        use lid_b_curve_tests::LETTER;
         if let Some(log) = log {
-            log.push((o.symbol, o.level.closed, mesh.outline.clone()));
+            let closed = if o.letter.is_some() { LETTER } else { o.level.closed };
+            log.push((o.symbol, closed, mesh.outline.clone()));
         }
     });
     mesh.fill((cx, cy), o.grow, rotate, glow, body);
@@ -2957,8 +2980,11 @@ impl Painter {
                 square,
                 level: bsd::LevelLids::default(),
                 symbol: None,
+                park: None,
+                letter: None,
+                heat: rig.ultra.heat(),
             };
-            let mut eye = col(EYE);
+            let mut eye = rig.ultra.tint(col(EYE));
             if tg.pulse_eye {
                 let rate = if tg.rate > 0.0 { tg.rate } else { 1.6 };
                 eye = mix(
@@ -3083,21 +3109,6 @@ impl Painter {
                     continue;
                 }
                 match tg.park_expr {
-                    ParkExpr::Happy(strength) if strength > 0.05 && nm < 0.05 => {
-                        let hw = ww * 0.44 * lerp(0.7, 1.0, strength);
-                        let hh = hh * 0.36 * lerp(0.7, 1.0, strength);
-                        let dir = if d < 0.0 { 1.0 } else { -1.0 };
-                        let tip = (ex + dir * hw * 0.65, ey);
-                        let top = (ex - dir * hw * 0.65, ey - hh);
-                        let bot = (ex - dir * hw * 0.65, ey + hh);
-                        let sw = 10.5 * scale;
-                        let al = e_a * strength;
-                        // Lightweight glow + crisp rounded chevron (`>` on left, `<` on right)
-                        let path = [top, tip, bot];
-                        chevron_strip(pen, path, sw + 8.0 * scale, eye, al * 0.16)?;
-                        chevron_strip(pen, path, sw, eye, al)?;
-                        continue;
-                    }
                     ParkExpr::Question(strength) if strength > 0.05 && nm < 0.05 => {
                         let sc = scale * lerp(0.72, 1.0, strength);
                         let r = 16.5 * sc;
@@ -3133,7 +3144,51 @@ impl Painter {
                     }
                     _ => {}
                 }
-                if ww < 0.5 || hh < 0.5 {
+                let lean = rig.ultra.eye(d);
+                let (mut ex, mut ey) = (ex + lean.dx * scale, ey + lean.dy * scale);
+                let (mut ww, mut hh) = (ww * lean.sx, hh * lean.sy);
+                // The whole outline comes down from the top, so its corners stay round.
+                ey += 0.5 * hh * lean.lid;
+                hh *= 1.0 - lean.lid;
+                let mut park = None;
+                if rig.park_in.on() && nm < 0.05 {
+                    if d < 0.0 {
+                        if let Some(letter) = rig.park_in.letter(fx, eye_y) {
+                            eye_mesh(
+                                &mut self.mesh,
+                                pen,
+                                (letter.x, letter.y, letter.kx, letter.ky, 20.0),
+                                &Lids {
+                                    letter: Some(letter),
+                                    grow: letter.grow,
+                                    openness: 1.0,
+                                    closure: 0.0,
+                                    star: 0.0,
+                                    ..lids
+                                },
+                                1.0,
+                                t,
+                                (0.0, letter.x, letter.y),
+                                eye,
+                                e_a,
+                                eye_tone_for(pal, tg.colors[EYE]),
+                            );
+                            pen.mesh(&self.mesh.points, &self.mesh.colors)?;
+                        }
+                    }
+                    let Some(q) = rig.park_in.eye() else {
+                        continue;
+                    };
+                    ex = lerp(ex, fx + d * q.near, q.pull) + d * q.out;
+                    ey += q.dy;
+                    // the eyes meet at one size, whatever the head was doing
+                    let k = rig.park_in.weight();
+                    ww = lerp(ww, 66.0, k) * q.sx;
+                    hh = lerp(hh, 78.0, k) * q.sy;
+                    ey = lerp(ey, eye_y + q.dy, q.pull);
+                    park = Some((k, q, d));
+                }
+                if ww < 2.0 || hh < 2.0 {
                     continue;
                 }
                 let (ey, hh) = if wk > 0.001 && nm < 0.05 {
@@ -3145,6 +3200,7 @@ impl Painter {
                 };
                 let r = (rad * asym).min(ww / 2.0);
                 let eye_lids = Lids {
+                    park,
                     lid_b: clamp(
                         lids.lid_b + v(if d < 0.0 { F::LbL } else { F::LbR }) * (1.0 - e1),
                         0.0,
@@ -4604,6 +4660,9 @@ mod lid_b_curve_tests {
             square: 1.0,
             level: Default::default(),
             symbol: None,
+            park: None,
+            letter: None,
+            heat: 0.0,
         }
     }
 
@@ -4774,6 +4833,8 @@ mod lid_b_curve_tests {
         (turn, crossed)
     }
 
+    /// Marks the outline of the `P` in `DRAWN`: two bands that overlap on purpose.
+    pub(super) const LETTER: f32 = -1.0;
     type Drawn = (Option<crate::paint::bsd::Symbol>, f32, Vec<(f32, f32)>);
     thread_local! {
         /// Outlines of everything `eye_mesh` draws while a test listens.
@@ -5061,6 +5122,214 @@ mod lid_b_curve_tests {
             }
             println!("{mood:?}: {outlines} outlines, sharpest {sharpest:?}");
             assert!(outlines > 1000 && sharpest.0 < 90.0, "{mood:?} {sharpest:?}");
+        }
+    }
+
+    fn reversing() -> crate::signals::Signals {
+        crate::signals::Signals {
+            car_seen: true,
+            car_fresh: true,
+            started: true,
+            started_time: 10.0,
+            gear: crate::signals::Gear::Reverse,
+            standstill: true,
+            face_detected: true,
+            ..crate::signals::Signals::NEUTRAL
+        }
+    }
+
+    const FACE: crate::canvas::Rect = crate::canvas::Rect {
+        x: 0.0,
+        y: 0.0,
+        width: super::W,
+        height: super::H,
+    };
+
+    /// What a sweep saw: outlines, and the sharpest turn of an eye.
+    #[derive(Debug, Default)]
+    struct Sweep {
+        eyes: usize,
+        letters: usize,
+        sharpest: (f32, String),
+        /// The same for `> <`, whose points turn by about 110 degrees on purpose.
+        glad: f32,
+        crossed: Vec<String>,
+    }
+
+    impl Sweep {
+        fn look(&mut self, player: &mut crate::FacePlayer, at: impl Fn() -> String) {
+            DRAWN.set(Some(vec![]));
+            player.render(&mut null::NullDraw(0), FACE, false).expect("draw");
+            for (_, closed, outline) in DRAWN.take().unwrap_or_default() {
+                if closed == LETTER {
+                    self.letters += 1;
+                    let (stem, bowl) = outline.split_at(crate::paint::park::STEM_POINTS);
+                    for band in [&stem[1..stem.len() - 1], &bowl[1..bowl.len() - 1]] {
+                        if outline_shape(band).1 {
+                            self.crossed.push(format!("letter {}", at()));
+                        }
+                    }
+                    continue;
+                }
+                self.eyes += 1;
+                let (turn, crossed) = outline_shape(&outline);
+                if crossed {
+                    self.crossed.push(at());
+                }
+                // On an eye that is only just growing the 1.5 px steps say nothing about its corners.
+                let wide = outline.iter().map(|p| p.0).fold(f32::MIN, f32::max)
+                    - outline.iter().map(|p| p.0).fold(f32::MAX, f32::min);
+                if player.rig.park_in.on() && player.rig.park_in.eye().is_some_and(|e| e.is_glad()) {
+                    if wide > 20.0 {
+                        self.glad = self.glad.max(turn);
+                    }
+                } else if wide > 20.0 && turn > self.sharpest.0 {
+                    self.sharpest = (turn, at());
+                }
+            }
+        }
+    }
+
+    /// R -> P with a car close behind, then left alone or cut off in every frame by R, D, N, a warning
+    /// or lost signals: no eye and no stroke of the letter ever folds or crosses, and the everyday eyes
+    /// are back soon after.
+    #[test]
+    fn parking_motion_never_draws_a_wedge() {
+        use crate::{paint::park, scene::Scene, signals::Gear, signals::Signals};
+        const DT: f64 = 1.0 / 60.0;
+        let parked = Signals { gear: Gear::Park, ..reversing() };
+        let close = Signals { parking_zones: 0b011 << 12, ..reversing() };
+        let cuts = [
+            ("none", parked),
+            ("R", reversing()),
+            ("D", Signals { gear: Gear::Drive, ..parked }),
+            ("N", Signals { gear: Gear::Neutral, ..parked }),
+            ("critical", Signals { critical: true, ..parked }),
+            ("lost", Signals { car_fresh: false, ..parked }),
+        ];
+        std::thread::scope(|scope| {
+            for (name, cut) in cuts {
+                scope.spawn(move || {
+                    let mut seen = Sweep::default();
+                    let begin = |player: &mut crate::FacePlayer| {
+                        for _ in 0..40 {
+                            player.step(2.0 * DT, &close);
+                        }
+                        for _ in 0..60 {
+                            if player.step(DT, &parked).scene == Scene::GearP {
+                                return;
+                            }
+                        }
+                        panic!("P never came");
+                    };
+                    let frames = (f64::from(park::SECS) / DT) as usize;
+                    // a cut at every frame, shown until well after it
+                    let stops = if name == "none" { 1 } else { frames };
+                    for stop in 0..stops {
+                        let mut player = crate::FacePlayer::new();
+                        begin(&mut player);
+                        for _ in 0..stop {
+                            player.step(DT, &parked);
+                        }
+                        let tail = if name == "none" { frames + 30 } else { 54 };
+                        for frame in 0..tail {
+                            seen.look(&mut player, || format!("{name} {stop}+{frame}"));
+                            player.step(DT, &cut);
+                        }
+                        // N keeps the last gear, so the motion simply plays on
+                        assert!(name == "N" || !player.rig.park_in.on(), "{name} {stop}");
+                    }
+                    println!("{name}: {seen:?}");
+                    assert!(seen.crossed.is_empty(), "{name} {:?}", &seen.crossed[..seen.crossed.len().min(8)]);
+                    assert!(seen.letters > 100 && seen.sharpest.0 < 90.0 && seen.glad < 125.0, "{name} {:?}", seen.sharpest);
+                });
+            }
+        });
+    }
+
+    /// Every set of zones at every step, entered from the one before it, and straight into P.
+    #[test]
+    fn ultrasonic_eyes_never_draw_a_wedge() {
+        use crate::signals::{Gear, Signals};
+        std::thread::scope(|scope| {
+            for part in 0..4_u32 {
+                scope.spawn(move || {
+                    let mut seen = Sweep::default();
+                    let mut player = crate::FacePlayer::new();
+                    for _ in 0..60 {
+                        player.step(0.05, &reversing());
+                    }
+                    for set in (1..1024_u32).filter(|set| set % 4 == part) {
+                        for level in 1..=3_u32 {
+                            let parking_zones = (0..10)
+                                .map(|i| if set >> i & 1 == 1 { level } else { 5 } << (3 * i))
+                                .sum();
+                            let s = Signals { parking_zones, ..reversing() };
+                            for frame in 0..12 {
+                                player.step(0.05, &s);
+                                if frame % 2 == 0 {
+                                    seen.look(&mut player, || format!("{set:010b} {level} {frame}"));
+                                }
+                            }
+                        }
+                        if set % 64 == part {
+                            let s = Signals { gear: Gear::Park, ..reversing() };
+                            for frame in 0..90 {
+                                player.step(0.04, &s);
+                                seen.look(&mut player, || format!("{set:010b} P {frame}"));
+                            }
+                        }
+                    }
+                    println!("{part}: {seen:?}");
+                    assert!(seen.crossed.is_empty(), "{:?}", &seen.crossed[..seen.crossed.len().min(8)]);
+                    assert!(seen.eyes > 8000 && seen.sharpest.0 < 90.0 && seen.glad < 125.0, "{:?}", seen.sharpest);
+                });
+            }
+        });
+    }
+
+    #[cfg(feature = "raster")]
+    #[test]
+    #[ignore = "writes R -> P with a close car, its cancels and the ultrasonic poses to PARK_EXPORT_DIR"]
+    fn export_parking_frames() {
+        use crate::signals::{Gear, Signals};
+        let dir = std::env::var("PARK_EXPORT_DIR").expect("PARK_EXPORT_DIR");
+        // textures belong to the renderer that made them
+        let new = || {
+            let raster = crate::raster::Raster::new(super::W as usize, super::H as usize);
+            (crate::FacePlayer::new(), raster)
+        };
+        let shot = |(player, raster): (&mut crate::FacePlayer, &mut crate::raster::Raster), name: String| {
+            raster.px.fill([0.0, 0.0, 0.0, 1.0]);
+            player.render(raster, FACE, false).expect("draw");
+            std::fs::write(format!("{dir}/{name}.png"), raster.png()).expect("write");
+        };
+        let parked = Signals { gear: Gear::Park, ..reversing() };
+        for (name, cut) in [("full", 9.0), ("cut-forming", 0.86), ("cut-glad", 2.0)] {
+            let (mut player, mut raster) = new();
+            for _ in 0..60 {
+                player.step(0.05, &Signals { parking_zones: 3 << 12, ..reversing() });
+            }
+            for i in 0..90 {
+                let t = f64::from(i) * 0.04;
+                let s = Signals { critical: t > cut, ..parked };
+                player.step(0.04, &s);
+                shot((&mut player, &mut raster), format!("{name}-{i:03}"));
+            }
+        }
+        for (name, at) in [
+            ("front", &[1][..]), ("front-right", &[2]), ("right", &[7, 9]), ("rear-right", &[5]),
+            ("rear", &[4]), ("rear-left", &[3]), ("left", &[6, 8]), ("front-left", &[0]),
+            ("both", &[6, 7]), ("all", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        ] {
+            for level in 1..=3_u32 {
+                let (mut player, mut raster) = new();
+                let parking_zones = at.iter().map(|i| level << (3 * i)).sum();
+                for _ in 0..60 {
+                    player.step(0.05, &Signals { parking_zones, ..reversing() });
+                }
+                shot((&mut player, &mut raster), format!("ultra-{name}-{level}"));
+            }
         }
     }
 

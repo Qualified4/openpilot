@@ -319,6 +319,9 @@ pub struct Signals {
     pub light_sensor: f32,
     /// CAN-FD 0x165 parking ultrasonic: `0` off/stale, `1..=3` max proximity level, `5` active clear.
     pub parking_proximity: u8,
+    /// `carState.parkingZones`: the same sensors one by one, 3 bits each (see `ultra::ZONE_DIR` for the
+    /// order). 0 in logs from before it existed.
+    pub parking_zones: u32,
     /// Current local wall-clock hour `0..=23` for 24h startup greeting (`None` in neutral synthetic signals).
     pub local_hour: Option<u8>,
     /// Monotonic timestamp of the current onroad session (`UiState.started_time`, 0.0 in synthetic signals).
@@ -493,6 +496,7 @@ impl Signals {
         live_pose: None,
         light_sensor: -1.0,
         parking_proximity: 0,
+        parking_zones: 0,
         local_hour: None,
         started_time: 0.0,
         dm_gaze_fresh: false,

@@ -784,8 +784,11 @@ mod tests {
             }
         }
         player.step(DT, &reverse(3));
-        for _ in 0..13 {
+        for _ in 0..10 {
             assert_eq!(player.step(DT, &reverse(2)).overlays.park_prox_level, 3);
+        }
+        for _ in 0..3 {
+            player.step(DT, &reverse(2));
         }
         // At the end of the 3-to-2 hold, a single clear sample must
         // not signal relief while the other zone is still blinking.
@@ -795,49 +798,34 @@ mod tests {
         assert_eq!(player.step(DT, &reverse(0)).overlays.park_prox_level, 0);
     }
 
+    /// R -> P with the sensors still at 3: the eyes, the `P` and `> <`, each filled once.
     #[test]
-    fn drive_fix_parking_join_is_not_painted_twice() {
-        for frame in [2, 36] {
-            let mut player = FacePlayer::new();
-            for _ in 0..60 {
-                player.step(DT, &reverse(3));
+    fn parking_letter_is_filled_once_and_takes_over_from_the_ultrasonics() {
+        let mut player = FacePlayer::new();
+        for _ in 0..60 {
+            player.step(DT, &reverse(3));
+        }
+        let park = Signals {
+            gear: Gear::Park,
+            ..reverse(0)
+        };
+        let mut seen = vec![];
+        for _ in 0..80 {
+            let out = player.step(DT, &park);
+            if seen.last() != Some(&out.scene) {
+                seen.push(out.scene);
             }
-            let park = Signals {
-                gear: Gear::Park,
-                ..reverse(0)
-            };
-            let out = (0..20)
-                .map(|_| player.step(DT, &park))
-                .find(|o| o.scene == Scene::GearP)
-                .unwrap();
-            assert_eq!(out.overlays.park_mood, crate::director::ParkMood::Happy);
-            for _ in 0..frame {
-                player.step(DT, &park);
-            }
-            let mut raster = Raster::transparent(536, 240);
-            shot(&mut player, &mut raster, &format!("park-{frame}"));
-            let crate::targets::ParkExpr::Happy(a) = player.rig.targets.park_expr else {
-                panic!()
-            };
-            // Both joints, clear of the sparkles and gear badge. A single fill
-            // over one glow layer, including the renderer's brightness gain.
-            let ink = a * crate::paint::BLOOM;
-            let expected = ink + (1. - ink) * ink * 0.16;
-            for x in [211, 302] {
-                let peak = raster
-                    .px
-                    .chunks(536)
-                    .skip(108)
-                    .take(14)
-                    .flat_map(|row| &row[x..x + 22])
-                    .map(|px| px[3])
-                    .fold(0.0_f32, f32::max);
-                assert!(
-                    (peak - expected).abs() < 0.01,
-                    "{frame} {x}: {expected} vs {peak}"
-                );
+            if out.scene == Scene::GearP && (0.88..0.92).contains(&out.t) {
+                let mut raster = Raster::transparent(536, 240);
+                shot(&mut player, &mut raster, "park-letter");
+                let peak = raster.px.iter().map(|px| px[3]).fold(0.0_f32, f32::max);
+                assert!(peak <= 1.0 + 1e-3, "{peak}");
+                // the hole of the P stays open, its stem is solid
+                let at = |x: usize, y: usize| raster.px[y * 536 + x][3];
+                assert!(at(248, 112) > 0.95 && at(268, 97) < 0.9, "{} {}", at(248, 112), at(268, 97));
             }
         }
+        assert_eq!(seen, [Scene::ParkProximity, Scene::GearP, Scene::Stop]);
     }
 
     /// A turn's number flies to the corner on release. A curve's bursts where it is.
