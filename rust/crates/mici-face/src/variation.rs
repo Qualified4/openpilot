@@ -214,6 +214,10 @@ fn apply(o: &mut Targets, out: &Output, k: Kind, pick: Variation, t: f32) {
     if pick == Variation::Current {
         return;
     }
+    if k != Kind::Doze {
+        // a script brings its own eyes
+        o.face[F::Droop as usize] = 0.0;
+    }
     let mut x = Pose(o);
     match k {
         Kind::Cruise => cruise(&mut x, t, pick),

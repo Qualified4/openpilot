@@ -86,6 +86,8 @@ pub struct Offsets {
     pub lid_t: f32,
     pub lid_b: f32,
     pub rot: f32,
+    /// The thin drooping line (`F::Droop`).
+    pub droop: f32,
     /// The faint smile's strength: the eyes ease to the compact smiling shape.
     pub smile: f32,
     /// A seat glance: (gaze x, gaze y, strength). It replaces the gaze rather than adding to it.
@@ -925,11 +927,14 @@ impl Life {
                 o.lid_t += 0.42 * y;
                 o.gy -= 3.0 * y;
                 o.eh += 0.04 * y;
+                // the eyes sag first, then the breath opens them
+                o.droop += ease(a / 0.3) * ease((0.95 - a) / 0.45);
             }
             Gesture::Sigh => {
                 o.lid_t += 0.22 * bell;
                 o.gy += 3.0 * bell;
                 o.eh -= 0.06 * bell;
+                o.droop += bell;
             }
             Gesture::Chase => {
                 // three fixations, each landed with a saccade
@@ -960,6 +965,7 @@ impl Life {
             lid_t: o.lid_t * g,
             lid_b: if cue.section { 0.0 } else { o.lid_b * g },
             rot: o.rot * g,
+            droop: o.droop * g,
             smile: if cue.section { 0.0 } else { o.smile * g },
             seat: o.seat.map(|(x, y, k)| (x, y, k * g)),
         }

@@ -90,8 +90,12 @@ pub enum F {
     LnR,
     /// Eye contour shape: `0.0` = rounded capsule (reaction), `1.0` = superellipse `n=3.3` (default).
     Square,
+    /// The thin drooping line `/   \` (`paint::sketch`): fed up, or about to yawn.
+    Droop,
+    /// The uneven half eyes for a car beside: -1 it is on the left, 1 on the right.
+    Doubt,
 }
-pub const FACE_COUNT: usize = 33;
+pub const FACE_COUNT: usize = 35;
 /// (rest value, stiffness, damping ratio) from mockup `FACE`.
 const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (66.0, 200.0, 0.5),
@@ -127,6 +131,8 @@ const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (0.0, 170.0, 1.0),
     (0.0, 170.0, 1.0),
     (1.0, 520.0, 0.95),
+    (0.0, 110.0, 0.9),
+    (0.0, 130.0, 0.85),
 ];
 
 pub type Rgb = [f32; 3];
@@ -650,7 +656,7 @@ impl Rig {
         // own eyes on its first frame: the lids snap to the warning's pose.
         if targets.urgent && (self.snap_warning || (!self.targets.urgent && self.life_recent > 0.0))
         {
-            for key in [F::LidT, F::LidB, F::Tilt, F::Bend] {
+            for key in [F::LidT, F::LidB, F::Tilt, F::Bend, F::Droop] {
                 let spring = &mut self.face[key as usize];
                 spring.x = spring.t;
                 spring.v = 0.0;
@@ -711,6 +717,7 @@ impl Rig {
             add(&mut self.face, F::LidB, o.lid_b, 0.0, 1.0);
         }
         add(&mut self.face, F::Rot, o.rot, -0.5, 0.5);
+        add(&mut self.face, F::Droop, o.droop, 0.0, 1.0);
         if let Some((gx, gy, k)) = o.seat {
             // a seat glance replaces the scan and the lead look: exactly toward the seat
             for (key, to) in [(F::Gx, gx), (F::Gy, gy)] {

@@ -499,6 +499,13 @@ impl T {
             self.set(F::Gy, gy);
         }
     }
+    /// Fed up or sleepy: both eyes sag into a thin line, a little down.
+    fn droop(&mut self) {
+        self.set(F::Droop, 1.0);
+        self.set(F::Ew, 72.0);
+        self.set(F::LidT, 0.0);
+        self.set(F::Gy, 5.0);
+    }
     fn show_num(&mut self) {
         self.set(F::Nm, 1.0);
     }
@@ -904,9 +911,10 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.set(F::Tilt, 0.38);
                 x.set(F::Gy, -2.0);
             } else {
+                // "hm, what is that?": a wedge on the car's side, a flat slit on the other
+                x.set(F::Doubt, if ov.bsd_left { -1.0 } else { 1.0 });
+                x.set(F::Ew, 72.0);
                 x.set(F::Gy, -1.0);
-                x.set(F::LidT, 0.3);
-                x.set(F::Tilt, 0.12);
             }
         }
         Scene::Speedup => {
@@ -1058,6 +1066,9 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.o.resting = true;
                 x.set(F::Eh, 76.0);
                 x.set(F::Gy, 2.0);
+                if fed_up(ov.stopped_secs) {
+                    x.droop();
+                }
             }
             x.o.slow = true;
             x.o.slow_gaze = true;
@@ -1070,6 +1081,9 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.set(F::LidT, 0.24);
                 x.o.slow = true;
                 x.o.slow_gaze = true;
+                if fed_up(ov.stopped_secs) {
+                    x.droop();
+                }
             } else {
                 x.o.light_green = true;
                 // Only start a pop that can finish before the eyelids begin to close.
@@ -2075,19 +2089,19 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             format_drive_break_caption(&mut x.o.caption, ov.drive_break_mins.max(30));
             match ov.drive_break {
                 DriveBreakKind::Yawn => {
-                    if t < 0.5 {
-                        x.set(F::Ew, 70.0);
-                        x.set(F::Eh, 46.0);
-                        x.set(F::Er, 23.0);
-                        x.set(F::Gy, 5.0);
-                    } else if t < 1.9 {
-                        let k = ease((t - 0.5) / 0.8);
+                    if t < 0.9 {
+                        // sleepy: the eyes sag into a thin line before the yawn takes them
+                        x.droop();
+                    } else if t < 1.95 {
+                        let k = ease((t - 0.9) / 0.65);
+                        // hold the thin line until the closed-eye stroke has taken over
+                        x.set(F::Droop, if t < 1.05 { 1.0 } else { 0.0 });
                         x.set(F::Ln, 1.0);
                         x.set(F::Cv, -15.0 * k);
                         x.set(F::Gy, 5.0 - 18.0 * k);
-                        x.set(F::Ew, 66.0 + 12.0 * k);
+                        x.set(F::Ew, 72.0 + 6.0 * k);
                         x.set(F::Rot, -0.06 * k);
-                        if t > 1.2 {
+                        if t > 1.4 {
                             x.on(p::SWEAT, 0.75);
                         }
                     } else if t < 2.4 {
@@ -2095,7 +2109,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                         x.set(F::Cv, 12.0);
                         x.set(F::Gy, 7.0);
                         x.on(p::PUFF, 1.0);
-                        x.o.puff_t = clamp((t - 1.9) / 0.5, 0.0, 1.0);
+                        x.o.puff_t = clamp((t - 1.95) / 0.45, 0.0, 1.0);
                     } else {
                         x.o.blink_scale =
                             1.0 - pulse_window(t, 2.5, 0.2).max(pulse_window(t, 2.78, 0.2));
@@ -2388,10 +2402,17 @@ fn bump_mood(x: &mut T, t: f32) {
     x.set(F::Gx, 10.0 * glance);
 }
 
+/// A long stop is a drag: from here the eyes sag. They pull themselves up once more before they doze.
+pub const FED_UP_AFTER: f32 = 14.0;
+
+fn fed_up(stopped_secs: f32) -> bool {
+    (FED_UP_AFTER..REST_AFTER - 1.2).contains(&stopped_secs)
+}
+
 /// Section: a long, plain wait. Seven looks, none of them a smile, take turns on the section's own
 /// clock in a seeded order with varied lengths: bored flat half-lids, a hard glance one way, the calm
 /// cruising square eyes, a narrowed stare, a hard glance the other way, a slow look up and down, and
-/// an unimpressed droop. The same look never comes twice in a row.
+/// a fed-up droop. The same look never comes twice in a row.
 pub const SECTION_BORED_CYCLE: f32 = 30.0;
 const SECTION_LOOK_SECS: f32 = 4.3;
 
@@ -2447,12 +2468,10 @@ fn section_bored(x: &mut T, t: f32) {
             x.set(F::Gx, 6.0 * sin(PI * q / len));
         }
         6 => {
-            // unimpressed: heavy lids sagging at the outside, eyes a little aside and down
-            x.set(F::LidT, 0.44);
-            x.set(F::Tilt, -0.14);
-            x.set(F::Eh, 66.0);
+            // fed up: thin lines sagging at the outside, eyes a little aside and down
+            x.droop();
+            x.set(F::LidT, 0.12);
             x.set(F::Gx, 8.0);
-            x.set(F::Gy, 5.0);
         }
         _ => {}
     }
@@ -2748,7 +2767,14 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
         && (ov.bsd_left || ov.bsd_right)
     {
         let side = i8::from(ov.bsd_right) - i8::from(ov.bsd_left);
-        x.set(F::Gx, 30.0 * f32::from(side));
+        let side = f32::from(side);
+        if scene == Scene::Bsd {
+            // the two uneven eyes slide over side by side: a full turn of the head would crowd them
+            x.set(F::Gx, 16.0 * side);
+            x.set(F::Sx, 14.0 * side);
+        } else {
+            x.set(F::Gx, 30.0 * side);
+        }
     } else if s.started
         && !matches!(
             scene,

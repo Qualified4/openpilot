@@ -15,7 +15,8 @@ use super::{
     signals::{Gear, Signals, Source, Wifi, NO_ENTRY_GENERIC},
 };
 use openpilot_mici_face::{
-    mood::DriveMood, tunnel::FADE_OUT_SECS, ultra::Levels, variation::Variation,
+    mood::DriveMood, targets::FED_UP_AFTER, tunnel::FADE_OUT_SECS, ultra::Levels,
+    variation::Variation,
 };
 use std::{
     fs,
@@ -222,6 +223,7 @@ impl DemoAction {
             "egpu_off" => Some(Self::EgpuOff),
             "drive_stop" => Some(Self::Sequence(Sequence::Stop)),
             "stop_engage" => Some(Self::Sequence(Sequence::EngageStopped)),
+            "stop_fed_up" => Some(Self::Sequence(Sequence::FedUp)),
             "stop_doze" => Some(Self::Sequence(Sequence::Doze)),
             "touch_wake" => Some(Self::Sequence(Sequence::TouchWake)),
             "doze_go" => Some(Self::Sequence(Sequence::DozeGo)),
@@ -487,6 +489,8 @@ impl PdwDemo {
 pub enum Sequence {
     Stop,
     EngageStopped,
+    /// A long stop: the eyes sag into thin lines, shortly before they would doze off.
+    FedUp,
     Doze,
     TouchWake,
     DozeGo,
@@ -581,6 +585,7 @@ impl Sequence {
         // Doze starts after 20 s. For either wake-up, start already asleep (with Zzz).
         let lead_in = match self {
             Self::Doze => f64::from(REST_AFTER) - 0.5,
+            Self::FedUp => f64::from(FED_UP_AFTER) - 1.0,
             Self::TouchWake | Self::DozeGo => f64::from(REST_AFTER) + 15.0,
             _ => 6.0,
         };

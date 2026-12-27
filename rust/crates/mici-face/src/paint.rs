@@ -3,6 +3,7 @@
 //! No blur pass (too costly on the device): the mockup's bloom/`shadowBlur` glow is drawn as
 //! vertex-coloured falloff bands (eyes: one mesh each with glow, body and gradient), plus a 1.22× gain.
 pub mod bsd;
+mod sketch;
 pub mod corner;
 pub mod gpu;
 pub mod hud;
@@ -158,6 +159,7 @@ struct Lids {
     letter: Option<park::Letter>,
     /// 0 the everyday light, 1 the plain light of a coloured eye.
     heat: f32,
+    sketch: sketch::Sketch,
 }
 
 /// Mockup-space pen: maps 536×240 onto the target rect and multiplies a global alpha.
@@ -759,6 +761,7 @@ fn eye_edges(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> 
     let (tp, bt) = eye_raw(xn, cy, w, h, rad, o, mir);
     let min_t = (MIN_T - 8.0 * o.wink).max(1.0);
     let (tp, bt) = eye_floor(xn, tp, bt, o, min_t);
+    let (tp, bt) = o.sketch.blend(-xn * mir, (tp, bt), cy, w);
     if o.wink > 0.001 {
         let arch = -11.0 * o.wink * (0.5 - xn * xn);
         (tp + arch, bt + arch)
@@ -1188,10 +1191,14 @@ fn eye_mesh(
     // while a lid half covers the eye, the covered end columns would keep a thin floor band that climbs
     // the rounded corner (a spike above each corner); sample only the visible span instead
     let (xl, xr) = visible_span(|xn| lid_thickness(xn, cy, w, h, rad, o, mir));
+    let drawn = o.sketch.weight();
+    let (xl, xr) = (lerp(xl, -1.0, drawn), lerp(xr, 1.0, drawn));
     // A smile's arch and the superellipse's steep sides turn vertical at both ends: crowd the
     // columns near ±1 (`-cos(pi*i/COLS)`) so the curve stays smooth with zero flat chamfer.
     let round = ease(o.lid_b / 0.4) * (1.0 - o.wink) * (1.0 - o.closure);
-    let crowd = round.max(effective_square(o, w, h) * (1.0 - o.wink) * (1.0 - o.closure));
+    let crowd = round
+        .max(effective_square(o, w, h) * (1.0 - o.wink) * (1.0 - o.closure))
+        .max(drawn);
     let col_x = |i: usize| {
         let u = -1.0 + 2.0 * i as f32 / COLS as f32;
         let u = lerp(u, sin(u * PI * 0.5), crowd);
@@ -1210,7 +1217,7 @@ fn eye_mesh(
     // Only round the lower-outer crescent tips once `lid_b` enters a smile (> 0.35), scaling the
     // cap radius smoothly instead of blending mismatched polygon indices (which pulled top-edge
     // vertices toward the lower cap and created a top step on normal/squint eyes).
-    let cap_k = ease((o.lid_b - 0.35) / 0.10) * (1.0 - o.wink) * (1.0 - o.closure);
+    let cap_k = ease((o.lid_b - 0.35) / 0.10) * (1.0 - o.wink) * (1.0 - o.closure) * (1.0 - drawn);
     if cap_k > 0.001 {
         let tip_r = lerp(SMILE_TIP_MILD, SMILE_TIP_FULL, ease((o.lid_b - 0.4) / 0.35)) * h * cap_k;
         round_smile_ends(&mut mesh.poly, tip_r);
@@ -1222,7 +1229,8 @@ fn eye_mesh(
     let covered = clamp((o.lid_t - 0.45) / 0.10, 0.0, 1.0)
         * (1.0 - ease((o.lid_b - 0.35) / 0.10))
         * (1.0 - o.wink)
-        * (1.0 - o.closure);
+        * (1.0 - o.closure)
+        * (1.0 - drawn);
     if covered > 0.001 {
         let column = |xn: f32| eye_edges(xn, cy, w, h, rad, o, mir);
         let mid = |(top, bottom): (f32, f32)| (top + bottom) * 0.5;
@@ -2959,6 +2967,7 @@ impl Painter {
                 park: None,
                 letter: None,
                 heat: rig.ultra.heat(),
+                sketch: Default::default(),
             };
             let mut eye = rig.ultra.tint(col(EYE));
             if tg.pulse_eye {
@@ -3032,12 +3041,17 @@ impl Painter {
                 let xx = clamp(v(F::Xx), 0.0, 1.15);
                 let sq = clamp(v(F::Sq), 0.0, 1.12);
                 let ln = clamp(v(F::Ln), 0.0, 1.0);
+                let sketch = sketch::Sketch::new(
+                    v(F::Droop) * (1.0 - e1),
+                    v(F::Doubt) * (1.0 - e1),
+                    d,
+                );
                 let wk = clamp(v(if d < 0.0 { F::LnL } else { F::LnR }), 0.0, 1.0);
                 // Closed-eye curved stroke (petting, morning stretch, night sleep, yawn) or
                 // wide `> <` chevrons with a round join (tickle). Fixed-size strips and stack-allocated round_stroke (0 alloc).
                 if ln > 0.8 && nm < 0.05 {
                     let z = clamp((ln - 0.8) / 0.2, 0.0, 1.0);
-                    let u = (ww * 0.5 - 7.0 * scale).max(4.0);
+                    let u = (ww * 0.5 - (7.0 - 3.0 * sketch.weight()) * scale).max(4.0);
                     let half = 7.0 * scale;
                     let glow_half = 11.5 * scale;
                     let (rc, rs) = (cos(rot), sin(rot));
@@ -3061,9 +3075,17 @@ impl Painter {
                         pen.chevron(p0, pc, p2, half, true, eye, e_a)?;
                     } else {
                         let cq = v(F::Cv) * z * scale;
-                        let p0 = xform(-u, -cq * 0.5);
-                        let pc = xform(0.0, cq * 1.5);
-                        let p2 = xform(u, -cq * 0.5);
+                        // a sagging eye keeps its curve and light while the stroke takes over
+                        let (fall, arch) = sketch.droop_line();
+                        let sag = fall * ww;
+                        let from = sketch.weight();
+                        let tone = eye_tone_for(pal, tg.colors[EYE]);
+                        let ink = mix(eye, panel_body(eye, tone, 0.0, 0.5), from);
+                        let rim = if tone == EyeTone::Mint { emerald_edge(eye) } else { eye };
+                        let rim = mix(eye, rim, from);
+                        let p0 = xform(-u, -cq * 0.5 - sag);
+                        let pc = xform(0.0, cq * 1.5 - 2.0 * arch * ww);
+                        let p2 = xform(u, -cq * 0.5 + sag);
                         let sample = |q: f32| {
                             let inv = 1.0 - q;
                             let px = inv * inv * p0.0 + 2.0 * inv * q * pc.0 + q * q * p2.0;
@@ -3073,8 +3095,9 @@ impl Painter {
                             let len = (tx * tx + ty * ty).sqrt().max(1e-4);
                             ((px, py), (tx / len, ty / len))
                         };
-                        pen.round_stroke(16, glow_half, None, sample, eye, e_a * 0.16)?;
-                        pen.round_stroke(16, half, None, sample, eye, e_a)?;
+                        let glow_a = e_a * lerp(0.16, 0.3, from);
+                        pen.round_stroke(16, glow_half, None, sample, rim, glow_a)?;
+                        pen.round_stroke(16, half, None, sample, ink, e_a)?;
                     }
                     continue;
                 }
@@ -3190,6 +3213,7 @@ impl Painter {
                         1.0,
                     ),
                     wink: if nm < 0.05 { wk } else { 0.0 },
+                    sketch,
                     ..lids
                 };
                 // mockup `eyeShape`: own-colour shadow glow + a 6 px stroke, then a top-light /
@@ -4607,6 +4631,7 @@ mod lid_b_curve_tests {
             park: None,
             letter: None,
             heat: 0.0,
+            sketch: Default::default(),
         }
     }
 
@@ -5086,6 +5111,225 @@ mod lid_b_curve_tests {
                     assert!(seen.eyes > 8000 && seen.sharpest.0 < 90.0 && seen.glad < 130.0, "{:?}", seen.sharpest);
                 });
             }
+        });
+    }
+
+    fn cruising() -> crate::signals::Signals {
+        crate::signals::Signals {
+            gear: crate::signals::Gear::Drive,
+            standstill: false,
+            enabled: true,
+            engageable: true,
+            lat_active: true,
+            long_active: true,
+            set_kph: 80.0,
+            v_cruise: 80.0,
+            v_ego: 80.0 / 3.6,
+            ..reversing()
+        }
+    }
+
+    /// The yawn as the director plays it, between calm driving.
+    fn yawning(t: f32, scene: crate::scene::Scene) -> crate::director::Output {
+        crate::director::Output {
+            scene,
+            t,
+            overlays: crate::director::Overlays {
+                eye_on: true,
+                drive_break_mins: 60,
+                ..Default::default()
+            },
+            speed_dir: 0,
+            pass: None,
+            variety: 0,
+            signals: cruising(),
+        }
+    }
+
+    /// The hand-drawn eyes come, stay and leave without a fold: a car on either side, one side after
+    /// the other, a long stop up to the doze or a drive off at any moment, and the yawn, each also cut
+    /// off by a warning at many moments.
+    #[test]
+    fn drawn_eyes_never_draw_a_wedge() {
+        use crate::{rig::F, scene::Scene, signals::Signals};
+        let left = Signals { left_blindspot: true, ..cruising() };
+        let right = Signals { right_blindspot: true, ..cruising() };
+        let both = Signals { right_blindspot: true, ..left };
+        let critical = Signals { critical: true, ..cruising() };
+        let stop = Signals { standstill: true, v_ego: 0.0, ..cruising() };
+        let light = Signals { traffic: 1, ..stop };
+        let green = Signals { traffic: 2, ..stop };
+        let lead = Signals { lead: true, lead_d: 30.0, ..left };
+        // (name, calm seconds before, held, seconds held, then, the shape it must reach)
+        let cases = [
+            ("left", 4.0, left, 1.5, cruising(), F::Doubt),
+            ("right", 4.0, right, 1.5, cruising(), F::Doubt),
+            ("left-right", 4.0, left, 1.5, right, F::Doubt),
+            ("right-left", 4.0, right, 1.5, left, F::Doubt),
+            ("left-both", 4.0, left, 1.5, both, F::Doubt),
+            ("left-lead", 4.0, left, 1.5, lead, F::Doubt),
+            ("left-critical", 4.0, left, 1.5, critical, F::Doubt),
+            ("stop-go", 4.0, stop, 23.0, cruising(), F::Droop),
+            ("stop-critical", 4.0, stop, 23.0, critical, F::Droop),
+            // before the doze: its thin line has sharper tips of its own
+            ("light-green", 4.0, light, 17.5, green, F::Droop),
+        ];
+        std::thread::scope(|scope| {
+            for (name, calm, held, secs, then, shape) in cases {
+                scope.spawn(move || {
+                    for dt in [1.0 / 60.0, 1.0 / 47.0] {
+                        let mut seen = Sweep::default();
+                        let mut peak = 0.0_f32;
+                        // up to where nothing changes, in larger steps
+                        let quiet = if secs > 5.0 { 13.5 } else { 0.0 };
+                        let frames = ((secs - quiet) / dt) as usize;
+                        let step = if secs > 5.0 { 24 } else { 2 };
+                        for stop in (0..=frames).step_by(step) {
+                            let mut player = crate::FacePlayer::new();
+                            for _ in 0..(calm / 0.05) as usize {
+                                player.step(0.05, &cruising());
+                            }
+                            for _ in 0..(quiet / 0.05) as usize {
+                                player.step(0.05, &held);
+                            }
+                            for frame in 0..stop {
+                                player.step(dt, &held);
+                                peak = peak.max(player.rig.v(shape).abs());
+                                if stop + step > frames {
+                                    seen.look(&mut player, || format!("{name} held {frame}"));
+                                }
+                            }
+                            for frame in 0..75 {
+                                player.step(dt, &then);
+                                seen.look(&mut player, || format!("{name} {stop}+{frame}"));
+                            }
+                        }
+                        println!("{name}: peak {peak} {seen:?}");
+                        assert!(peak > 0.98, "{name} {peak}");
+                        assert!(seen.crossed.is_empty(), "{:?}", &seen.crossed[..seen.crossed.len().min(8)]);
+                        assert!(seen.eyes > 1500 && seen.sharpest.0 < 90.0, "{name} {:?}", seen.sharpest);
+                    }
+                });
+            }
+            for next in [Scene::Cruise, Scene::Fcw, Scene::Lane] {
+                scope.spawn(move || {
+                let dt = 1.0 / 60.0;
+                let (mut seen, mut peak) = (Sweep::default(), 0.0_f32);
+                let frames = (crate::director::DriveBreakKind::Yawn.duration() / dt) as usize;
+                    for stop in (0..=frames).rev().step_by(4) {
+                        let mut player = crate::FacePlayer::new();
+                        let mut now = 0.0;
+                        let mut play = |out: &crate::director::Output, look: bool| {
+                            player.show_demo(now, out, Default::default(), out.t);
+                            now += dt;
+                            peak = peak.max(player.rig.v(F::Droop));
+                            if look {
+                                seen.look(&mut player, || format!("yawn {next:?} {stop} {now:.3}"));
+                            }
+                        };
+                        for i in 0..20 {
+                            play(&yawning(i as f32 * dt as f32, Scene::Cruise), false);
+                        }
+                        for i in 0..stop {
+                            play(&yawning(i as f32 * dt as f32, Scene::DriveBreak), stop == frames);
+                        }
+                        for i in 0..60 {
+                            play(&yawning(i as f32 * dt as f32, next), true);
+                        }
+                    }
+                println!("yawn {next:?}: peak {peak} {seen:?}");
+                assert!(peak > 0.98 && seen.crossed.is_empty(), "{peak} {:?}", &seen.crossed[..seen.crossed.len().min(8)]);
+                assert!(seen.eyes > 5000 && seen.sharpest.0 < 90.0, "{:?}", seen.sharpest);
+                });
+            }
+        });
+    }
+
+    /// The same thin line in a sigh, in the small yawn of calm driving and among the looks of a section.
+    #[test]
+    fn drawn_eyes_of_calm_driving_never_draw_a_wedge() {
+        use crate::{life::Gesture, rig::F, signals::Signals};
+        const DT: f64 = 1.0 / 60.0;
+        for gesture in [Gesture::Sigh, Gesture::Yawn] {
+            let (mut seen, mut peak) = (Sweep::default(), 0.0_f32);
+            let mut player = crate::FacePlayer::new();
+            for _ in 0..80 {
+                player.step(0.05, &cruising());
+            }
+            player.rig.life.pose(gesture, 0.0, 0.0);
+            for frame in 0..180 {
+                player.step(DT, &cruising());
+                peak = peak.max(player.rig.v(F::Droop));
+                seen.look(&mut player, || format!("{gesture:?} {frame}"));
+            }
+            println!("{gesture:?}: peak {peak} {seen:?}");
+            assert!(peak > 0.8 && player.rig.v(F::Droop).abs() < 0.01, "{gesture:?} {peak}");
+            assert!(seen.crossed.is_empty() && seen.sharpest.0 < 90.0, "{seen:?}");
+        }
+        let section = Signals { section_active: true, ..cruising() };
+        let (mut seen, mut peak) = (Sweep::default(), 0.0_f32);
+        let mut player = crate::FacePlayer::new();
+        for frame in 0..(90.0 / DT) as usize {
+            player.step(DT, &section);
+            let droop = player.rig.v(F::Droop);
+            peak = peak.max(droop);
+            if droop.abs() > 1e-4 {
+                seen.look(&mut player, || format!("section {frame}"));
+            }
+        }
+        println!("section: peak {peak} {seen:?}");
+        assert!(peak > 0.98 && seen.eyes > 500, "{peak} {}", seen.eyes);
+        assert!(seen.crossed.is_empty() && seen.sharpest.0 < 90.0, "{seen:?}");
+    }
+
+    #[cfg(feature = "raster")]
+    #[test]
+    #[ignore = "writes the drooping and the blind-spot eyes frame by frame to SKETCH_EXPORT_DIR"]
+    fn export_drawn_frames() {
+        use crate::{scene::Scene, signals::Signals};
+        let dir = std::env::var("SKETCH_EXPORT_DIR").expect("SKETCH_EXPORT_DIR");
+        const DT: f64 = 0.02;
+        let play = |name: &str, frames: usize, frame: &dyn Fn(&mut crate::FacePlayer, f64)| {
+            let mut player = crate::FacePlayer::new();
+            let mut raster = crate::raster::Raster::new(super::W as usize, super::H as usize);
+            for i in 0..200 {
+                frame(&mut player, (i as f64 - 200.0) * DT);
+            }
+            for i in 0..frames {
+                frame(&mut player, i as f64 * DT);
+                raster.px.fill([0.0, 0.0, 0.0, 1.0]);
+                player.render(&mut raster, FACE, false).expect("draw");
+                std::fs::write(format!("{dir}/{name}-{i:03}.png"), raster.png()).expect("write");
+            }
+        };
+        for (name, s) in [
+            ("left", Signals { left_blindspot: true, ..cruising() }),
+            ("right", Signals { right_blindspot: true, ..cruising() }),
+        ] {
+            play(name, 130, &|player, t| {
+                player.step(DT, &if (0.0..1.6).contains(&t) { s } else { cruising() });
+            });
+        }
+        // the last seconds before the droop, the droop, and the way into the doze
+        let mut player = crate::FacePlayer::new();
+        let mut raster = crate::raster::Raster::new(super::W as usize, super::H as usize);
+        let stop = Signals { standstill: true, v_ego: 0.0, ..cruising() };
+        for _ in 0..14 * 50 {
+            player.step(DT, &stop);
+        }
+        for i in 0..450 {
+            player.step(DT, &stop);
+            raster.px.fill([0.0, 0.0, 0.0, 1.0]);
+            player.render(&mut raster, FACE, false).expect("draw");
+            std::fs::write(format!("{dir}/stop-{i:03}.png"), raster.png()).expect("write");
+        }
+        play("yawn", 200, &|player, now| {
+            let (scene, t) = match now {
+                t if t < 0.0 => (Scene::Cruise, t + 4.0),
+                t if t < 3.4 => (Scene::DriveBreak, t),
+                t => (Scene::Cruise, t - 3.4),
+            };
+            player.show_demo(now, &yawning(t as f32, scene), Default::default(), t as f32);
         });
     }
 

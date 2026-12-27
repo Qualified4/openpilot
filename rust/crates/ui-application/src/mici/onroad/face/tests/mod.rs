@@ -2555,16 +2555,16 @@ fn sustained_blind_spot_owns_gaze_through_turns_side_changes_and_release() {
     let (mut d, mut now) = settled();
     let mut rig = Rig::new();
     for (left, right, want, secs) in [
-        (true, false, -30., 11.),
-        (false, true, 30., 11.),
+        (true, false, -16., 11.),
+        (false, true, 16., 11.),
         (true, true, 0., 1.5),
-        (true, false, -30., 1.5),
+        (true, false, -16., 1.5),
         (false, false, 0., 1.5),
     ] {
         let s = Signals {
             left_blindspot: left,
             right_blindspot: right,
-            steering_deg: if left || right { want * 6. } else { 0. },
+            steering_deg: if left || right { want * 11. } else { 0. },
             ..driving()
         };
         let prev = rig.v(F::Gx);
@@ -2579,6 +2579,8 @@ fn sustained_blind_spot_owns_gaze_through_turns_side_changes_and_release() {
             );
             let t = targets(o, &DAY);
             assert_eq!(t.face[F::Gx as usize], want);
+            // the eyes slide the rest of the way
+            assert_eq!(t.face[F::Sx as usize], want / 16. * 14.);
             rig.update(DT as f32, o.t, t);
             if i == 0 && prev != 0. {
                 assert!((rig.v(F::Gx) - prev).abs() < 15.);

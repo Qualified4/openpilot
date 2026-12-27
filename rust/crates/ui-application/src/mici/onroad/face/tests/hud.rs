@@ -32,7 +32,7 @@ const RECT: Rect = Rect {
     height: H,
 };
 /// Every demo button (the Carrot Web test checks `DemoAction::parse` against the page).
-const DEMOS: [&str; 116] = [
+const DEMOS: [&str; 117] = [
     "greet_morning",
     "greet_day",
     "greet_evening",
@@ -96,6 +96,7 @@ const DEMOS: [&str; 116] = [
     "egpu_off",
     "drive_stop",
     "stop_engage",
+    "stop_fed_up",
     "stop_doze",
     "touch_wake",
     "doze_go",
@@ -1189,8 +1190,19 @@ fn hud_demos_show_what_their_buttons_say() {
     }
     assert_eq!(at("pass_look", 1.0).2.pass.map(|p| p.dir), Some(-1));
     assert_eq!(at("pass_look", 3.4).2.pass.map(|p| p.dir), Some(1));
-    assert_eq!(at("bsd_left", 1.0).0.bsd, (true, false));
-    assert_eq!(at("bsd_right", 1.0).0.bsd, (false, true));
+    for (action, bsd, side) in [
+        ("bsd_left", (true, false), -1.0),
+        ("bsd_right", (false, true), 1.0),
+    ] {
+        let tg = at(action, 1.0).0;
+        assert_eq!(tg.bsd, bsd);
+        assert_eq!(tg.face[F::Doubt as usize], side, "{action}");
+        assert!(tg.face[F::Gx as usize] * side > 10.0, "{action}");
+    }
+    // plain eyes first, then the thin drooping line
+    assert_eq!(at("stop_fed_up", 0.5).0.face[F::Droop as usize], 0.0);
+    assert_eq!(at("stop_fed_up", 2.0).0.face[F::Droop as usize], 1.0);
+    assert_eq!(at("drive_yawn", 0.5).0.face[F::Droop as usize], 1.0);
     assert!(at("lead_close", 1.0).0.props[p::I_LEAD] > 0.0);
     assert_eq!(at("hands_warn", 3.0).0.yoke_level, 2);
     assert_eq!(at("eyes_warn", 4.0).0.caption.as_str(), "전방 주시");
