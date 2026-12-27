@@ -604,7 +604,7 @@ impl Widget for Home {
                 draw,
                 Point {
                     x,
-                    y: y + (FOOTER_HEIGHT - icon.height) * 0.5,
+                    y: y + ((FOOTER_HEIGHT - icon.height) * 0.5).round(),
                 },
                 1.0,
                 tint,

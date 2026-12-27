@@ -1,6 +1,7 @@
 //! The two commaai/openpilot icons_mici silhouettes, shared by the face and home.
 //! Alpha only, Lanczos resized to 39 px high from chestnut.png (d05f85ba6e53)
 //! and chestnut_orange.png (bf97a6738b29). No image decoder needed on WASM.
+//! Rows 30 to 33, the gap above the stand, are cleared: the resize left a faint line there.
 use super::{ease, lerp, Error, ImageDraw, Pen, Point, Rect, Rgb, BLOOM, PI};
 use crate::{
     canvas::{PixelBuffer, TextureResource},
@@ -323,6 +324,20 @@ mod tests {
 
     fn pixel(r: &Raster, x: usize, y: usize) -> [f32; 4] {
         r.px[y * r.w + x]
+    }
+
+    #[test]
+    fn the_gap_above_the_stand_is_empty() {
+        for error in [false, true] {
+            let (width, rgba) = pixels(error);
+            let row = |y: usize| {
+                let start = y * width as usize * 4;
+                // The error mark stands to the right of the 52 px card.
+                rgba[start..start + 52 * 4].iter().skip(3).step_by(4)
+            };
+            assert!((30..34).all(|y| row(y).all(|&a| a == 0)));
+            assert!(row(29).any(|&a| a == 255) && row(34).any(|&a| a >= 250));
+        }
     }
 
     #[test]

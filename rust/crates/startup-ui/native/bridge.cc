@@ -408,14 +408,13 @@ uint32_t Surface::pixel_texture(int32_t width, int32_t height, rust::Slice<const
   ::Image image{const_cast<uint8_t *>(rgba.data()), width, height, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
   auto value=LoadTextureFromImage(image);
   if (!value.id) throw std::runtime_error("RGBA texture upload failed");
+  SetTextureWrap(value, TEXTURE_WRAP_CLAMP);
   for (size_t index=0;index<textures.size();++index) if (!textures[index].id) {textures[index]=value;return index;}
   textures.push_back(value);
   return textures.size()-1;
 }
 void Surface::smooth_texture(uint32_t texture) {
-  const auto value = textures.at(texture);
-  SetTextureFilter(value, TEXTURE_FILTER_BILINEAR);
-  SetTextureWrap(value, TEXTURE_WRAP_CLAMP);
+  SetTextureFilter(textures.at(texture), TEXTURE_FILTER_BILINEAR);
 }
 void Surface::pixel_update(uint32_t index,rust::Slice<const uint8_t> rgba) {
   const auto value=textures.at(index);
