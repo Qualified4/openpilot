@@ -30,8 +30,7 @@ let uiWarmupTimer = null;
 let toolsLogHistoryClosing = false;
 
 function isToolsPortraitMode() {
-  if (window.CarrotLayout?.isWide?.()) return false;
-  return Boolean(window.matchMedia?.("(max-width: 640px), (aspect-ratio < 13/10) and (max-width: 639px), (aspect-ratio < 13/10) and (max-height: 649px)")?.matches);
+  return Boolean(window.matchMedia?.("(width < 850px)")?.matches);
 }
 
 function pushToolsLogHistoryState() {
@@ -159,7 +158,7 @@ function setToolsLogExpanded(expanded, options = {}) {
   const stack = page.querySelector(".tools-scroll-stack");
   if (expanded && !wasExpanded && stack) toolsUnderlyingScroll = stack.scrollTop;
   page.classList.toggle("tools-log-expanded", expanded);
-  document.getElementById("btnToolsNotifications")?.setAttribute("aria-expanded", String(expanded));
+  document.querySelectorAll("#btnToolsNotifications, .fold-bell").forEach((bell) => bell.setAttribute("aria-expanded", String(expanded)));
   const backdrop = document.getElementById("toolsNotificationsBackdrop");
   if (backdrop) backdrop.hidden = !expanded;
   document.getElementById("toolsOut")?.setAttribute("aria-expanded", expanded ? "true" : "false");
@@ -178,7 +177,7 @@ function setToolsLogExpanded(expanded, options = {}) {
       window.clearTimeout(toolsLogAttentionTimer);
       toolsLogAttentionTimer = null;
     }
-    window.CarrotToolsNotifications?.focusLatest?.({ expand: true, smoothOnce: true, stableDetail: true });
+    window.CarrotToolsNotifications?.focusLatest?.({ expand: false, smoothOnce: true });
   }
   if (!window.CarrotToolsNotifications?.render) {
     scrollToolsLogToBottom();
@@ -209,7 +208,6 @@ function renderToolsOut() {
     }, {
       onClear: clearToolsNotificationHistory,
       onClose: () => setToolsLogExpanded(false),
-      autoFocusLatest: true,
     });
   } else {
     out.textContent = currentText || historyText || " ";
@@ -1326,6 +1324,12 @@ function initToolsPage() {
       document.addEventListener("keydown", (event) => {
         if (event.key === "Escape") setToolsLogExpanded(false);
       });
+      // Capture phase: opening a row rebuilds the list and detaches the click target.
+      document.addEventListener("click", (event) => {
+        if (isToolsPortraitMode() || !document.getElementById("pageTools")?.classList.contains("tools-log-expanded")) return;
+        if (event.target.closest?.("#pageTools > .tools-console-dock, #btnToolsNotifications, .fold-bell, #toolsMeta")) return;
+        setToolsLogExpanded(false);
+      }, true);
     }
     renderToolsOut();
     refreshToolsNotificationJobs().catch(() => {});

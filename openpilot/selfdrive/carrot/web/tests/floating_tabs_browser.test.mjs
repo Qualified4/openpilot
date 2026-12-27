@@ -387,7 +387,7 @@ test("modal stacking, portrait backdrop, dock and both keyboard viewport modes",
   await settle(page);
   await page.evaluate(() => btnToolsNotifications.click());
   await settle(page);
-  assert.equal(await hidden(page), false);
+  assert.ok(await page.locator(bar).evaluate(el => el.inert), "the 820px sheet is modal like the phone sheet");
   assert.ok(await page.evaluate(() => document.querySelector(".tools-console-dock").getBoundingClientRect().bottom <= document.querySelector("nav.topbar").offsetTop));
   await shot(page, "820-dock");
   await page.evaluate(() => btnCloseToolsNotifications.click());

@@ -82,7 +82,7 @@ nav.topbar button.fold-bell { width: 44px; min-width: 44px; border: none; backgr
 #foldMenu { order: 1; }
 #foldMenu::before { content: "•••"; font-size: 15px; letter-spacing: 3px; }
 .fold-bell { position: relative; }
-body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; position: absolute; border-radius: 50%; width: 7px; height: 7px; top: 8px; right: 8px; background: var(--nordic-mark, var(--nordic-accent)); }
+body:has(#toolsUnreadCount:not([hidden])) :is(.fold-bell, #btnToolsNotifications)::after { content: ""; position: absolute; border-radius: 50%; width: 7px; height: 7px; top: 8px; right: 8px; background: var(--nordic-mark, var(--nordic-accent)); }
 #pageHome { width: 100%; max-width: 1600px; padding: 0 var(--fold-edge); }
 .fold-home, .fold-summary, .fold-device { display: grid; min-width: 0; gap: var(--fold-gap); }
 .fold-home-header, #pageTools .nordic-device-header, #carrotTabContent > .nordic-page-header {
@@ -457,17 +457,6 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
   #pageTools > .tools-scroll-stack {
     padding-bottom: var(--fold-scroll-end);
     scroll-padding-bottom: var(--fold-scroll-end);
-  }
-
-  @media (min-width: 640px) and (min-height: 650px), (min-aspect-ratio: 13/10) {
-    #pageTools.tools-log-expanded {
-      padding-bottom: var(--nordic-nav-height);
-      --tools-content-end-gap: var(--fold-end-gap);
-    }
-    #pageTools.tools-log-expanded > .tools-scroll-stack {
-      padding-bottom: var(--fold-end-gap);
-      scroll-padding-bottom: var(--fold-end-gap);
-    }
   }
 
   html[data-theme="dark"] {

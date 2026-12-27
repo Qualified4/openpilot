@@ -1093,7 +1093,6 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
 #btnToolsNotifications, #btnCloseToolsNotifications, #appDialogClose, #btnCloseModelLibrary,
 #pageLogs :is(.dashcam-menu-btn, .logs-menu-btn) { min-width: 44px; min-height: 44px; }
 #btnToolsNotifications { display: inline-flex; align-items: center; gap: 8px; }
-#toolsUnreadCount { background: var(--nordic-tint); border-radius: 8px; padding: 4px 8px; }
 
 .hybrid-switch-status { color: var(--nordic-secondary); font-size: .85em; }
 #nordicMaster [role="switch"] { min-height: 56px; }
@@ -1122,22 +1121,7 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
 
 @media (min-width: 640px), (min-aspect-ratio: 13/10) {
   @media (min-aspect-ratio: 13/10), (horizontal-viewport-segments: 2), (vertical-viewport-segments: 2), (min-height: 650px) {
-    #pageTools:not(.tools-log-expanded) > .tools-console-dock { display: none; }
     #pageTools { grid-template-columns: minmax(0, 1fr); }
-
-    @media (width < 1280px) {
-      #pageTools.tools-log-expanded {
-        grid-template-rows: auto auto minmax(0, 1fr) minmax(0, min(32dvh, 280px));
-        row-gap: 8px;
-        padding-bottom: var(--tools-page-gutter-block);
-      }
-
-      #pageTools > .tools-console-dock {
-        grid-area: 4 / 1;
-        max-height: none;
-        margin: 0;
-      }
-    }
   }
 }
 
@@ -1147,21 +1131,10 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
     margin-inline: auto;
   }
 
-  #pageTools.tools-log-expanded { max-width: 1440px; }
-
   #pageSetting #settingScreenHost {
     grid-template-columns: 344px minmax(0, 1fr);
   }
 
-}
-
-@media (min-width: 1280px) {
-  #pageTools.tools-log-expanded {
-    /* Let the dock grow once the cards have 920px. */
-    grid-template-columns: minmax(0, 1fr) clamp(312px, 100vw - 968px, 344px);
-    column-gap: 16px;
-    padding-inline: 16px;
-  }
 }
 
 .nordic-update-actions #btnGitPull.has-updates #gitPullBadge { display: none; }
@@ -1236,12 +1209,6 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
 #pageSetting .settingTop:has(.nordic-favorite) .setting-title-row { min-height: 44px; align-items: center; }
 #appCarPickerDismiss { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 
-
-@media (min-width: 1280px) {
-  #pageTools.tools-log-expanded .nordic-device-header {
-    margin-inline-start: calc((min(100vw, 1440px) - 1080px) / 2 + var(--tools-page-gutter-inline) - 16px);
-  }
-}
 
 /* Keep everyday device actions visible above maintenance and settings. */
 .device-shortcuts {

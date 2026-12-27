@@ -32,7 +32,6 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
   let lastPublishedUnreadCount = 0;
   const detailScrollState = new Map();
   let lastRenderSignature = "";
-  let lastAutoFocusedEntryId = "";
   const acknowledgedUpdateIds = loadAcknowledgedUpdateIds();
 
   function uiText(key, fallback, vars = null) {
@@ -91,8 +90,8 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
   }
 
   function getMode() {
-    if (global.CarrotLayout?.isWide?.()) return MODE.LANDSCAPE;
-    return global.matchMedia?.("(max-width: 640px), (aspect-ratio < 13/10) and (max-width: 639px), (aspect-ratio < 13/10) and (max-height: 649px)")?.matches ? MODE.PORTRAIT : MODE.LANDSCAPE;
+    // Sheet below the desktop top bar's breakpoint, popover above it.
+    return global.matchMedia?.("(width < 850px)")?.matches ? MODE.PORTRAIT : MODE.LANDSCAPE;
   }
 
   function syncHostMode(out, mode = getMode()) {
@@ -764,13 +763,22 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     clearButton.type = "button";
     clearButton.className = "btn tools-console-log__clearBtn";
     clearButton.textContent = uiText("tools_notifications_clear", "Clear");
-    clearButton.disabled = !model.hasHistory;
     clearButton.addEventListener("click", (event) => {
       event.stopPropagation();
       activeNotificationId = "";
       context.options.onClear?.();
     });
     return clearButton;
+  }
+
+  // With no entries there is nothing to read or clear, so both actions go away.
+  function syncHeaderActions(root, model) {
+    const read = root.querySelector(".tools-notification-read");
+    const clear = root.querySelector(".tools-console-log__clearBtn");
+    if (!read || !clear) return;
+    read.hidden = clear.hidden = !model.entries.length;
+    read.disabled = !model.entries.some((entry) => entry.highlight);
+    clear.disabled = !model.hasHistory;
   }
 
   function renderHeader(context) {
@@ -789,7 +797,6 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     read.type = "button";
     read.className = "btn tools-notification-read";
     read.textContent = uiText("tools_notifications_mark_read", "Mark read");
-    read.disabled = !context.model.entries.some(entry => entry.highlight);
     read.addEventListener("click", () => {
       for (const entry of context.model.entries) acknowledgeUpdateEntry(entry, findCardById(getLogScroller(lastHost), entry.id));
       render(lastHost, lastState, lastOptions);
@@ -798,10 +805,12 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     close.type = "button";
     close.id = "btnCloseToolsNotifications";
     close.className = "btn";
-    close.textContent = uiText("close", "Close");
+    close.setAttribute("aria-label", uiText("hybrid_search_close", "Close"));
+    close.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
     close.addEventListener("click", () => context.options.onClose?.());
     actions.append(read, renderClearButton(context.model, context), close);
     header.appendChild(actions);
+    syncHeaderActions(header, context.model);
     return header;
   }
 
@@ -928,9 +937,6 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
   }
 
   function getLogScroller(out) {
-    if (!out) return null;
-    const mode = out.dataset.toolsNotificationMode || getMode();
-    if (mode === MODE.PORTRAIT) return out;
     return out?.querySelector?.(".tools-console-log__body") || out || null;
   }
 
@@ -959,14 +965,6 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
         hasTime: Number(entry.timestamp || 0) > 0,
       })),
     });
-  }
-
-  function isRunningEntry(entry) {
-    return String(entry?.status || "") === "running";
-  }
-
-  function canAutoFocusEntry(entry) {
-    return Boolean(entry) && !isRunningEntry(entry);
   }
 
   function currentCards(out) {
@@ -1117,9 +1115,7 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
 
   function patchExistingCards(out, model, context) {
     currentCards(out).forEach((card, index) => patchCard(card, model.entries[index], context));
-    out.querySelectorAll(".tools-console-log__clearBtn").forEach((button) => {
-      button.disabled = !model.hasHistory;
-    });
+    syncHeaderActions(out, model);
   }
 
   function updateRelativeTimeLabels(out, entries) {
@@ -1518,8 +1514,8 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
   function render(out, state = {}, options = {}, renderOptions = {}) {
     if (!out) return;
     bindModeSync();
-    let interactionFocus = pendingEntryFocus;
-    let scrollAnchor = renderOptions.preserveScroll === false || interactionFocus ? null : captureScrollAnchor(out);
+    const interactionFocus = pendingEntryFocus;
+    const scrollAnchor = renderOptions.preserveScroll === false || interactionFocus ? null : captureScrollAnchor(out);
     const mode = getMode();
     const model = buildModel(state);
     const dock = out.closest?.(".tools-console-dock");
@@ -1536,14 +1532,6 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     }
 
     normalizeActiveEntry(model);
-    const autoFocusLatest = options.autoFocusLatest === true && !renderOptions.skipAutoFocusLatest;
-    const latest = autoFocusLatest ? latestEntry(model) : null;
-    if (canAutoFocusEntry(latest) && latest.id !== lastAutoFocusedEntryId) {
-      lastAutoFocusedEntryId = latest.id;
-      focusEntry(out, latest.id, { expand: true, smoothOnce: true, stableDetail: true });
-      interactionFocus = pendingEntryFocus;
-      scrollAnchor = null;
-    }
     const signature = renderSignature(model, mode);
     const context = { out, mode, model, options };
 
@@ -1632,7 +1620,6 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     render,
     resetDetail() {
       activeNotificationId = "";
-      lastAutoFocusedEntryId = "";
       detailScrollState.clear();
     },
     focusLatest(options = {}) {

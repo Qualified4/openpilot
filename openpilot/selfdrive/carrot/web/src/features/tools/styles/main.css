@@ -200,65 +200,6 @@
   visibility: hidden;
 }
 
-/* Tools notifications: shared dock and landscape log panel baseline. */
-.tools-console-dock {
-  position: absolute;
-  left: var(--tools-page-gutter-inline);
-  right: var(--tools-page-gutter-inline);
-  top: calc(var(--tools-page-gutter-block) + 38px);
-  bottom: auto;
-  width: auto;
-  margin: 0;
-  padding: 0;
-  z-index: 120;
-  flex: none;
-  background: transparent;
-  border-top: 0;
-  overflow: visible;
-  box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(-14px) scale(.985);
-  transform-origin: top center;
-  transition: opacity 190ms ease, transform 230ms cubic-bezier(.2, 0, 0, 1);
-}
-
-.page--tools.tools-log-expanded .tools-console-dock {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateY(0) scale(1);
-}
-
-.page--tools.page-transitioning .tools-console-shell,
-.page--tools.page-transitioning .tools-console-log {
-  transition: none;
-  animation: none;
-}
-
-.tools-console-dock::before,
-.tools-console-dock::after {
-  display: none;
-}
-
-.tools-console-shell {
-  display: flex;
-  flex-direction: column;
-  height: auto;
-  min-height: 0;
-  max-height: none;
-  padding: 0;
-  border: 1px solid var(--nordic-card-border, color-mix(in srgb, var(--md-outline-var) 46%, transparent));
-  border-radius: 18px;
-  background: var(--tools-console-bg);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  overflow: hidden;
-  box-shadow: var(--nordic-card-shadow, var(--shadow-1));
-  transition: max-height 220ms cubic-bezier(.2, 0, 0, 1);
-}
-
 .tools-console-meta {
   display: none;
 }
@@ -359,193 +300,12 @@
   padding-inline: var(--tools-page-gutter-inline);
 }
 
-.tools-console-log {
-  display: block;
-  flex: none;
-  height: auto;
-  min-height: 62px;
-  max-height: min(38dvh, 260px);
-  margin: 0;
-  padding: 10px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--md-on-surface);
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 1.35;
-  white-space: normal;
-  word-break: break-word;
-  overflow: auto;
-  box-sizing: border-box;
-  box-shadow: none;
-  cursor: default;
-  transition:
-    max-height 240ms cubic-bezier(.2, 0, 0, 1),
-    color 180ms ease,
-    background 180ms ease;
-}
-
-.page--tools.tools-log-attention .tools-console-log,
-.page--tools.tools-log-expanded .tools-console-log {
-  background: transparent;
-  color: color-mix(in srgb, var(--md-on-surface) 92%, var(--md-on-surface-var));
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .tools-console-shell,
-  .tools-console-log {
-    animation: none;
-    transition: none;
-  }
-
-}
-
-.page--tools.tools-log-expanded .tools-console-log {
-  max-height: min(58dvh, 460px);
-}
-
-/* Tools notifications: shared card primitives. */
-.tools-console-log__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin: 0 2px 8px;
-  color: var(--md-on-surface);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 800;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.tools-console-log__headerTitle {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tools-console-log__headerActions {
-  flex: 0 1 auto;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 4px;
-}
-
-.tools-console-log__body {
-  display: block;
-  min-height: 0;
-  box-sizing: border-box;
-}
-
-.tools-console-log__history,
-.tools-console-log__current {
-  display: block;
-  white-space: pre-wrap;
-}
-
-.tools-console-log__card {
-  position: relative;
-  display: block;
-  appearance: none;
-  -webkit-appearance: none;
-  width: 100%;
-  min-height: 58px;
-  margin: 0 0 8px;
-  padding: 14px 4px 14px 8px;
-  border: 1px solid var(--md-stroke-soft);
-  border-radius: 8px;
-  background: var(--md-surface-cont);
-  color: inherit;
-  box-shadow: var(--nordic-card-shadow, var(--shadow-1));
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background var(--motion-base) var(--ease-standard),
-    box-shadow var(--motion-base) var(--ease-standard),
-    opacity var(--motion-base) var(--ease-standard);
-}
-
-.tools-console-log__card::after {
-  display: none;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .tools-console-log__card:hover {
-    background: var(--md-surface-cont-h);
-  }
-}
-
-.tools-console-log__card:active {
-  transform: none;
-}
-
-.tools-console-log__body > .tools-console-log__card:last-child {
-  margin-bottom: 0;
-}
-
-/* Unread indicator: single leading dot (M3 unread signal). */
-.tools-console-log__card.is-unread-update .tools-console-log__cardTitle::before {
-  content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 8px;
-  border-radius: 999px;
-  background: var(--nordic-mark, var(--md-primary));
-  vertical-align: middle;
-  transform: translateY(-1px);
-  transition: opacity var(--motion-base) var(--ease-emphasized);
-}
-
-.tools-console-log__card.is-update-read .tools-console-log__cardTitle::before {
-  opacity: 0;
-}
-
 .tools-console-log__card.is-git-update .tools-console-log__cardBody {
   white-space: pre-wrap;
 }
 
 .tools-console-log__card.is-collapsing {
   pointer-events: none;
-}
-
-.tools-console-log__cardHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-  margin: 0 0 4px;
-}
-
-.tools-console-log__cardTitle {
-  display: block;
-  min-width: 0;
-  margin: 0;
-  color: var(--md-on-surface);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 800;
-  line-height: 1.25;
-  white-space: normal;
-}
-
-.tools-console-log__cardTime {
-  flex: 0 0 auto;
-  max-width: 42%;
-  overflow: hidden;
-  color: color-mix(in srgb, var(--md-primary) 58%, var(--md-on-surface-var));
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* Job state mark: ring while running, check when done, error mark on failure. */
@@ -627,23 +387,6 @@
 .tools-console-log__progressPercent {
   font-variant-numeric: tabular-nums;
   font-weight: 700;
-}
-
-.tools-console-log__cardBody {
-  display: block;
-  color: inherit;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-}
-
-.tools-console-log__cardBody--update {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  font-family: inherit;
-  white-space: normal;
 }
 
 .tools-console-log__updateLabel {
@@ -779,39 +522,12 @@
   white-space: pre-wrap;
 }
 
-.tools-console-log__empty {
-  display: block;
-  margin: 12px 0;
-  padding: 14px 4px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--md-on-surface-var);
-  font-size: 13px;
-  line-height: 1.35;
-  text-align: center;
-  opacity: .82;
-}
-
-.tools-console-log__footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 12px;
-}
-
-.tools-console-log__history {
-  color: var(--md-on-surface-var);
-}
-
-
 .tools-console-log.is-clearing .tools-console-log__card {
   opacity: 0;
   transform: translateY(-8px) scale(.985);
 }
 
-/* Tools notifications: landscape keeps commands left and the log dock right. */
+/* Wide layout: the page scrolls inside its own pane. */
 @media (min-aspect-ratio: 13/10), (horizontal-viewport-segments: 2), (vertical-viewport-segments: 2), (min-width: 640px) and (min-height: 650px) {
   .page--tools {
     --tools-detail-duration: 340ms;
@@ -824,9 +540,8 @@
     --tools-console-log-pad-bottom: 14px;
     --tools-console-inline: 16px;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) clamp(340px, 32vw, 460px);
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
-    column-gap: 20px;
     align-items: stretch;
     height: var(--tools-page-height);
     min-height: 0;
@@ -846,146 +561,6 @@
     overflow-y: auto;
     padding-bottom: var(--tools-content-end-gap);
     scroll-padding-bottom: var(--tools-content-end-gap);
-  }
-
-  .page--tools > .tools-console-dock {
-    position: relative;
-    left: auto;
-    right: auto;
-    top: auto;
-    bottom: auto;
-    grid-column: 2;
-    grid-row: 1;
-    width: auto;
-    min-height: 0;
-    max-height: calc(100% - var(--tools-page-gutter-block));
-    margin-bottom: var(--tools-page-gutter-block);
-    padding: 0;
-    display: flex;
-    align-self: stretch;
-    opacity: 1;
-    pointer-events: auto;
-    transform: none;
-  }
-
-  .page--tools > .tools-console-dock::before,
-  .page--tools > .tools-console-dock::after {
-    display: none;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-shell {
-    flex: 1 1 auto;
-    height: 100%;
-    min-height: 0;
-    max-height: 100%;
-    border: 1px solid var(--nordic-card-border, color-mix(in srgb, var(--md-outline-var) 34%, transparent));
-    border-radius: 16px;
-    background: var(--tools-console-bg);
-    box-shadow: var(--nordic-card-shadow, var(--shadow-1));
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log {
-    flex: 1 1 auto;
-    display: flex;
-    flex-direction: column;
-    height: auto;
-    min-height: 0;
-    max-height: none;
-    padding: 14px 12px 12px;
-    overflow: hidden;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log__header {
-    flex: 0 0 auto;
-    margin: 0 0 8px;
-    padding: 0 4px 10px 8px;
-    border-bottom: 1px solid color-mix(in srgb, var(--md-outline-var) 24%, transparent);
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log__body {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow: auto;
-    overflow-anchor: none;
-    overscroll-behavior: contain;
-    padding: 0 0 16px;
-    scroll-padding-bottom: 20px;
-    scrollbar-gutter: stable;
-    scrollbar-width: thin;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log__card {
-    padding: 13px 4px 13px 8px;
-    transition:
-      background var(--motion-base) var(--ease-standard),
-      box-shadow var(--motion-base) var(--ease-standard),
-      color var(--motion-base) var(--ease-standard),
-      opacity var(--motion-base) var(--ease-standard);
-  }
-
-  @media (hover: hover) and (pointer: fine) {
-    .page--tools > .tools-console-dock .tools-console-log__card:hover {
-      background: var(--md-surface-cont-h);
-    }
-  }
-
-  /* Unread emphasis handled by leading dot on cardTitle. */
-
-  .page--tools > .tools-console-dock .tools-console-log__cardHead {
-    margin-bottom: 3px;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log__cardTitle {
-    font-size: 13px;
-    font-weight: 800;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log__cardTime {
-    color: color-mix(in srgb, var(--md-primary) 62%, var(--md-on-surface-var));
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log__cardBody {
-    color: color-mix(in srgb, var(--md-on-surface-var) 86%, var(--md-on-surface));
-    font-family: inherit;
-    font-size: 12px;
-    line-height: 1.35;
-    white-space: normal;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log__cardBody--update {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log__card.is-git-update .tools-console-log__cardBody {
-    line-height: 1.42;
-    white-space: pre-wrap;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log__card.is-git-update .tools-console-log__cardBody--update {
-    -webkit-line-clamp: unset;
-    white-space: normal;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log__detail {
-    width: 100%;
-    max-height: min(32dvh, 240px);
-    overflow: auto;
-    overflow-anchor: none;
-    scrollbar-width: thin;
-    border: 0;
-    font-size: 12px;
-    line-height: 1.48;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log__empty {
-    margin: 6px 0 0;
-    padding: 18px 4px;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    text-align: center;
   }
 
   .page--tools .section {
@@ -1020,222 +595,6 @@
     width: 32px;
     margin-block: -6px;
   }
-
-  .tools-console-log {
-    padding-right: max(var(--tools-console-inline), 14px);
-  }
-
-  .tools-console-log__history,
-  .tools-console-log__current {
-    font-size: 14px;
-    line-height: 1.55;
-  }
-}
-
-/* Tools notifications: portrait becomes a page-contained notification center. */
-@media (aspect-ratio < 13/10) and (max-width: 639px), (aspect-ratio < 13/10) and (max-height: 649px) {
-  .page--tools {
-    --tools-notifications-top: calc(env(safe-area-inset-top, 0px) + var(--tools-page-gutter-block) + 56px);
-    --tools-detail-duration: 360ms;
-    --tools-log-scroll-gap: 6px;
-    --tools-detail-scroll-gap: 10px;
-  }
-
-  .page--tools > .tools-console-dock {
-    position: fixed;
-    top: var(--tools-notifications-top);
-    left: 0;
-    right: 0;
-    height: min(72dvh, 620px);
-    max-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-nav-height) - var(--tools-notifications-top));
-    display: flex;
-    flex-direction: column;
-    padding: calc(env(safe-area-inset-top, 0px) + 12px) var(--tools-page-gutter-inline) max(var(--tools-page-gutter-block), 10px);
-    z-index: 2200;
-    background: var(--tools-console-bg);
-    overflow: hidden;
-    /* Parked above the viewport; a shadow here would bleed onto the page top. */
-    box-shadow: none;
-    -webkit-backdrop-filter: blur(8px) saturate(1.02);
-    backdrop-filter: blur(8px) saturate(1.02);
-    opacity: 1;
-    pointer-events: none;
-    touch-action: none;
-    transform: translateY(calc(-100% - var(--tools-notifications-top)));
-    transition: transform 250ms cubic-bezier(.2, 0, 0, 1);
-  }
-
-  .page--tools.tools-log-expanded > .tools-console-dock.tools-notifications--portrait {
-    pointer-events: auto;
-    box-shadow: var(--shadow-1);
-    transform: translateY(0);
-  }
-
-  .page--tools > .tools-console-dock.tools-notifications--portrait.is-dragging {
-    pointer-events: auto;
-    transition: none;
-    transform: translateY(calc(-100% - var(--tools-notifications-top) + var(--tools-notification-drag-y, 0px)));
-  }
-
-  .page--tools.tools-log-expanded > .tools-console-dock.tools-notifications--portrait.is-dragging {
-    transform: translateY(var(--tools-notification-drag-y, 0px));
-  }
-
-  .page--tools > .tools-console-dock.tools-notifications--portrait::after {
-    content: "";
-    display: block;
-    position: absolute;
-    left: 50%;
-    bottom: max(14px, calc(env(safe-area-inset-bottom, 0px) + 6px));
-    width: 58px;
-    height: 5px;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--md-on-surface) 42%, transparent);
-    opacity: .74;
-    transform: translateX(-50%);
-    pointer-events: none;
-    z-index: 3;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-shell {
-    flex: 1;
-    min-height: 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-    overflow: hidden;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log {
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-    min-height: 0;
-    max-height: none;
-    padding: clamp(22px, 7dvh, 58px) var(--tools-log-scroll-gap) 0;
-    overflow: auto;
-    overflow-anchor: none;
-    overscroll-behavior: contain;
-    touch-action: pan-y;
-    -webkit-user-select: none;
-    user-select: none;
-    scroll-padding-top: clamp(22px, 7dvh, 58px);
-    scroll-padding-bottom: 132px;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log__body {
-    flex: 0 0 auto;
-    min-height: 0;
-    overflow: visible;
-    padding-bottom: 0;
-  }
-
-  .page--tools > .tools-console-dock .tools-console-log__detail {
-    -webkit-user-select: text;
-    user-select: text;
-  }
-
-  .tools-console-log__header {
-    margin: 0 4px 12px;
-    font-size: 15px;
-    font-weight: 900;
-  }
-
-  .tools-console-log__card {
-    min-height: 62px;
-    padding: 15px 6px 15px 10px;
-  }
-
-  /* Unread emphasis handled by leading dot on cardTitle. */
-
-  .tools-console-log__detailWrap {
-    transform: translateY(-8px);
-  }
-
-  .tools-console-log__card.is-expanded .tools-console-log__detailWrap {
-    animation-duration: var(--tools-detail-duration);
-  }
-
-  .tools-console-log__cardTitle {
-    font-size: 14px;
-  }
-
-  .tools-console-log__cardBody {
-    display: -webkit-box;
-    overflow: hidden;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    font-size: 12px;
-  }
-
-  .tools-console-log__cardBody--update {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-    overflow: visible;
-    -webkit-line-clamp: unset;
-  }
-
-  .tools-console-log__card.is-git-update .tools-console-log__cardBody {
-    line-height: 1.42;
-    -webkit-line-clamp: 3;
-    white-space: pre-wrap;
-  }
-
-  .tools-console-log__card.is-git-update .tools-console-log__cardBody--update {
-    -webkit-line-clamp: unset;
-    white-space: normal;
-  }
-
-  .tools-console-log__card.is-expanded .tools-console-log__cardBody {
-    display: block;
-    overflow: visible;
-    -webkit-line-clamp: unset;
-  }
-
-  .tools-console-log__card.is-expanded .tools-console-log__cardBody--update {
-    display: flex;
-  }
-
-  .tools-console-log__detail {
-    width: 100%;
-    max-height: min(44dvh, 360px);
-    overflow: auto;
-    overflow-anchor: none;
-    scrollbar-width: thin;
-    border: 0;
-  }
-
-  .tools-console-log__empty {
-    margin: 12px 0;
-    padding: 18px 4px;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    text-align: center;
-  }
-
-  .tools-console-log__footer {
-    position: relative;
-    bottom: auto;
-    flex: 0 0 auto;
-    margin-top: auto;
-    min-height: 104px;
-    padding: 18px 6px max(32px, calc(env(safe-area-inset-bottom, 0px) + 10px));
-    align-items: flex-start;
-    justify-content: flex-end;
-    touch-action: none;
-    cursor: grab;
-  }
-
-  .tools-console-log__footer::after {
-    display: none;
-  }
-
-  .tools-console-log__footer:active {
-    cursor: grabbing;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1252,19 +611,194 @@
 }
 
 
-.tools-console-log__header { position: sticky; top: 0; z-index: 2; background: var(--tools-console-bg); }
+/* Notification panel. A sheet under the page header; from 850px a popover under
+   the top bar's bell. Both float over the page and never change its layout. */
+.page--tools {
+  --tools-detail-duration: 320ms;
+  --tools-notifications-top: calc(env(safe-area-inset-top, 0px) + 72px);
+}
+.tools-console-dock {
+  position: fixed;
+  inset: var(--tools-notifications-top) 0 auto;
+  z-index: 2200;
+  display: flex;
+  flex-direction: column;
+  max-height: min(72dvh, 620px, calc(var(--app-vv-height, 100dvh) - var(--nordic-nav-height) - var(--tools-notifications-top) - 12px));
+  overflow: hidden;
+  box-sizing: border-box;
+  border-radius: 0 0 20px 20px;
+  background: var(--nordic-surface);
+  color: var(--nordic-text);
+  touch-action: none;
+  /* Hidden, not parked off screen: a closed panel paints nothing. */
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-16px);
+  transition: opacity 180ms ease, transform 220ms cubic-bezier(.2, 0, 0, 1), visibility 0s 220ms;
+}
+.page--tools.tools-log-expanded > .tools-console-dock,
+.tools-console-dock.is-dragging {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  box-shadow: var(--popup-shadow);
+  transform: none;
+  transition-delay: 0s;
+}
+.page--tools > .tools-console-dock.is-dragging {
+  transition: none;
+  transform: translateY(calc(-100% - var(--tools-notifications-top) + var(--tools-notification-drag-y, 0px)));
+}
+.page--tools.tools-log-expanded > .tools-console-dock.is-dragging { transform: translateY(var(--tools-notification-drag-y, 0px)); }
+.tools-notifications--portrait.tools-console-dock::after {
+  content: "";
+  flex: none;
+  width: 40px;
+  height: 4px;
+  margin: 8px auto 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--nordic-text) 22%, transparent);
+}
+.tools-console-shell, .tools-console-log {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: normal;
+  overflow: hidden;
+}
+
+.tools-console-log__header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 20px;
+  border-bottom: 1px solid var(--nordic-line);
+  white-space: nowrap;
+}
+.tools-console-log__headerTitle { font-size: 16px; font-weight: 700; letter-spacing: -.02em; }
+.tools-console-log__headerActions { display: flex; align-items: center; }
 #pageTools .tools-console-log__headerActions > button {
   display: inline-grid;
   place-items: center;
   min-width: 44px;
   height: 44px;
-  padding: 0 8px;
-  border-radius: 8px;
-  font: inherit;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  box-shadow: none;
+  color: var(--nordic-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
   white-space: nowrap;
 }
+#pageTools .tools-console-log__headerActions > button[hidden] { display: none; }
+#pageTools .tools-console-log__headerActions > button:disabled { opacity: .45; cursor: default; }
+#pageTools .tools-console-log__headerActions > #btnCloseToolsNotifications { padding: 0; color: var(--nordic-text); }
+#btnCloseToolsNotifications svg { width: 20px; height: 20px; }
+@media (hover: hover) and (pointer: fine) {
+  #pageTools .tools-console-log__headerActions > button:not(:disabled):hover { background: var(--nordic-raised); color: var(--nordic-text); }
+  .tools-console-log__card:hover { background: color-mix(in srgb, var(--nordic-raised) 60%, transparent); }
+}
+
+.tools-console-log__body {
+  display: block;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  touch-action: pan-y;
+}
+.tools-console-log__card {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  padding: 14px 20px 14px 24px;
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--motion-base) var(--ease-standard), opacity var(--motion-base) var(--ease-standard);
+}
+.tools-console-log__card + .tools-console-log__card::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 24px;
+  height: 1px;
+  background: var(--nordic-line);
+}
+/* Unread: one dot in the leading gutter, so text does not shift when read. */
+.tools-console-log__card::before {
+  content: "";
+  position: absolute;
+  top: 21px;
+  left: 10px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--nordic-mark, var(--nordic-accent));
+  opacity: 0;
+  transition: opacity var(--motion-base) var(--ease-emphasized);
+}
+.tools-console-log__card.is-unread-update::before { opacity: 1; }
+.tools-console-log__cardHead { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0 0 4px; }
+.tools-console-log__cardTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--nordic-text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tools-console-log__cardTime { flex: none; color: var(--nordic-muted); font-size: 12px; line-height: 20px; white-space: nowrap; }
+.tools-console-log__cardBody {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--nordic-secondary);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.tools-console-log__card .tools-console-log__cardBody--update { display: flex; flex-direction: column; gap: 6px; white-space: normal; }
+.tools-console-log__card.is-expanded .tools-console-log__cardBody:not(.tools-console-log__cardBody--update) { display: block; }
+
+.tools-console-log__empty {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 40px 20px 44px;
+  color: var(--nordic-secondary);
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: center;
+}
+.tools-console-log__empty::before {
+  content: "";
+  width: 32px;
+  height: 32px;
+  background: var(--nordic-muted);
+  mask: var(--fold-bell) center / contain no-repeat;
+  opacity: .55;
+}
+
 #toolsNotificationsBackdrop { display: none; }
-@media (width < 768px) {
+@media (width < 850px) {
   #toolsNotificationsBackdrop:not([hidden]):has(+ .tools-notifications--portrait) {
     display: block;
     position: fixed;
@@ -1273,12 +807,17 @@
     border: 0;
     background: var(--popup-backdrop);
   }
-  .page--tools > .tools-console-dock.tools-notifications--portrait:is([data-notification-count="0"], [data-notification-count="1"], [data-notification-count="2"]) {
-    height: auto;
-    max-height: min(72dvh, 620px, calc(var(--app-vv-height, 100dvh) - var(--nordic-nav-height) - var(--tools-notifications-top)));
+}
+@media (width >= 850px) {
+  .tools-console-dock {
+    inset: calc(var(--nordic-nav-height) + 8px) max(20px, (100% - 1552px) / 2) auto auto;
+    width: 360px;
+    max-height: min(520px, 70vh);
+    border: 1px solid var(--nordic-line);
+    border-radius: 18px;
+    transform: translateY(-8px);
   }
-  .page--tools > .tools-notifications--portrait .tools-console-log {
-    padding-block: 4px 28px;
-    scroll-padding-top: 48px;
-  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tools-console-dock { transition: none; }
 }

@@ -361,14 +361,16 @@ html[data-theme="light"] {
 #pageSetting:not(.setting-layout-split) #settingScreenItems > .nordic-page-header { min-height: 72px; margin: 0; gap: 4px; }
 #pageSetting #carrotTabContent > .nordic-page-header .v2-title { margin: 0; }
 #btnToolsNotifications { justify-content: center; }
-#btnToolsNotifications:has(#toolsUnreadCount[hidden]) { gap: 0; }
+/* The bell shows a dot; the count stays for screen readers. */
+#btnToolsNotifications { position: relative; gap: 0; }
+#toolsUnreadCount { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
 .fold-services .fold-vpn svg { width: 21px; }
 #pageSetting #btnSettingFabProfileAdd { background: var(--nordic-surface); }
 #pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments.setting-segments { gap: 0; padding: 0; overflow: hidden; border-color: transparent; border-radius: 14px; background: var(--nordic-raised); }
 #pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments .setting-segment { min-width: 52px; min-height: 44px; border-color: transparent; border-radius: 14px; }
 /* Paint gradients under the transparent border, or their first row repeats there. */
 #nordicHero, :is(#pageHome, #pageTools) .fold-hardware.fold-hardware, #foldDistance, #pageSetting .setting-screen-items--detail .setting { background-origin: border-box; }
-.app-dialog__actions :is(.btn, .smallBtn), #pageLogs .dashcam-selection-row :is(.smallBtn, .btn), #pageTools .tools-console-log__header .btn { border-color: transparent; border-radius: 22px; }
+.app-dialog__actions :is(.btn, .smallBtn), #pageLogs .dashcam-selection-row :is(.smallBtn, .btn) { border-color: transparent; border-radius: 22px; }
 .app-dialog__actions :is(.btn, .smallBtn) { padding-inline: 20px; }
 #appDialog .app-dialog__actions :disabled { border-color: transparent; box-shadow: none; }
 @media (width < 768px) {
@@ -376,7 +378,3 @@ html[data-theme="light"] {
   #pageLogs .hybrid-records .hybrid-record-detail :is(.dashcam-route-card, #dashcamDetailCard).dashcam-route-card { border-radius: var(--inset-radius); }
 }
 #pageLogs .hybrid-record-detail :is(.dashcam-route-card, #dashcamDetailCard) { border-bottom: 0; }
-@media (min-width: 850px) {
-  #pageTools.tools-log-expanded { padding-inline: var(--fold-edge); }
-  #pageTools.tools-log-expanded .nordic-device-header { margin-inline-start: 0; }
-}

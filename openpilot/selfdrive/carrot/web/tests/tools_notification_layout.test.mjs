@@ -20,3 +20,10 @@ test("mobile content and the notification backdrop extend behind the floating ta
   assert.match(nordic, /#pageTools \{\s*--tools-page-height: var\(--page-shell-height\)/);
   assert.match(tools, /#toolsNotificationsBackdrop:not\(\[hidden\]\):has\(\+ \.tools-notifications--portrait\) \{[^}]*inset: var\(--tools-notifications-top\) 0 0;/);
 });
+
+test("a closed panel is hidden and an open one never reflows the page", () => {
+  assert.match(tools, /\.tools-console-dock \{[^}]*position: fixed;[^}]*visibility: hidden;/);
+  for (const sheet of ["nordic", "inset", "fold"]) {
+    assert.doesNotMatch(load(`../css/pages/${sheet}.css`), /tools-log-expanded/);
+  }
+});

@@ -595,7 +595,7 @@ test("AC-4: light theme cards are borderless and shadowless on the gray canvas, 
   const sheetShadow = await mobile.evaluate(() => {
     const dock = document.querySelector("#pageTools > .tools-console-dock");
     if (!dock) return null;
-    dock.classList.add("tools-notifications--portrait");
+    document.querySelector("#pageTools").classList.add("tools-log-expanded");
     return getComputedStyle(dock).boxShadow;
   });
   if (sheetShadow !== null) {

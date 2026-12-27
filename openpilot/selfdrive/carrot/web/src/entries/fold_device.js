@@ -10,8 +10,9 @@ export function mountDeviceSummary(onError) {
   };
   each(".fold-device", host => host.append(document.getElementById("foldDeviceTemplate").content.cloneNode(true)));
   each(".fold-bell", button => button.onclick = () => {
+    const wasTools = CURRENT_PAGE === "tools";
     const target = openTools("btnToolsNotifications");
-    if (target?.getAttribute("aria-expanded") !== "true") target?.click();
+    if (wasTools || target?.getAttribute("aria-expanded") !== "true") target?.click();
   });
   each(".fold-demo", button => button.onclick = () => {
     const toggle = openTools("btnMiciFaceDemoToggle");
