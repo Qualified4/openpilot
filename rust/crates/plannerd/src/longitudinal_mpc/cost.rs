@@ -58,6 +58,14 @@ fn braking_demand(lead: &Lead, speed: f64, measured: f64, stop: f64) -> f64 {
     (relative.max(jerk) * smoothstep((-lead.a_lead_k - 0.1) / 0.9)).max(0.9 * tight)
 }
 
+/// Jerk cost behind a lead. The extra damping grows with kinetic energy up to twice the cost: near
+/// zero below 5 km/h, where it delayed stops and starts, and most of it back by 12 km/h, where a brake
+/// eased and came back without it. A hard-braking lead takes it away at any speed.
+fn lead_damping(speed: f64, severe: f64) -> f64 {
+    let moving = speed.powi(4) / (speed.powi(4) + 3_f64.powi(4));
+    (1. - 0.26 * severe) * (1. + moving * (1. - severe))
+}
+
 impl Weights {
     /// Tune a valid safety-distance lead and return the strength of a measured brake release.
     pub(super) fn tune_lead(
@@ -121,9 +129,9 @@ impl Weights {
                     * (1. - smoothstep((-measured - 0.65) / 1.2));
             }
         }
-        // Following a lead, damp jerk twice as much and tie the plan to the last one half as much:
-        // less overshoot after the lead's brake. A hard-braking lead takes the extra damping away.
-        self.jerk_factor *= 2. * (1. - severe * 0.63) * (1. - 0.3 * demand) * gain;
+        // Following a lead, damp jerk more and tie the plan to the last one half as much: less
+        // overshoot after the lead's brake.
+        self.jerk_factor *= lead_damping(speed, severe) * (1. - 0.3 * demand) * gain;
         self.change_cost_factor = 0.5
             * self.change_cost_factor.min(1. - 0.5 * lift)
             * (1. - severe * 0.6)
@@ -246,6 +254,20 @@ impl WeightCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_damping_leaves_stops_and_hard_brakes_alone() {
+        assert_eq!(lead_damping(0., 0.), 1.);
+        let mut previous = 1.;
+        for step in 1..=400 {
+            let damping = lead_damping(f64::from(step) * 0.1, 0.);
+            assert!(damping > previous && damping < 2.);
+            previous = damping;
+        }
+        for speed in [0., 3., 10., 30.] {
+            assert!((lead_damping(speed, 1.) - 0.74).abs() < 1e-12);
+        }
+    }
 
     #[test]
     fn braking_demand_uses_jerk_or_gap_even_without_measured_acceleration() {
