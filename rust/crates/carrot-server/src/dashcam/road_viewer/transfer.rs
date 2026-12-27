@@ -42,8 +42,6 @@ const PAYLOAD_MEMORY: usize = 24 * 1024 * 1024;
 /// Request deadline of a PUT in a sequential session.
 const PUT_DEADLINE: Duration = Duration::from_secs(120);
 const FINISH_DEADLINE: Duration = Duration::from_secs(180);
-/// While driving, all batches together hash one block in this time.
-const DRIVING_BLOCK_TIME: Duration = Duration::from_millis(250);
 const INITIAL_CHUNK: usize = 1024 * 1024;
 const CHUNK_TARGET: Duration = Duration::from_secs(4);
 const FIRST_SAMPLE_WAIT: Duration = Duration::from_millis(
@@ -240,8 +238,6 @@ pub struct Run {
     read_state: ReadState,
     slots: Semaphore,
     memory: Arc<Semaphore>,
-    /// Held for each block that is hashed while driving.
-    driving_hash: Semaphore,
     pub(super) busy_limit: Duration,
     #[cfg(test)]
     pub(super) gauges: Arc<Gauges>,
@@ -282,7 +278,6 @@ impl Run {
             read_state,
             slots: Semaphore::new(PARALLEL),
             memory: Arc::new(Semaphore::new(PAYLOAD_MEMORY)),
-            driving_hash: Semaphore::new(1),
             busy_limit: lanes::BUSY_LIMIT,
             #[cfg(test)]
             gauges: Arc::default(),
@@ -504,13 +499,6 @@ impl Run {
         .map_err(|_| LOCAL_FILE)?
     }
 
-    /// Whether the car may be driving, for this run's limits too.
-    fn driving(&self) -> bool {
-        let driving = !self.can_salvage();
-        self.arbiter.set_onroad(driving);
-        driving
-    }
-
     async fn wait_turn(&self, retry: &Retry, cancelable: bool) -> Result<()> {
         let due = retry.due.unwrap_or_else(Instant::now);
         self.pause(due.saturating_duration_since(Instant::now()), cancelable)
@@ -598,8 +586,7 @@ impl Run {
         })
     }
 
-    /// Adds a part of a file to `digest`. While driving, the batches take
-    /// turns and rest after each block, also for bytes sent long ago.
+    /// Adds a part of a file to `digest`.
     async fn hash_range(
         &self,
         file: &Arc<File>,
@@ -610,11 +597,6 @@ impl Run {
         let mut offset = range.start;
         while offset < range.end {
             self.check_io(stale)?;
-            let turn = if self.driving() {
-                Some(self.driving_hash.acquire().await.map_err(|_| CANCELED)?)
-            } else {
-                None
-            };
             let length = (range.end - offset).min(source::BLOCK as u64) as usize;
             #[cfg(test)]
             let _held = Gauges::hold(&self.gauges, |gauges| &gauges.hashing, length);
@@ -630,9 +612,6 @@ impl Run {
             .map_err(|_| LOCAL_FILE)??;
             offset += length as u64;
             self.job.update(|job| job.touch(clock()));
-            if turn.is_some() {
-                tokio::time::sleep(DRIVING_BLOCK_TIME).await;
-            }
         }
         Ok(digest)
     }
@@ -662,11 +641,6 @@ impl Run {
             })
         } else {
             let retry = std::mem::take(&mut self.recovery(index).begin);
-            if retry.deadline(CONTROL_DEADLINE, self.busy_limit).is_none() {
-                // The time ran out while other batches had their turn. Like
-                // the GET after a `finish`, one request asks how it ended.
-                return Ok(begin(CONTROL_DEADLINE).await?);
-            }
             Ok(self.control(true, CONTROL_DEADLINE, retry, begin).await?)
         }
     }

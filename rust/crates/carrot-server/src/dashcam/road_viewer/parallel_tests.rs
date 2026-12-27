@@ -1402,36 +1402,62 @@ async fn a_begin_ahead_of_its_turn_counts_as_an_attempt() {
 }
 
 #[tokio::test]
-async fn a_begin_whose_busy_time_passed_in_the_queue_asks_once_more() {
+async fn a_begin_whose_busy_time_passed_in_the_queue_is_not_sent_again() {
     let second = |call: &Call| call.kind == Kind::Begin && call.segment == 1;
-    for (times, uploaded, begins) in [(1, 2, 2), (99, 1, 2)] {
-        let gate = Arc::new(Semaphore::new(0));
-        let (held, open) = (Arc::clone(&gate), gate);
-        let rules = vec![
-            rule(times, second, |_| refuse(409, "upload_busy")),
-            rule(1, at(0), move |_| Step::Hold(Arc::clone(&held))),
-        ];
-        let two = Setup {
-            count: 2,
-            busy_limit: Duration::from_millis(300),
-            ..setup(MIB)
-        };
-        let fixture = two.start(rules).await;
-        tokio::time::sleep(Duration::from_millis(900)).await;
-        open.add_permits(1);
-        let result = fixture.result().await;
-        assert_eq!(result["uploaded"], uploaded, "{result}");
-        let state = fixture.state();
-        assert_eq!(
-            state.calls.iter().filter(|call| second(call)).count(),
-            begins
-        );
+    let gate = Arc::new(Semaphore::new(0));
+    let (held, open) = (Arc::clone(&gate), gate);
+    let rules = vec![
+        rule(1, second, |_| refuse(409, "upload_busy")),
+        rule(1, at(0), move |_| Step::Hold(Arc::clone(&held))),
+    ];
+    let two = Setup {
+        count: 2,
+        busy_limit: Duration::from_millis(300),
+        ..setup(MIB)
+    };
+    let fixture = two.start(rules).await;
+    while !fixture.state().calls.iter().any(second) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    open.add_permits(1);
+    let result = fixture.result().await;
+    // The batch before it is registered all the same.
+    assert_eq!(result["uploaded"], 1, "{result}");
+    assert_eq!(result["error"], "upload_busy", "{result}");
+    let state = fixture.state();
+    assert_eq!(state.calls.iter().filter(|call| second(call)).count(), 1);
 }
 
-/// With everything stored there is no PUT to set the pace of the hashing.
 #[tokio::test]
-async fn driving_holds_back_the_hashing_of_stored_files() {
+async fn a_busy_chunk_gives_up_in_time_without_a_free_connection() {
+    // The retry of the first chunk finds all four connections stuck.
+    let stuck = Arc::new(Semaphore::new(0));
+    let rules = vec![
+        rule(1, at(0), |_| refuse(409, "upload_busy")),
+        rule(99, is(Kind::Put), move |_| Step::Hold(Arc::clone(&stuck))),
+    ];
+    let limit = Duration::from_millis(1500);
+    let setup = Setup {
+        busy_limit: limit,
+        ..setup(9 * MIB)
+    };
+    let start = std::time::Instant::now();
+    let (fixture, result) = setup.run(rules).await;
+    // The stuck PUTs themselves would go on for 120 seconds.
+    assert!(start.elapsed() >= limit && start.elapsed() < limit * 10);
+    assert_eq!(result["error"], "upload_busy", "{result}");
+    let state = fixture.state();
+    assert_eq!(state.peak.0, 4);
+    assert_eq!(
+        state.puts().iter().filter(|call| call.span.0 == 0).count(),
+        1
+    );
+}
+
+/// The owner wants uploads as fast while driving as when parked.
+#[tokio::test]
+async fn driving_does_not_hold_back_the_hashing_of_stored_files() {
     let whole = |state: &mut State, call: &Call| {
         if call.kind == Kind::Begin {
             let id = format!("{:032x}", 1000 + call.segment);
@@ -1454,27 +1480,14 @@ async fn driving_holds_back_the_hashing_of_stored_files() {
         onroad: true,
         ..setup(8 * MIB)
     };
-    let start = std::time::Instant::now();
-    let fixture = setup.start(vec![Box::new(whole)]).await;
-    tokio::time::sleep(Duration::from_millis(1600)).await;
-    let gauges = fixture.gauges();
-    {
-        let hashing = gauges.hashing.lock().unwrap();
-        // One block of 256 KiB in 250 ms for all three batches.
-        let blocks = start.elapsed().as_millis() as usize / 250 + 1;
-        assert_eq!(hashing.peak.0, 1);
-        assert!(hashing.total <= blocks * 256 * 1024, "{}", hashing.total);
-        assert!(hashing.total >= 3 * 256 * 1024, "{}", hashing.total);
-    }
-    assert_eq!(fixture.state().count(Kind::Begin), 3);
-    fixture
-        .onroad
-        .store(false, std::sync::atomic::Ordering::Relaxed);
-    let result = fixture.result().await;
+    let (fixture, result) = setup.run(vec![Box::new(whole)]).await;
     fixture.assert_uploaded(&result);
     assert_eq!(fixture.state().count(Kind::Put), 0);
-    // Every file was read once.
-    assert_eq!(gauges.hashing.lock().unwrap().total as u64, 24 * MIB);
+    let gauges = fixture.gauges();
+    let hashing = gauges.hashing.lock().unwrap();
+    // The three batches read at the same time, and every file once.
+    assert_eq!(hashing.peak.0, 3);
+    assert_eq!(hashing.total as u64, 24 * MIB);
 }
 
 #[tokio::test]
@@ -1570,18 +1583,21 @@ async fn canceling_ends_the_puts_before_the_session() {
 }
 
 #[tokio::test]
-async fn driving_leaves_one_connection() {
-    let hold = Arc::new(Semaphore::new(0));
-    let held = Arc::clone(&hold);
-    let first = rule(1, is(Kind::Begin), move |_| Step::Hold(Arc::clone(&held)));
-    let fixture = setup(3 * MIB).start(vec![first]).await;
-    fixture
-        .onroad
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-    hold.add_permits(1);
-    let result = fixture.result().await;
+async fn driving_uses_all_connections_and_large_chunks() {
+    let setup = Setup {
+        onroad: true,
+        ..setup(24 * MIB)
+    };
+    let (fixture, result) = setup.run(Vec::new()).await;
     fixture.assert_uploaded(&result);
-    assert_eq!(fixture.state().peak.0, 1);
+    let state = fixture.state();
+    assert_eq!(state.peak.0, 4);
+    let puts = state.puts();
+    assert_eq!(sent_bytes(&puts), 24 * MIB);
+    let largest = puts.iter().map(|call| call.span.1 - call.span.0).max();
+    assert_eq!(largest, Some(4 * MIB));
+    let gauges = fixture.gauges();
+    assert!(gauges.payload.lock().unwrap().peak.1 as u64 <= 24 * MIB);
 }
 
 #[tokio::test]

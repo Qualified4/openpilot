@@ -173,13 +173,15 @@ impl Run {
         let mut halt: Option<(Halt, Fault)> = None;
         let mut recovery: Option<RecoveryGuard<'_>> = None;
         let mut changed = self.arbiter.subscribe();
-        let mut state_due = Instant::now();
         loop {
             changed.borrow_and_update();
             self.check_io(summary.stale)?;
-            if Instant::now() >= state_due {
-                self.driving();
-                state_due = Instant::now() + PROGRESS_TICK;
+            if halt.is_none() {
+                // Also when no connection has been free for the retry.
+                let until = lane.read(Lane::busy_until);
+                if until.is_some_and(|until| until <= Instant::now()) {
+                    return Err(Failure::BUSY.fault);
+                }
             }
             while halt.is_none() {
                 let Some((ticket, seat)) = lane.take() else {
@@ -205,11 +207,12 @@ impl Run {
                 }
             }
             let now = Instant::now();
-            let wake = (now + PROGRESS_TICK).min(
-                lane.read(Lane::next_due)
-                    .filter(|due| *due > now)
-                    .unwrap_or(now + PROGRESS_TICK),
-            );
+            let wake = lane
+                .read(|lane| [lane.next_due(), lane.busy_until()])
+                .into_iter()
+                .flatten()
+                .filter(|at| *at > now)
+                .fold(now + PROGRESS_TICK, Instant::min);
             tokio::select! {
                 Some(put) = puts.next(), if !puts.is_empty() => {
                     let put = put?;
@@ -286,14 +289,15 @@ impl Run {
         if ticket.span.1 > source.size || length == 0 || length > CHUNK_LIMIT {
             return Err(INVALID);
         }
-        let payload = self
-            .read(
-                &source.file,
-                source.expected,
-                ticket.span.0,
-                length as usize,
-            )
-            .await?;
+        let (offset, expected) = (ticket.span.0, source.expected);
+        let read = self.read(&source.file, expected, offset, length as usize);
+        let payload = match ticket.busy_until {
+            // Waiting for memory takes from the same time.
+            Some(until) => tokio::time::timeout_at(until.into(), read)
+                .await
+                .map_err(|_| Failure::BUSY.fault)??,
+            None => read.await?,
+        };
         self.check_io(stale)?;
         let start = Instant::now();
         let mut deadline = self.arbiter.deadline(length);

@@ -293,6 +293,17 @@ impl Lane {
         waiting.map(|(_, due)| *due).min()
     }
 
+    /// When the time for `upload_busy` ends for bytes that are not in flight.
+    /// A PUT in flight has it as its own deadline.
+    pub fn busy_until(&self) -> Option<Instant> {
+        let idle = self.files.iter().flat_map(|file| {
+            let sending = |span: Span| file.sending.iter().any(|s| s.0 < span.1 && span.0 < s.1);
+            file.spent.iter().filter(move |spent| !sending(spent.span))
+        });
+        let since = idle.filter_map(|spent| spent.busy_since).min();
+        since.map(|since| since + self.busy_limit)
+    }
+
     /// Attempts, reason and delay of the chunk that has failed most often.
     pub fn worst(&self) -> Option<(usize, &'static str, Duration)> {
         let spent = self.files.iter().flat_map(|file| &file.spent);
@@ -400,6 +411,11 @@ impl Lane {
             }
             jitter(backoff_delay(spent.failures - 1))
         };
+        // Nothing waits past the end of the time for `upload_busy`.
+        let left = spent
+            .busy_since
+            .map(|since| (since + limit).saturating_duration_since(now));
+        let delay = left.map_or(delay, |left| delay.min(left));
         spent.kind = kind;
         spent.delay = delay;
         file.forget(ticket.span);
@@ -475,7 +491,6 @@ struct Board {
     cut: usize,
     failures: Vec<Instant>,
     calm_since: Option<Instant>,
-    onroad: bool,
     pace: Pace,
 }
 
@@ -488,9 +503,6 @@ impl Board {
     }
 
     fn limit(&self) -> usize {
-        if self.onroad && !self.lanes.is_empty() {
-            return 1;
-        }
         let (least, most) = self.bounds();
         most.saturating_sub(self.cut).max(least)
     }
@@ -556,7 +568,6 @@ impl Default for Arbiter {
                 cut: 0,
                 failures: Vec::new(),
                 calm_since: None,
-                onroad: false,
                 pace: Pace {
                     chunk: INITIAL_CHUNK as u64,
                     rate: None,
@@ -584,14 +595,6 @@ impl Arbiter {
         Entry {
             arbiter: self,
             batch,
-        }
-    }
-
-    /// While driving, parallel uploads keep to one connection.
-    pub fn set_onroad(&self, onroad: bool) {
-        let before = std::mem::replace(&mut self.board().onroad, onroad);
-        if before != onroad {
-            self.changed.send_replace(());
         }
     }
 
@@ -840,8 +843,21 @@ mod tests {
         let (_, file, span) = lane.retry(start + second * 110).unwrap();
         let ticket = lane.take(file, span);
         assert_eq!(ticket.busy_until, Some(start + BUSY_LIMIT));
+        assert_eq!(lane.busy_until(), None);
         let near = lane.failed(&ticket, Trouble::Busy, "upload_busy", start + second * 179);
-        assert!(near.is_ok());
+        assert_eq!(near, Ok(second));
+        assert_eq!(lane.next_due(), Some(start + BUSY_LIMIT));
+        assert_eq!(lane.busy_until(), Some(start + BUSY_LIMIT));
+        // Other errors and the halves of a split chunk wait no longer either.
+        for trouble in [Trouble::Lost, Trouble::TimedOut] {
+            let (_, file, span) = lane.retry(start + BUSY_LIMIT).unwrap();
+            let ticket = lane.take(file, span);
+            let near = start + BUSY_LIMIT - second / 10;
+            assert_eq!(lane.failed(&ticket, trouble, "http", near), Ok(second / 10));
+        }
+        let waiting = &lane.files[0].waiting;
+        assert_eq!(waiting.len(), 2);
+        assert!(waiting.iter().all(|w| w.1 == start + BUSY_LIMIT));
         // Whatever the last answer was, the time is up.
         let over = lane.failed(&ticket, Trouble::Lost, "http", start + second * 180);
         assert_eq!(over, Err(Exhausted::BusyTime));
