@@ -1,7 +1,5 @@
 //! Scene → rig targets (port of mockup.html `targets()`). Where the mockup cycles demo values (DM level,
 //! curve direction, refusal reason, calibration %, …) the real signal is used instead.
-use crate::director::BsdLook;
-use crate::paint::bsd::Mood;
 use super::{
     bump::JoltPose,
     director::{
@@ -273,7 +271,6 @@ pub struct Targets {
     pub chev_side: i8,
     pub allow_arrow_exit: bool,
     pub bsd: (bool, bool),
-    pub bsd_mood: Mood,
     pub wind_dir: f32,
     pub dm_n: f32,
     pub dm_m: f32,
@@ -397,7 +394,6 @@ impl Default for Targets {
             chev_side: 0,
             allow_arrow_exit: false,
             bsd: (false, false),
-            bsd_mood: Mood::default(),
             wind_dir: 0.0,
             dm_n: 0.0,
             dm_m: 0.0,
@@ -901,7 +897,17 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
         Scene::Bsd if !(ov.bsd_left || ov.bsd_right) => cruise(&mut x, t),
         Scene::Bsd => {
-            // `finish` poses the eyes, so that following a car shows the same look.
+            x.on(p::BSD, 1.0);
+            if ov.bsd_left && ov.bsd_right {
+                x.set(F::LidT, 0.38);
+                x.set(F::LidB, 0.16);
+                x.set(F::Tilt, 0.38);
+                x.set(F::Gy, -2.0);
+            } else {
+                x.set(F::Gy, -1.0);
+                x.set(F::LidT, 0.3);
+                x.set(F::Tilt, 0.12);
+            }
         }
         Scene::Speedup => {
             if let Some(speed) = ov.rolling_speed {
@@ -2659,67 +2665,6 @@ fn dm_gauge(x: &mut T, out: &Output, pal: &Palette) {
     }
 }
 
-/// One round of glances: to the side, a check ahead, and back to the side.
-const BSD_GLANCE_CYCLE: f32 = 4.0;
-
-/// The look at a car in the blind spot on `side` (0: both), `age` seconds in. One side plays the drawn
-/// `look` from its first frame for as long as the car stays. Both sides: left, right, left, then ahead
-/// with a bead of sweat.
-fn bsd_look(x: &mut T, side: f32, look: BsdLook, age: f32) {
-    for (key, value) in [
-        (F::Ew, 66.0),
-        (F::Eh, 78.0),
-        (F::Er, 31.0),
-        (F::Square, 1.0),
-        (F::LidT, 0.0),
-        (F::LidB, 0.0),
-        (F::Tilt, 0.0),
-        (F::Bend, 0.0),
-        (F::Gy, 0.0),
-    ] {
-        x.set(key, value);
-    }
-    // The gaze turns the head a little and slides it the rest of the way: a large turn alone
-    // would narrow the nearer eye.
-    let turn_to = |x: &mut T, turn: f32, slide: f32| {
-        x.set(F::Gx, turn);
-        x.set(F::Sx, slide);
-    };
-    if side == 0.0 {
-        x.set(F::Ew, 60.0);
-        x.set(F::Eh, 71.0);
-        x.set(F::Er, 28.0);
-        let turn = match age {
-            t if t < 0.5 => -17.0,
-            t if t < 0.85 => 17.0,
-            t if t < 1.2 => -17.0,
-            _ => 0.0,
-        };
-        turn_to(x, turn, 0.0);
-        x.o.bsd_mood.drop = age >= 1.35;
-        return;
-    }
-    match look {
-        BsdLook::Watch => {
-            x.set(F::Gy, -1.0);
-            x.set(F::LidT, 0.3);
-            x.set(F::Tilt, 0.12);
-        }
-        BsdLook::Glance if (0.85..1.55).contains(&(age % BSD_GLANCE_CYCLE)) => turn_to(x, 0.0, 0.0),
-        BsdLook::Glance => turn_to(x, 16.0 * side, 20.0 * side),
-        BsdLook::Doubt => {
-            x.o.suppress_blink = true;
-            x.o.bsd_mood = Mood {
-                side,
-                lids: 1.0,
-                question: true,
-                drop: false,
-            };
-            turn_to(x, 15.0 * side, 24.0 * side);
-        }
-    }
-}
-
 /// Shared tail of mockup `targets()`: eGPU badge, blinker arrows, steering lean, Wi-Fi and the corner speed.
 fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
     let s = &out.signals;
@@ -2804,9 +2749,6 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
     {
         let side = i8::from(ov.bsd_right) - i8::from(ov.bsd_left);
         x.set(F::Gx, 30.0 * f32::from(side));
-        if ov.shows_bsd_look(scene, s.enabled) {
-            bsd_look(x, f32::from(side), ov.bsd_look, ov.bsd_age);
-        }
     } else if s.started
         && !matches!(
             scene,

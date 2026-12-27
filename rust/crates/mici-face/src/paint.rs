@@ -152,10 +152,6 @@ struct Lids {
     wink: f32,
     /// Eye contour shape: `0.0` = rounded capsule (reaction), `1.0` = superellipse `n=3.3` (default).
     square: f32,
-    /// Level lids of the doubtful blind-spot look.
-    level: bsd::LevelLids,
-    /// Draws this symbol instead of an eye.
-    symbol: Option<bsd::Symbol>,
     /// The P motion: its share of the outline, the pose and the side of the eye.
     park: Option<(f32, park::EyePose, f32)>,
     /// Draws the `P` instead of an eye.
@@ -1277,21 +1273,9 @@ fn eye_mesh(
         }
     }
     let n = mesh.poly.len();
-    let level = o.level.weight();
     if let Some(letter) = o.letter {
         mesh.poly.clear();
         letter.outline(&mut mesh.poly);
-    } else if let Some(symbol) = o.symbol {
-        for (i, p) in mesh.poly.iter_mut().enumerate() {
-            let q = symbol.point(i, n);
-            *p = (cx + q.0 * w / 66.0, cy + q.1 * h / 78.0);
-        }
-    } else if level > 0.001 {
-        for (i, p) in mesh.poly.iter_mut().enumerate() {
-            let q = o.level.point(i, n);
-            p.0 = lerp(p.0, cx + q.0 * w / 66.0, level);
-            p.1 = lerp(p.1, cy + q.1 * h / 78.0, level);
-        }
     } else if let Some((k, pose, side)) = o.park {
         for (i, p) in mesh.poly.iter_mut().enumerate() {
             let q = pose.outline(i, n, side);
@@ -1387,10 +1371,8 @@ fn eye_mesh(
     };
     #[cfg(test)]
     lid_b_curve_tests::DRAWN.with_borrow_mut(|log| {
-        use lid_b_curve_tests::LETTER;
         if let Some(log) = log {
-            let closed = if o.letter.is_some() { LETTER } else { o.level.closed };
-            log.push((o.symbol, closed, mesh.outline.clone()));
+            log.push((o.letter.is_some(), mesh.outline.clone()));
         }
     });
     mesh.fill((cx, cy), o.grow, rotate, glow, body);
@@ -1799,7 +1781,6 @@ pub struct Painter {
     arrows: Option<Arrows>,
     /// Blind-spot lines, one clock per side.
     bsd: bsd::Lines,
-    bsd_mood: bsd::MoodClock,
     mesh: EyeMesh,
     last_blink: f32,
     eye_breath: f32,
@@ -1828,7 +1809,6 @@ impl Painter {
             gpu: gpu::Icons::default(),
             arrows: None,
             bsd: bsd::Lines::default(),
-            bsd_mood: bsd::MoodClock::default(),
             mesh,
             last_blink: 1.0,
             eye_breath: 0.0,
@@ -1839,10 +1819,9 @@ impl Painter {
         }
     }
 
-    /// Forgets the blind-spot motion (a reset or a seek), so nothing carries over.
+    /// Forgets the blind-spot lines' motion (a reset or a seek), so nothing carries over.
     pub fn forget_motion(&mut self) {
         self.bsd = bsd::Lines::default();
-        self.bsd_mood = bsd::MoodClock::default();
     }
     pub fn bsd_lines(&self) -> &bsd::Lines {
         &self.bsd
@@ -2871,7 +2850,6 @@ impl Painter {
             }
         }
         // ---- eyes ----
-        self.bsd_mood.update(tg.bsd_mood, t);
         if e_a > 0.01 {
             // no blinking while the eyes are warning red (owner 2026-12-11); amber warnings still blink
             let red = tg.colors.get(EYE) == Some(&pal.bad);
@@ -2978,8 +2956,6 @@ impl Painter {
                 pitch: doze.pitch,
                 wink: 0.0,
                 square,
-                level: bsd::LevelLids::default(),
-                symbol: None,
                 park: None,
                 letter: None,
                 heat: rig.ultra.heat(),
@@ -3214,11 +3190,6 @@ impl Painter {
                         1.0,
                     ),
                     wink: if nm < 0.05 { wk } else { 0.0 },
-                    level: if nm < 0.05 {
-                        self.bsd_mood.lids(d)
-                    } else {
-                        bsd::LevelLids::default()
-                    },
                     ..lids
                 };
                 // mockup `eyeShape`: own-colour shadow glow + a 6 px stroke, then a top-light /
@@ -3260,38 +3231,6 @@ impl Painter {
                 }
                 let mesh = &self.mesh;
                 pen.mesh(&mesh.points, &mesh.colors)?;
-                for placed in self.bsd_mood.symbols(d).into_iter().flatten() {
-                    let size = placed.size * scale;
-                    if size < 0.04 || nm >= 0.05 {
-                        continue;
-                    }
-                    eye_mesh(
-                        &mut self.mesh,
-                        pen,
-                        (
-                            ex + placed.x * scale,
-                            ey + placed.y * scale,
-                            66.0 * size,
-                            78.0 * size,
-                            20.0,
-                        ),
-                        &Lids {
-                            symbol: Some(placed.symbol),
-                            grow: STROKE * size.min(1.0),
-                            openness: 1.0,
-                            closure: 0.0,
-                            star: 0.0,
-                            ..eye_lids
-                        },
-                        mir,
-                        t,
-                        eye_rot,
-                        eye,
-                        e_a * ease(placed.size / 0.4),
-                        eye_tone_for(pal, tg.colors[EYE]),
-                    );
-                    pen.mesh(&self.mesh.points, &self.mesh.colors)?;
-                }
                 if show_swirl {
                     // Follow the same rotating pivot as the eye, including while the spring settles.
                     let (angle, px, py) = eye_rot;
@@ -4665,8 +4604,6 @@ mod lid_b_curve_tests {
             pitch: 0.0,
             wink: 0.0,
             square: 1.0,
-            level: Default::default(),
-            symbol: None,
             park: None,
             letter: None,
             heat: 0.0,
@@ -4840,49 +4777,12 @@ mod lid_b_curve_tests {
         (turn, crossed)
     }
 
-    /// Marks the outline of the `P` in `DRAWN`: two bands that overlap on purpose.
-    pub(super) const LETTER: f32 = -1.0;
-    type Drawn = (Option<crate::paint::bsd::Symbol>, f32, Vec<(f32, f32)>);
+    /// Whether it is the letter `P`, two bands that overlap on purpose, and the outline.
+    type Drawn = (bool, Vec<(f32, f32)>);
     thread_local! {
         /// Outlines of everything `eye_mesh` draws while a test listens.
         pub(super) static DRAWN: std::cell::RefCell<Option<Vec<Drawn>>> =
             const { std::cell::RefCell::new(None) };
-    }
-
-    /// The blind-spot looks at every stage of closing, over the poses they close from, and their symbols.
-    #[test]
-    fn blind_spot_shapes_glow_cleanly() {
-        use crate::paint::bsd::{LevelLids, Symbol};
-        let mut worst = (0.0_f32, String::new());
-        let mut check = |w: f32, h: f32, o: &Lids, case: usize| {
-            let mut raster = crate::raster::Raster::new(2 * HALF, 2 * HALF);
-            let outline = draw(&mut raster, HALF as f32, w, h, 31.0, o);
-            let fault = glow_fault(&raster, &outline, case);
-            if fault.0 > worst.0 {
-                let name = (o.level, o.symbol, o.lid_t, o.tilt);
-                worst = (fault.0, format!("{w}x{h} {name:?} at {:?}", fault.1));
-            }
-        };
-        for case in 0..41 * 2 * 4 * 3 {
-            let of = |step: usize, len: usize| case / step % len;
-            let left = of(82, 4) as f32 / 3.0;
-            let mut o = lids_with_lid_b(0.0, 0.3 * left);
-            o.tilt = 0.12 * left;
-            o.grow = super::STROKE;
-            o.level = LevelLids {
-                closed: of(1, 41) as f32 / 40.0,
-                near: of(41, 2) == 0,
-            };
-            check([52.0, 66.0, 74.0][of(328, 3)], 78.0, &o, case);
-        }
-        for case in 0..60 {
-            let mut o = lids_with_lid_b(0.0, 0.0);
-            o.grow = super::STROKE;
-            o.symbol = Some([Symbol::Hook, Symbol::Dot, Symbol::Drop][case % 3]);
-            let size = 0.7 + 0.02 * (case / 3) as f32;
-            check(66.0 * size, 78.0 * size, &o, case);
-        }
-        assert!(worst.0 < 0.1, "{worst:?}");
     }
 
     /// A renderer that draws nothing, for tests that look at the outlines only.
@@ -4944,121 +4844,6 @@ mod lid_b_curve_tests {
         }
     }
 
-    /// Every frame of the three blind-spot looks: both sides, alone and behind a car, held through a
-    /// whole cycle, let go or handed over at any stage. No drawn outline may fold, cross or grow a spike.
-    #[test]
-    fn blind_spot_looks_never_draw_a_wedge() {
-        use crate::director::BsdLook;
-        use crate::signals::{Gear, Signals};
-        let driving = Signals {
-            started: true,
-            car_seen: true,
-            car_fresh: true,
-            enabled: true,
-            engageable: true,
-            lat_active: true,
-            long_active: true,
-            gear: Gear::Drive,
-            v_ego: 22.0,
-            v_cruise: 80.0,
-            set_kph: 80.0,
-            face_detected: true,
-            started_time: 1.5,
-            ..Signals::NEUTRAL
-        };
-        const DT: f64 = 1.0 / 60.0;
-        let lead = Signals {
-            lead: true,
-            lead_d: 18.0,
-            lead_v: 0.0,
-            ..driving
-        };
-        let with = |s: Signals, left_blindspot: bool, right_blindspot: bool| Signals {
-            left_blindspot,
-            right_blindspot,
-            ..s
-        };
-        let rect = crate::canvas::Rect {
-            x: 0.0,
-            y: 0.0,
-            width: super::W,
-            height: super::H,
-        };
-        // Drives `steps` after a settled first one and checks what is drawn: all of the last step, and
-        // of the ones before it the time the looks need to catch up, or everything if `whole`.
-        let drive = |seen: &mut Seen, name: &str, look: BsdLook, steps: &[(Signals, f64)], whole: bool| {
-            let mut player = crate::FacePlayer::new();
-            player.director.set_next_bsd_look(look);
-            let mut draw = null::NullDraw(0);
-            for _ in 0..90 {
-                player.step(2.0 * DT, &steps[0].0);
-            }
-            for (i, &(s, secs)) in steps.iter().enumerate().skip(1) {
-                let count = (secs / DT) as usize;
-                for frame in 0..count {
-                    let out = player.step(DT, &s);
-                    if !whole && i + 1 < steps.len() && frame + 72 < count {
-                        continue;
-                    }
-                    DRAWN.set(Some(vec![]));
-                    player.render(&mut draw, rect, false).expect("draw");
-                    for (symbol, closed, outline) in DRAWN.take().unwrap_or_default() {
-                        seen.outlines += 1;
-                        seen.symbols += usize::from(symbol.is_some());
-                        let (turn, crossed) = outline_shape(&outline);
-                        let at = || format!("{name} age {:.2} {symbol:?}", out.overlays.bsd_age);
-                        if crossed {
-                            seen.crossed.push(at());
-                        }
-                        // The steady watch keeps its cut upper corner of about 80 degrees; the
-                        // level lids are round all the way.
-                        let sharpest = &mut seen.sharpest[usize::from(closed >= 0.5)];
-                        if symbol.is_none() && turn > sharpest.0 {
-                            *sharpest = (turn, at());
-                        }
-                    }
-                }
-            }
-        };
-        #[derive(Debug, Default)]
-        struct Seen {
-            outlines: usize,
-            symbols: usize,
-            sharpest: [(f32, String); 2],
-            crossed: Vec<String>,
-        }
-        std::thread::scope(|scope| {
-            for (road, base) in [("free", driving), ("lead", lead)] {
-                for left in [true, false] {
-                    scope.spawn(move || {
-                        let mut seen = Seen::default();
-                        let one = with(base, left, !left);
-                        let both = with(base, true, true);
-                        for look in [BsdLook::Watch, BsdLook::Glance, BsdLook::Doubt] {
-                            let road = format!("{road} left={left} {look:?}");
-                            let steps = [(base, 0.0), (one, 5.0), (base, 1.0)];
-                            drive(&mut seen, &road, look, &steps, true);
-                            let steps = [(base, 0.0), (both, 4.0), (one, 5.0), (base, 1.0)];
-                            drive(&mut seen, &road, look, &steps, true);
-                            for stage in 0..14 {
-                                let held = 0.1 + 0.33 * f64::from(stage);
-                                let fcw = Signals { fcw: true, ..one };
-                                for next in [base, both, with(base, !left, left), fcw] {
-                                    let steps = [(base, 0.0), (one, held), (next, 0.8)];
-                                    let name = format!("{road} held {held:.2}");
-                                    drive(&mut seen, &name, look, &steps, false);
-                                }
-                            }
-                        }
-                        println!("{seen:?}");
-                        assert!(seen.crossed.is_empty() && seen.symbols > 1000);
-                        assert!(seen.sharpest[0].0 < 90.0 && seen.sharpest[1].0 < 30.0);
-                    });
-                }
-            }
-        });
-    }
-
     /// Plays the arrival of one mood from a settled Park, handing every frame to `each`.
     fn play_arrival(
         mood: crate::mood::DriveMood,
@@ -5116,7 +4901,7 @@ mod lid_b_curve_tests {
                     if (1.32..4.7).contains(&age) {
                         assert_eq!(drawn.len(), 2, "{mood:?} at {age:.2}");
                     }
-                    for (_, _, outline) in drawn {
+                    for (_, outline) in drawn {
                         let (turn, crossed) = outline_shape(&outline);
                         assert!(!crossed, "{mood:?} at {age:.2}");
                         outlines += 1;
@@ -5167,8 +4952,8 @@ mod lid_b_curve_tests {
         fn look(&mut self, player: &mut crate::FacePlayer, at: impl Fn() -> String) {
             DRAWN.set(Some(vec![]));
             player.render(&mut null::NullDraw(0), FACE, false).expect("draw");
-            for (_, closed, outline) in DRAWN.take().unwrap_or_default() {
-                if closed == LETTER {
+            for (letter, outline) in DRAWN.take().unwrap_or_default() {
+                if letter {
                     self.letters += 1;
                     if outline.len() == crate::paint::park::PAIR_POINTS {
                         if outline_shape(&outline).1 {

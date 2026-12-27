@@ -32,7 +32,7 @@ const RECT: Rect = Rect {
     height: H,
 };
 /// Every demo button (the Carrot Web test checks `DemoAction::parse` against the page).
-const DEMOS: [&str; 117] = [
+const DEMOS: [&str; 116] = [
     "greet_morning",
     "greet_day",
     "greet_evening",
@@ -84,7 +84,6 @@ const DEMOS: [&str; 117] = [
     "pass_look",
     "bsd_left",
     "bsd_right",
-    "bsd_both",
     "lead_close",
     "hands_warn",
     "eyes_warn",
@@ -922,42 +921,6 @@ fn starting_a_drive_or_blocking_demos_interrupts_every_button_immediately() {
     }
 }
 
-/// The pixels a button leaves on the screen, from the command file to the painter: the `?` beside the
-/// watched eye on every third press, at once, and the bead of sweat with cars on both sides.
-#[test]
-fn blind_spot_demos_draw_the_question_mark_and_the_sweat() {
-    let lit = |raster: &Raster, xs: std::ops::Range<usize>| {
-        (50..190)
-            .flat_map(|y| xs.clone().map(move |x| (x, y)))
-            .filter(|(x, y)| raster.px[y * raster.w + x][1] > 120.0)
-            .count()
-    };
-    let mut player = Player::new();
-    let mut raster = Raster::new(W as usize, H as usize);
-    let mut played = |action: &str, secs: f64, beside: std::ops::Range<usize>| {
-        player.press(action);
-        for _ in 0..(secs * 20.0) as usize {
-            raster.px.fill([0.0, 0.0, 0.0, 1.0]);
-            player.draw(0.05, &mut raster);
-        }
-        lit(&raster, beside)
-    };
-    for (action, beside) in [("bsd_left", 55..100), ("bsd_right", 436..481)] {
-        let presses = [(); 3].map(|()| played(action, 0.8, beside.clone()));
-        assert!(
-            presses[..2] == [0, 0] && presses[2] > 100,
-            "{action}: {presses:?}"
-        );
-        for _ in 0..2 {
-            played(action, 0.1, beside.clone());
-        }
-        let end = played(action, demo_secs(action) - 0.1, beside);
-        assert!(end > 100, "{action} keeps it to the end: {end}");
-    }
-    let sweat = [0.5, 3.0].map(|secs| played("bsd_both", secs, 378..408));
-    assert!(sweat[0] == 0 && sweat[1] > 100, "{sweat:?}");
-}
-
 #[test]
 fn stop_demos_use_real_standstill_doze_and_distinct_wake_edges() {
     let mut player = Player::new();
@@ -1228,28 +1191,6 @@ fn hud_demos_show_what_their_buttons_say() {
     assert_eq!(at("pass_look", 3.4).2.pass.map(|p| p.dir), Some(1));
     assert_eq!(at("bsd_left", 1.0).0.bsd, (true, false));
     assert_eq!(at("bsd_right", 1.0).0.bsd, (false, true));
-    // Presses 1 and 2 were the two above; every press shows the next look from its first frame.
-    for (n, action, side) in [
-        (2, "bsd_left", -1.0),
-        (0, "bsd_left", -1.0),
-        (1, "bsd_left", -1.0),
-        (2, "bsd_right", 1.0),
-        (0, "bsd_both", 0.0),
-        (0, "bsd_right", 1.0),
-    ] {
-        let tg = at(action, 0.05).0;
-        let (lid, slide) = (tg.face[F::LidT as usize], tg.face[F::Sx as usize]);
-        let got = (lid, slide, tg.bsd_mood.question);
-        let want = match (side == 0.0, n) {
-            (true, _) => (0.0, 0.0, false),
-            (_, 0) => (0.3, 0.0, false),
-            (_, 1) => (0.0, 20.0 * side, false),
-            _ => (0.0, 24.0 * side, true),
-        };
-        assert_eq!(got, want, "{action} {n}");
-    }
-    let both = at("bsd_both", 3.0).0;
-    assert!(both.bsd == (true, true) && both.bsd_mood.drop);
     assert!(at("lead_close", 1.0).0.props[p::I_LEAD] > 0.0);
     assert_eq!(at("hands_warn", 3.0).0.yoke_level, 2);
     assert_eq!(at("eyes_warn", 4.0).0.caption.as_str(), "전방 주시");

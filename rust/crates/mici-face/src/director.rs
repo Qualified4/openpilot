@@ -222,36 +222,10 @@ impl Badge {
     }
 }
 
-/// The look at a car in one blind spot. Each new car gets the next one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum BsdLook {
-    /// The steady watch.
-    #[default]
-    Watch,
-    /// Glances to the side with checks ahead between them.
-    Glance,
-    /// Level lids and a question mark.
-    Doubt,
-}
-
-impl BsdLook {
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Watch => Self::Glance,
-            Self::Glance => Self::Doubt,
-            Self::Doubt => Self::Watch,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Overlays {
     pub bsd_left: bool,
     pub bsd_right: bool,
-    /// Seconds the blind spots have been as they are: the one side taken, or both at once.
-    pub bsd_age: f32,
-    /// How the face looks at a car on one side only.
-    pub bsd_look: BsdLook,
     /// Blinker arrows while an engaged scene plays: -1 left, 1 right.
     pub blinker: i8,
     /// Direction captured at the start of a lane manoeuvre or blocked warning.
@@ -325,14 +299,6 @@ pub struct Overlays {
     pub section_cheer_cut: bool,
     /// Seconds inside the current section, on its own clock (other scenes do not restart it).
     pub section_age: Option<f32>,
-}
-
-impl Overlays {
-    /// Whether the blind-spot look has the whole face, on a free road or behind a car.
-    pub(crate) fn shows_bsd_look(&self, scene: Scene, enabled: bool) -> bool {
-        scene == Scene::Bsd
-            || (scene == Scene::Lead && enabled && self.blinker == 0 && self.acquire == 0.0)
-    }
 }
 
 /// How long the cheer after a section plays.
@@ -1200,53 +1166,6 @@ impl DriveBreakState {
     }
 }
 
-/// A side free for at least this long has let its car go: the next one gets the next look.
-const NEW_CAR_SECS: f64 = 1.0;
-
-/// The car in one blind spot.
-#[derive(Clone, Copy, Default)]
-struct BsdSide {
-    since: Option<f64>,
-    seen: f64,
-    look: Option<BsdLook>,
-}
-
-#[derive(Clone, Copy, Default)]
-struct BsdWatch {
-    sides: [BsdSide; 2],
-    next: BsdLook,
-}
-
-impl BsdWatch {
-    /// Age and choice of the look. Both sides count from the later one, and a side left over keeps its
-    /// own time. A car draws its look when it is first `shown` alone, so no look is spent unseen.
-    fn step(&mut self, now: f64, taken: [bool; 2], shown: bool) -> (f32, BsdLook) {
-        for (side, taken) in self.sides.iter_mut().zip(taken) {
-            side.since = taken.then(|| side.since.filter(|at| *at <= now).unwrap_or(now));
-            if taken {
-                if !(0.0..NEW_CAR_SECS).contains(&(now - side.seen)) {
-                    side.look = None;
-                }
-                side.seen = now;
-            }
-        }
-        let since = self.sides.iter().filter_map(|side| side.since);
-        let age = since
-            .reduce(f64::max)
-            .map_or(0.0, |from| (now - from) as f32);
-        let look = match taken {
-            [true, false] => &mut self.sides[0].look,
-            [false, true] => &mut self.sides[1].look,
-            _ => return (age, BsdLook::default()),
-        };
-        if shown && look.is_none() {
-            *look = Some(self.next);
-            self.next = self.next.next();
-        }
-        (age, look.unwrap_or_default())
-    }
-}
-
 /// A smaller move of the target is the same slowdown going on, so only the corner follows it.
 const NEW_TARGET_KPH: i32 = 5;
 
@@ -1457,7 +1376,6 @@ pub struct Director {
     target: Readout,
     countdown: Readout,
     bump: BumpWatch,
-    bsd: BsdWatch,
     motion: MotionEdges,
     pass: PassWatch,
     tunnel: TunnelState,
@@ -1569,7 +1487,6 @@ impl Director {
             target: Readout::default(),
             countdown: Readout::default(),
             bump: BumpWatch::new(),
-            bsd: BsdWatch::default(),
             motion: MotionEdges::default(),
             pass: PassWatch::new(),
             tunnel: TunnelState::default(),
@@ -1743,11 +1660,6 @@ impl Director {
             scene,
             Scene::Cruise | Scene::Ready | Scene::TapReact | Scene::Pet | Scene::DriveBreak
         )
-    }
-
-    /// The look the next car in a blind spot gets.
-    pub fn set_next_bsd_look(&mut self, look: BsdLook) {
-        self.bsd.next = look;
     }
 
     /// Handles an onroad tap on the mici face.
@@ -2022,10 +1934,6 @@ impl Director {
             self.motion = MotionEdges::default();
             self.pass.reset(now);
             self.bump.reset(now);
-            self.bsd = BsdWatch {
-                next: self.bsd.next,
-                ..BsdWatch::default()
-            };
             self.tunnel.reset(now);
             self.park_prox.reset();
             self.gaze.reset_holds();
@@ -2827,11 +2735,6 @@ impl Director {
         overlays.section_cheer = section_cheer;
         overlays.section_cheer_cut = section_cheer_cut;
         overlays.section_age = section_age;
-        (overlays.bsd_age, overlays.bsd_look) = self.bsd.step(
-            now,
-            [overlays.bsd_left, overlays.bsd_right],
-            overlays.shows_bsd_look(scene, s.enabled),
-        );
         self.prev = s;
         if s.started_time > 0.0 && s.started_time != self.variety_drive {
             self.variety_drive = s.started_time;

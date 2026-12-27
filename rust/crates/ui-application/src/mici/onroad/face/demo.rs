@@ -6,8 +6,8 @@
 use super::{
     bump::JOLT_SECS,
     director::{
-        shot_timing, Badge, BsdLook, Corner, Director, DriveBreakKind, GazeReactKind, GreetingKind,
-        Output, Overlays, ParkMood, PassInfo, SeatGazeVariant, TapReactKind, PET_RELEASE_TAIL_SECS,
+        shot_timing, Badge, Corner, Director, DriveBreakKind, GazeReactKind, GreetingKind, Output,
+        Overlays, ParkMood, PassInfo, SeatGazeVariant, TapReactKind, PET_RELEASE_TAIL_SECS,
         REST_AFTER,
     },
     pass::{pass_duration, PassMode},
@@ -50,8 +50,6 @@ const TUNNEL_IN_SECS: f64 = 5.5;
 const TUNNEL_INSIDE_SECS: f64 = 2.5;
 /// Driving scenes and HUD graphics: long enough for a full cycle of their motion.
 const HUD_SECS: f64 = 5.0;
-/// The look at a car on one side, ending while the glances still rest on the car.
-const BSD_ONE_SIDE_SECS: f64 = 4.5;
 /// Set speed between demos as well, so the corner number never counts from or to 0.
 const CRUISE_KPH: f32 = 80.0;
 /// The bump comes after a moment of slowing down, and the calm face is seen again behind it.
@@ -125,6 +123,8 @@ pub enum DemoAction {
     LaneLeft,
     LaneRight,
     PassLook,
+    BsdLeft,
+    BsdRight,
     LeadClose,
     HandsWarn,
     EyesWarn,
@@ -208,9 +208,8 @@ impl DemoAction {
             "lane_left" => Some(Self::LaneLeft),
             "lane_right" => Some(Self::LaneRight),
             "pass_look" => Some(Self::PassLook),
-            "bsd_left" => Some(Self::Sequence(Sequence::Bsd(BsdDemo::Left))),
-            "bsd_right" => Some(Self::Sequence(Sequence::Bsd(BsdDemo::Right))),
-            "bsd_both" => Some(Self::Sequence(Sequence::Bsd(BsdDemo::Both))),
+            "bsd_left" => Some(Self::BsdLeft),
+            "bsd_right" => Some(Self::BsdRight),
             "lead_close" => Some(Self::LeadClose),
             "hands_warn" => Some(Self::HandsWarn),
             "eyes_warn" => Some(Self::EyesWarn),
@@ -360,7 +359,6 @@ impl DemoAction {
             Self::EgpuOn => EGPU_LOADING_SECS + 3.0,
             Self::EgpuOff => EGPU_FAIL_SECS,
             Self::Sequence(Sequence::Doze) => 16.0,
-            Self::Sequence(Sequence::Bsd(BsdDemo::Left | BsdDemo::Right)) => BSD_ONE_SIDE_SECS,
             Self::DriveCalm
             | Self::Show(Scene::Lead)
             | Self::Sequence(Sequence::Stop | Sequence::Hold) => 8.0,
@@ -392,6 +390,8 @@ impl DemoAction {
             | Self::CurveSlow
             | Self::LaneLeft
             | Self::LaneRight
+            | Self::BsdLeft
+            | Self::BsdRight
             | Self::LeadClose
             | Self::HandsWarn
             | Self::EyesWarn
@@ -496,15 +496,6 @@ pub enum Sequence {
     GaugeDrop,
     SetSpeedReturn,
     HardBrake,
-    Bsd(BsdDemo),
-}
-
-/// Which blind spot a car is in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BsdDemo {
-    Left,
-    Right,
-    Both,
 }
 
 struct DemoDrive {
@@ -518,7 +509,7 @@ impl Sequence {
         let stopped = match self {
             Self::Stop => elapsed >= SWITCH_AT,
             Self::Go | Self::DozeGo => elapsed < 2.0,
-            Self::GaugeDrop | Self::SetSpeedReturn | Self::HardBrake | Self::Bsd(_) => false,
+            Self::GaugeDrop | Self::SetSpeedReturn | Self::HardBrake => false,
             _ => true,
         };
         let mut s = Signals {
@@ -547,11 +538,6 @@ impl Sequence {
                 s.source = Source::Hda;
                 s.camera_limit = 60;
                 s.desired_speed = 60.0;
-            }
-            Self::Bsd(demo) => {
-                let here = elapsed >= 0.0;
-                s.left_blindspot = here && demo != BsdDemo::Right;
-                s.right_blindspot = here && demo != BsdDemo::Left;
             }
             Self::HardBrake => {
                 // Brake hard behind a car, then hold the lower speed: the director breathes out.
@@ -586,12 +572,11 @@ impl Sequence {
         s
     }
 
-    fn prepare(self, bsd_look: BsdLook) -> Box<DemoDrive> {
+    fn prepare(self) -> Box<DemoDrive> {
         let mut drive = Box::new(DemoDrive {
             director: Director::new(),
             tapped: false,
         });
-        drive.director.set_next_bsd_look(bsd_look);
         // Skip the uneventful wait, keeping samples close enough for the continuity checks.
         // Doze starts after 20 s. For either wake-up, start already asleep (with Zzz).
         let lead_in = match self {
@@ -743,8 +728,6 @@ pub struct FaceDemo {
     current: Option<ActiveDemo>,
     idle_since: Option<f64>,
     presses: [u8; VARIED.len()],
-    /// Shared by the left and right buttons, so any press shows another look than the one before.
-    bsd_look: BsdLook,
     read_buf: [u8; MAX_CMD_BYTES],
 }
 
@@ -769,7 +752,6 @@ impl FaceDemo {
             current: None,
             idle_since: None,
             presses: [0; VARIED.len()],
-            bsd_look: BsdLook::default(),
             read_buf: [0; MAX_CMD_BYTES],
         }
     }
@@ -784,15 +766,6 @@ impl FaceDemo {
         let gaze =
             SeatGazeVariant::ALL[(count / Variation::ALL.len()) % SeatGazeVariant::ALL.len()];
         (Variation::ALL[count % Variation::ALL.len()], gaze)
-    }
-
-    /// The look this press shows. Only a car on one side uses it up.
-    fn next_bsd_look(&mut self, action: DemoAction) -> BsdLook {
-        let look = self.bsd_look;
-        if let DemoAction::Sequence(Sequence::Bsd(BsdDemo::Left | BsdDemo::Right)) = action {
-            self.bsd_look = look.next();
-        }
-        look
     }
 
     pub(super) fn variation(&self, now: f64, out: &Output) -> (Variation, f32) {
@@ -906,7 +879,6 @@ impl FaceDemo {
                                         ParsedCommand::Action(action) => {
                                             let (variation, gaze_variant) =
                                                 self.next_variation(action);
-                                            let bsd_look = self.next_bsd_look(action);
                                             self.active = true;
                                             self.current = Some(ActiveDemo {
                                                 action,
@@ -915,7 +887,7 @@ impl FaceDemo {
                                                 variation,
                                                 drive: match action {
                                                     DemoAction::Sequence(seq) => {
-                                                        Some(seq.prepare(bsd_look))
+                                                        Some(seq.prepare())
                                                     }
                                                     _ => None,
                                                 },
@@ -1330,6 +1302,14 @@ impl FaceDemo {
                     mode: PASS_MODE,
                 });
                 Scene::PassLook
+            }
+            DemoAction::BsdLeft | DemoAction::BsdRight => {
+                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                signals.left_blindspot = cur.action == DemoAction::BsdLeft;
+                signals.right_blindspot = !signals.left_blindspot;
+                overlays.bsd_left = signals.left_blindspot;
+                overlays.bsd_right = signals.right_blindspot;
+                Scene::Bsd
             }
             DemoAction::LeadClose => {
                 cruise_at(&mut signals, &mut overlays, 60.0);

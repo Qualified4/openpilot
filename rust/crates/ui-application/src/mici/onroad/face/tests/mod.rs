@@ -6,7 +6,7 @@ mod live;
 mod native;
 
 use super::{
-    director::{Badge, BsdLook, Corner, Director, Output, Overlays, PassInfo, React},
+    director::{Badge, Corner, Director, Output, Overlays, PassInfo, React},
     on_tap,
     paint::{Painter, Pen, H, W},
     pass::{
@@ -2578,25 +2578,14 @@ fn sustained_blind_spot_owns_gaze_through_turns_side_changes_and_release() {
                 }
             );
             let t = targets(o, &DAY);
-            let gx = t.face[F::Gx as usize];
-            // Checking ahead between glances, or looking left and right for cars on both sides, moves
-            // the gaze. It never points away from the only car.
-            if left != right {
-                let ahead = o.overlays.bsd_look == BsdLook::Glance
-                    && (0.85..1.55).contains(&(o.overlays.bsd_age % 4.));
-                assert!(if ahead { gx == 0. } else { gx * want >= 15. * 30. });
-            } else if !left {
-                assert_eq!(gx, 0.);
-            }
+            assert_eq!(t.face[F::Gx as usize], want);
             rig.update(DT as f32, o.t, t);
             if i == 0 && prev != 0. {
                 assert!((rig.v(F::Gx) - prev).abs() < 15.);
             }
         }
-        let want = if left == right { 0. } else { rig.targets.face[F::Gx as usize] };
-        // released, plain cruising adds life's sub-pixel fixation drift (item #823); taken, the gaze may
-        // still be settling after a glance
-        let tolerance = 0.7;
+        // released, plain cruising adds life's sub-pixel fixation drift (item #823)
+        let tolerance = if left || right { 0.1 } else { 0.7 };
         assert!((rig.v(F::Gx) - want).abs() < tolerance, "{}", rig.v(F::Gx));
     }
 }
@@ -2625,85 +2614,13 @@ fn blind_spot_overrides_ordinary_lead_gaze_but_yields_to_dm_and_fcw() {
         assert_eq!(o.scene, scene);
         let gx = targets(&o, &DAY).face[F::Gx as usize];
         if scene == Scene::Lead {
-            // The same look as on a free road.
-            let free = last(&run(&mut settled().0, &mut settled().1, b, 1.));
-            let mut want = targets(&free, &DAY).face;
-            want[F::Lead as usize] = targets(&o, &DAY).face[F::Lead as usize];
-            assert_eq!(targets(&o, &DAY).face, want);
-            assert_eq!(o.overlays.bsd_age, free.overlays.bsd_age);
+            assert_eq!(gx, -30.);
         } else {
             let mut control = o;
             control.overlays.bsd_left = false;
             control.signals.left_blindspot = false;
             assert_eq!(gx, targets(&control, &DAY).face[F::Gx as usize]);
         }
-    }
-}
-
-/// Every car beside gets another look than the last one, whole from the first frame, on a free road and
-/// behind a car. A signal that only blinks is the same car, and a car nobody saw the face watch
-/// (hidden by a warning) uses up no look.
-#[test]
-fn each_new_blind_spot_car_gets_the_next_look_at_once() {
-    use BsdLook::{Doubt, Glance, Watch};
-    let lead = Signals {
-        lead: true,
-        lead_d: 18.,
-        ..driving()
-    };
-    for base in [driving(), lead] {
-        let (mut d, mut now) = settled();
-        run(&mut d, &mut now, base, 3.);
-        let left = Signals {
-            left_blindspot: true,
-            ..base
-        };
-        let right = Signals {
-            right_blindspot: true,
-            ..base
-        };
-        let both = Signals {
-            right_blindspot: true,
-            ..left
-        };
-        let mut visit = |s: Signals, secs: f64, gap: f64| {
-            let seen = run(&mut d, &mut now, s, secs);
-            run(&mut d, &mut now, base, gap);
-            seen
-        };
-        for (s, side, want) in [
-            (left, -1., Watch),
-            (left, -1., Glance),
-            (left, -1., Doubt),
-            (right, 1., Watch),
-            (left, -1., Glance),
-            (right, 1., Doubt),
-        ] {
-            let seen = visit(s, 5., 1.5);
-            assert!(seen.iter().all(|o| o.overlays.bsd_look == want));
-            let first = targets(&seen[0], &DAY);
-            let pose = [F::LidT, F::Gx, F::Sx].map(|k| first.face[k as usize]);
-            assert_eq!(
-                (pose, first.bsd_mood.question),
-                match want {
-                    Watch => ([0.3, 30. * side, 0.], false),
-                    Glance => ([0., 16. * side, 20. * side], false),
-                    Doubt => ([0., 15. * side, 24. * side], true),
-                }
-            );
-            if want == Doubt {
-                let held = |o: &Output| targets(o, &DAY).bsd_mood == first.bsd_mood;
-                assert!(seen.iter().all(held), "no wait and no second phase");
-            }
-        }
-        let looks = |seen: &[Output]| seen[0].overlays.bsd_look;
-        assert_eq!(looks(&visit(left, 2., 0.3)), Watch);
-        assert_eq!(looks(&visit(left, 2., 1.5)), Watch, "it only blinked");
-        let fcw = Signals { fcw: true, ..left };
-        visit(fcw, 1., 4.);
-        let sweat = last(&visit(both, 3., 1.5));
-        assert!(targets(&sweat, &DAY).bsd_mood.drop);
-        assert_eq!(looks(&visit(right, 2., 1.5)), Glance, "none was spent unseen");
     }
 }
 
