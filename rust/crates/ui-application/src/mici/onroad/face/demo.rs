@@ -46,6 +46,9 @@ const TUNNEL_IN_SECS: f64 = 5.5;
 const TUNNEL_INSIDE_SECS: f64 = 2.5;
 /// Driving scenes and HUD graphics: long enough for a full cycle of their motion.
 const HUD_SECS: f64 = 5.0;
+/// One round of the look at a car on one side: the glances, the steady watch from 2.4 s and the
+/// question mark from 7 s to 11 s.
+const BSD_ONE_SIDE_SECS: f64 = 11.0;
 /// Set speed between demos as well, so the corner number never counts from or to 0.
 const CRUISE_KPH: f32 = 80.0;
 /// The bump comes after a moment of slowing down, and the calm face is seen again behind it.
@@ -204,8 +207,6 @@ impl DemoAction {
             "pass_look" => Some(Self::PassLook),
             "bsd_left" => Some(Self::Sequence(Sequence::Bsd(BsdDemo::Left))),
             "bsd_right" => Some(Self::Sequence(Sequence::Bsd(BsdDemo::Right))),
-            "bsd_long_left" => Some(Self::Sequence(Sequence::Bsd(BsdDemo::LongLeft))),
-            "bsd_long_right" => Some(Self::Sequence(Sequence::Bsd(BsdDemo::LongRight))),
             "bsd_both" => Some(Self::Sequence(Sequence::Bsd(BsdDemo::Both))),
             "lead_close" => Some(Self::LeadClose),
             "hands_warn" => Some(Self::HandsWarn),
@@ -360,6 +361,7 @@ impl DemoAction {
             Self::EgpuOn => EGPU_LOADING_SECS + 3.0,
             Self::EgpuOff => EGPU_FAIL_SECS,
             Self::Sequence(Sequence::Doze) => 16.0,
+            Self::Sequence(Sequence::Bsd(BsdDemo::Left | BsdDemo::Right)) => BSD_ONE_SIDE_SECS,
             Self::DriveCalm
             | Self::Show(Scene::Lead)
             | Self::Sequence(Sequence::Stop | Sequence::Hold) => 8.0,
@@ -435,13 +437,11 @@ pub enum Sequence {
     Bsd(BsdDemo),
 }
 
-/// Which blind spot a car is in. The long ones start with a car that has been there for a while.
+/// Which blind spot a car is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BsdDemo {
     Left,
     Right,
-    LongLeft,
-    LongRight,
     Both,
 }
 
@@ -487,10 +487,9 @@ impl Sequence {
                 s.desired_speed = 60.0;
             }
             Self::Bsd(demo) => {
-                let long = matches!(demo, BsdDemo::LongLeft | BsdDemo::LongRight);
-                let here = elapsed >= if long { -4.5 } else { 0.0 };
-                s.left_blindspot = here && !matches!(demo, BsdDemo::Right | BsdDemo::LongRight);
-                s.right_blindspot = here && !matches!(demo, BsdDemo::Left | BsdDemo::LongLeft);
+                let here = elapsed >= 0.0;
+                s.left_blindspot = here && demo != BsdDemo::Right;
+                s.right_blindspot = here && demo != BsdDemo::Left;
             }
             Self::HardBrake => {
                 // Brake hard behind a car, then hold the lower speed: the director breathes out.

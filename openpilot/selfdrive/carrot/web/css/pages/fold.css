@@ -184,7 +184,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 #pageTools .device-shortcuts > .device-console { grid-column: auto; }
 #pageTools .device-shortcuts > :is(#btnToolsWebSettings,#nordicDeviceSettings) { order: -1; }
 #pageTools .device-shortcuts > #btnReboot::before { color: var(--nordic-accent); }
-#pageTools .v2-device-grid > :has(> #externalModelLibrary[hidden]) { display: none; }
+#pageTools .v2-device-column > :has(> #externalModelLibrary[hidden]) { display: none; }
 /* Swap actions in place. Keep a line even before the installed version is known. */
 .fold-software:has(#nordicHomeReboot[data-ready="true"]) #nordicCheckUpdate,
 #updateCard:has(#btnGitForceSync:not([hidden])) #nordicDeviceUpdate { display: none; }
@@ -438,7 +438,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 #pageSetting #nordicMaster .fold-group { white-space: normal; }
 #pageSetting #nordicMaster button[data-nordic-setting] > span { min-width: 0; }
 @media (width < 850px) {
-  #pageTools .v2-device-grid > #updateCard { margin-bottom: 16px; }
+  #pageTools .v2-device-column > #updateCard { margin-bottom: 16px; }
   #pageSetting #foldHardware { margin-top: 20px; }
 }
 

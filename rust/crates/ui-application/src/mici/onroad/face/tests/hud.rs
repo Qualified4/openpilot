@@ -32,7 +32,7 @@ const RECT: Rect = Rect {
     height: H,
 };
 /// Every demo button (the Carrot Web test checks `DemoAction::parse` against the page).
-const DEMOS: [&str; 116] = [
+const DEMOS: [&str; 114] = [
     "greet_morning",
     "greet_day",
     "greet_evening",
@@ -81,8 +81,6 @@ const DEMOS: [&str; 116] = [
     "pass_look",
     "bsd_left",
     "bsd_right",
-    "bsd_long_left",
-    "bsd_long_right",
     "bsd_both",
     "lead_close",
     "hands_warn",
@@ -921,6 +919,38 @@ fn starting_a_drive_or_blocking_demos_interrupts_every_button_immediately() {
     }
 }
 
+/// The pixels a button leaves on the screen, from the command file to the painter: the `?` beside the
+/// watched eye once the car has stayed, and the bead of sweat with cars on both sides.
+#[test]
+fn blind_spot_demos_draw_the_question_mark_and_the_sweat() {
+    let lit = |raster: &Raster, xs: std::ops::Range<usize>| {
+        (50..190)
+            .flat_map(|y| xs.clone().map(move |x| (x, y)))
+            .filter(|(x, y)| raster.px[y * raster.w + x][1] > 120.0)
+            .count()
+    };
+    // Each button: a time before the symbol, a time with it, and the columns it takes.
+    for (action, before, shown_at, beside) in [
+        ("bsd_left", 4.0, 8.5, 55..100),
+        ("bsd_right", 4.0, 8.5, 436..481),
+        ("bsd_both", 0.5, 3.0, 378..408),
+    ] {
+        let mut player = Player::new();
+        let mut raster = Raster::new(W as usize, H as usize);
+        player.press(action);
+        let mut frames = vec![];
+        for i in 1..=(demo_secs(action) * 20.0) as usize - 1 {
+            raster.px.fill([0.0, 0.0, 0.0, 1.0]);
+            player.draw(0.05, &mut raster);
+            let t = i as f64 * 0.05;
+            if (t - before).abs() < 0.01 || (t - shown_at).abs() < 0.01 {
+                frames.push(lit(&raster, beside.clone()));
+            }
+        }
+        assert!(frames[0] == 0 && frames[1] > 100, "{action}: {frames:?}");
+    }
+}
+
 #[test]
 fn stop_demos_use_real_standstill_doze_and_distinct_wake_edges() {
     let mut player = Player::new();
@@ -1191,9 +1221,10 @@ fn hud_demos_show_what_their_buttons_say() {
     assert_eq!(at("pass_look", 3.4).2.pass.map(|p| p.dir), Some(1));
     assert_eq!(at("bsd_left", 1.0).0.bsd, (true, false));
     assert_eq!(at("bsd_right", 1.0).0.bsd, (false, true));
-    for (action, side) in [("bsd_long_left", -1.0), ("bsd_long_right", 1.0)] {
-        assert_eq!(at(action, 0.5).0.face[F::LidT as usize], 0.3, "the steady watch");
-        let mood = at(action, 4.0).0.bsd_mood;
+    for (action, side) in [("bsd_left", -1.0), ("bsd_right", 1.0)] {
+        let steady = at(action, 4.0).0.face[F::LidT as usize];
+        assert_eq!(steady, 0.3, "the steady watch");
+        let mood = at(action, 8.0).0.bsd_mood;
         assert!(mood.question && mood.lids == 1.0 && mood.side == side);
     }
     let both = at("bsd_both", 3.0).0;

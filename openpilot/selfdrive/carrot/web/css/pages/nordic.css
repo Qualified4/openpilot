@@ -581,7 +581,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 #nordicMaster [aria-checked=true] strong { background: var(--nordic-mark, var(--nordic-accent)); }
 #nordicMaster [aria-checked=true] strong::after { left: 19px; background: var(--nordic-base); }
 #pageSetting #nordicRecent { position: sticky; top: 0; padding: 8px 0; }
-.v2-device-grid { display: grid; align-items: start; gap: 12px; }
+.v2-device-grid, .v2-device-column { display: grid; align-items: start; gap: 12px; min-width: 0; }
 .v2-card .btn { min-height: 44px; }
 #updateCard { container-type: inline-size; }
 #updateCard .nordic-update-actions { min-height: 44px; }
