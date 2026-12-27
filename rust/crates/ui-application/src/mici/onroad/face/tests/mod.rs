@@ -5889,15 +5889,15 @@ fn tunnel_light_sensor_nan_is_ignored_and_missing_baseline_expires() {
 }
 
 #[test]
-fn tunnel_exit_needs_a_recent_rise_and_accepts_late_sunlight() {
+fn tunnel_exit_judges_the_light_outside_and_accepts_late_sunlight() {
     for (inside, outside, delay, expected) in [
-        (94., 96., 0, true),
-        (94.1, 96., 0, false),
+        (90., 97., 0, true),
+        (90., 96.9, 0, false),
+        (97., 97., 0, true),
+        (99., 95.2, 0, false),
         (90., 72., 0, false),
-        (97., 97., 0, false),
-        (90., 95.9, 0, false),
-        (90., 96., 16, true),
-        (90., 96., 17, false),
+        (90., 97., 16, true),
+        (90., 97., 17, false),
     ] {
         let mut d = Director::new();
         let mut now = 0.;
@@ -5949,7 +5949,7 @@ fn delayed_tunnel_sunlight_eases_in_without_restarting_the_exit() {
         let dim = run(&mut d, &mut now, s, (5 + delay) as f64 * DT);
         let mut prev = targets(&last(&dim), &DAY);
         assert_eq!((prev.squint_b, prev.sep_delta), (0., 0.));
-        s.light_sensor = 96.;
+        s.light_sensor = 98.;
         for i in 0..=8 {
             now += DT;
             let o = d.step(now, s);
@@ -5967,27 +5967,6 @@ fn delayed_tunnel_sunlight_eases_in_without_restarting_the_exit() {
             prev = tg;
         }
         assert_eq!((prev.squint_b, prev.sep_delta), (0.21, -4.));
-    }
-}
-
-#[test]
-fn tunnel_exit_uses_only_the_last_two_seconds_of_rises() {
-    for (frames, day) in [(45, true), (46, false)] {
-        let mut d = Director::new();
-        let mut now = 0.;
-        let mut s = Signals {
-            navi_tunnel: true,
-            light_sensor: 90.,
-            ..driving()
-        };
-        run(&mut d, &mut now, s, 4.);
-        s.light_sensor = 96.;
-        // A step at frame 0 qualifies through frame 9. Confirmation is five frames after exit.
-        run(&mut d, &mut now, s, (frames - 1) as f64 * DT);
-        s.navi_tunnel = false;
-        let exit = run(&mut d, &mut now, s, 6. * DT);
-        assert_eq!(last(&exit).scene, Scene::TunnelExit);
-        assert_eq!(last(&exit).overlays.tunnel_day, day);
     }
 }
 

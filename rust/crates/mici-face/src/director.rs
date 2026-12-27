@@ -893,36 +893,12 @@ struct TunnelState {
     raw: bool,
     since: f64,
     in_tunnel: bool,
-    // Time-stamped samples cover half a second even if the renderer runs faster than 20 Hz.
-    light_history: [Option<(f64, f32)>; 16],
-    next_light: usize,
-    last_rise: Option<f64>,
     outdoor_light: Option<f32>,
     last_light_t: Option<f64>,
     active: Option<TunnelCue>,
 }
 
 impl TunnelState {
-    fn bright_exit(&mut self, now: f64, light: f32) -> bool {
-        if !(0.0..=100.0).contains(&light) {
-            return false;
-        }
-        // Pick the most recent sample at least 0.5 s old. Never bridge a sensor outage.
-        let len = self.light_history.len();
-        let last = self.light_history[(self.next_light + len - 1) % len];
-        if last.is_none_or(|(at, _)| now - at >= 0.04) {
-            self.light_history[self.next_light] = Some((now, light));
-            self.next_light = (self.next_light + 1) % len;
-        }
-        let baseline = (0..len)
-            .filter_map(|i| self.light_history[(self.next_light + len - 1 - i) % len])
-            .find(|(at, _)| now - at >= 0.5 - 1e-6);
-        if baseline.is_some_and(|(at, old)| now - at <= 0.6 && light - old >= 2.0) {
-            self.last_rise = Some(now);
-        }
-        light >= 96.0 && self.last_rise.is_some_and(|at| now - at <= 2.0 + 1e-6)
-    }
-
     fn reset(&mut self, now: f64) {
         *self = Self {
             since: now,
@@ -935,7 +911,6 @@ impl TunnelState {
             self.reset(now);
             return None;
         }
-        let bright_exit = self.bright_exit(now, s.light_sensor);
         // Track slow outdoor ambient baseline while outside a tunnel so portal shadowing
         // right before `naviTunnel: 0->1` does not misclassify daytime entry as night.
         // Ignore NaN/non-finite samples and expire stale daytime baselines after sustained loss.
@@ -998,7 +973,8 @@ impl TunnelState {
                         },
                     });
                 } else {
-                    let is_day = bright_exit;
+                    // The flag drops after the car is out, so the light now is the outdoor light.
+                    let is_day = s.light_sensor >= TUNNEL_DAY_LIGHT_MIN;
                     self.active = Some(TunnelCue {
                         kind: TunnelKind::Exit,
                         is_day,
@@ -1021,7 +997,7 @@ impl TunnelState {
                 && !cue.is_day
                 && !self.raw
                 && now - cue.start <= 0.8 + 1e-6
-                && bright_exit
+                && s.light_sensor >= TUNNEL_DAY_LIGHT_MIN
             {
                 cue.is_day = true;
                 cue.upgraded_at = Some(now);
