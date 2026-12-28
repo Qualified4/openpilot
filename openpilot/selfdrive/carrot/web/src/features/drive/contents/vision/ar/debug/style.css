@@ -130,14 +130,6 @@
   overflow-x: hidden;
   pointer-events: auto;
   user-select: text;
-  scrollbar-width: thin;
-  scrollbar-color: var(--md-outline, rgba(255, 255, 255, 0.22)) transparent;
-}
-
-.ar-debug__body::-webkit-scrollbar { width: 6px; }
-.ar-debug__body::-webkit-scrollbar-thumb {
-  border-radius: var(--r-round, 999px);
-  background: var(--md-outline, rgba(255, 255, 255, 0.22));
 }
 
 /* ── 섹션 / 행 ────────────────────────────────────── */

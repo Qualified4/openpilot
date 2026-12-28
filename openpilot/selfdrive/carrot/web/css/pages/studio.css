@@ -216,7 +216,10 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 #pageSetting #foldCategories button:not(.btn) { min-height: 44px; border: 0; border-radius: var(--seg-key-radius); }
 #pageSetting #foldCategories button[aria-pressed="false"] { background: none; color: var(--nordic-secondary); }
 #pageSetting #foldCategories button::before { content: none; }
-#pageSetting #foldMore button:not(.btn) { border-radius: 12px; }
+/* The other categories: small filter chips under the tabs; the chosen one is inked. */
+#pageSetting #foldMore:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; }
+#pageSetting #foldMore button:not(.btn) { min-height: 32px; padding: 0 11px; border: 1px solid var(--nordic-key-line); border-radius: 10px; background: var(--nordic-surface); color: var(--nordic-secondary); font-size: 13px; line-height: 1; white-space: nowrap; }
+#pageSetting #foldMore button[aria-pressed="true"]:not(.btn) { border-color: transparent; background: var(--nordic-text); color: var(--nordic-base); }
 #pageSetting #foldHardware { border-color: var(--nordic-card-border); border-radius: var(--inset-radius); }
 
 /* ── Tuner ──────────────────────────────────────────────────── */
@@ -463,4 +466,33 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
   #updateCard .hybrid-steps li { min-height: 44px; padding: 0 0 0 28px; font-size: 14px; line-height: 16px; }
   #updateCard .hybrid-steps li:last-child { min-height: 16px; }
   #updateCard .hybrid-steps li:not(:last-child)::after { top: 14px; bottom: 0; left: 6px; right: auto; width: 2px; height: auto; }
+}
+
+/* Scrollbars sit in the page gutter, clear of the cards: the scroller reaches
+   past its column by the bar and a gap, so cards keep the width of the headings. */
+@media (hover: hover) and (pointer: fine) {
+  :root { --bar-gap: 4px; --bar-reach: calc(var(--scrollbar-size) + var(--bar-gap)); }
+
+  #pageSetting #settingScreenHost,
+  .app-dialog--face-demo .app-dialog__body { width: calc(100% + var(--bar-reach)); margin-inline-end: calc(-1 * var(--bar-reach)); padding-inline-end: var(--bar-reach); }
+  #pageSetting #settingScreenHost > :is(#settingScreenGroups, #settingScreenItems),
+  #pageTools > .tools-scroll-stack,
+  .mici-face-demo__groups { padding-inline-end: var(--bar-gap); scrollbar-gutter: stable; }
+  #pageTools > .tools-scroll-stack,
+  .mici-face-demo__groups { margin-inline-end: calc(-1 * var(--bar-reach)); }
+  @media (min-width: 850px) {
+    #pageSetting #settingScreenHost > :is(#settingScreenGroups, #settingScreenItems) { margin-inline-end: calc(-1 * var(--bar-reach)); }
+  }
+
+  #pageHome { padding-inline-end: calc(var(--fold-edge) - var(--scrollbar-size)); scrollbar-gutter: stable; }
+  #pageLogs :is(.dashcam-routes, .screenrecord-list) { padding-inline-end: calc(var(--logs-content-inline) - var(--scrollbar-size)); }
+  @media (min-width: 768px) {
+    #pageLogs .hybrid-records { column-gap: 16px; }
+    #pageLogs #dashcamRoutes { margin-inline-end: calc(-1 * var(--bar-reach)); padding-inline-end: var(--bar-gap); }
+  }
+
+  /* Keep the thumb off the rounded ends of a card that scrolls. */
+  :is(.hybrid-record-detail, .mici-face-demo__groups)::-webkit-scrollbar-track { margin-block: 14px; }
+
+  #nordicRecentRows { padding-bottom: 6px; scrollbar-width: auto; }
 }

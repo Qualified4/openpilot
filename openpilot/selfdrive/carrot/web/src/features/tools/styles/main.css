@@ -510,7 +510,6 @@
   max-height: min(40dvh, 320px);
   overflow: auto;
   overflow-anchor: none;
-  scrollbar-width: thin;
   padding: 8px 12px;
   border: 0;
   border-radius: 8px;
@@ -719,7 +718,6 @@
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   touch-action: pan-y;
 }
 .tools-console-log__card {

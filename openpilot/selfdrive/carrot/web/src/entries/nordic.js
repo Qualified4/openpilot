@@ -131,10 +131,9 @@ function renderCategories() {
   moreCategories.replaceChildren();
   const labels = {
     favorites: getSettingFavoritesLabel(), gap: getSettingGroupLabel("FOCUS_GAP"),
-    steer: getSettingGroupLabel("FOCUS_STEER"), lane: getUIText("fold_lane"),
+    steer: getSettingGroupLabel("FOCUS_STEER"), all: getUIText("fold_all"), lane: getUIText("fold_lane"),
     speed: getUIText("fold_speed"), hardware: getUIText("fold_hardware"),
     device: getSettingGroupLabel("FOCUS_DEVICE"), general: getSettingGroupLabel("GENERAL_START_AUTO"),
-    all: getUIText("fold_all"),
   };
   const main = ["favorites", "gap", "steer"];
   for (const [id, label] of Object.entries(labels)) {

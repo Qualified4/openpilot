@@ -73,7 +73,7 @@ body { font-family: Pretendard, Roboto, "DejaVu Sans", "Noto Sans KR", "Apple SD
   mask: var(--icon) center / contain no-repeat; vertical-align: middle;
 }
 :is(#foldSettings,.fold-model,.fold-vpn,#foldHardware)::after { mask-image: var(--fold-chevron); width: 16px; height: 16px; color: var(--nordic-muted); }
-.fold-brand svg { flex: none; width: 28px; height: 28px; }
+.fold-brand img { flex: none; width: 28px; height: 28px; }
 nav.topbar { gap: 0; }
 nav.topbar .nav-btn, nav.topbar .nav-btn.active { flex: 1 1 0; height: 100%; border-radius: 0; font-size: 13px; background: transparent; }
 nav.topbar .nav-btn > span:last-child { display: flex; flex-direction: column; align-items: center; gap: 6px; }

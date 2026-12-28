@@ -100,7 +100,6 @@
   background: color-mix(in srgb, var(--md-surface) 48%, transparent);
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
   touch-action: pan-y pinch-zoom;
   user-select: none;
   -webkit-user-select: none;

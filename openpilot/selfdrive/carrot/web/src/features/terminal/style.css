@@ -616,23 +616,12 @@ body.support-terminal-dialog-open .app-toast-host {
 .terminal-xterm .xterm-viewport {
   background-color: transparent !important;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--md-outline) 48%, transparent) transparent;
   touch-action: pan-x pan-y;
   -webkit-overflow-scrolling: touch;
 }
 
 .terminal-xterm::-webkit-scrollbar {
   display: none;
-}
-
-.terminal-xterm .xterm-viewport::-webkit-scrollbar {
-  width: 8px;
-}
-
-.terminal-xterm .xterm-viewport::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--md-outline) 42%, transparent);
 }
 
 /* On-screen key/control bar for touch devices. It replaces the old command
