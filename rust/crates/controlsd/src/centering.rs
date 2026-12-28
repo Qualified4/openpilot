@@ -1145,10 +1145,6 @@ impl Centering {
             .map_or(self.accel_out, |request| request.accel)
     }
 
-    pub(crate) fn overridden(&self) -> bool {
-        self.block & (Block::Driver as u32 | Block::LaneChange as u32) != 0
-    }
-
     pub fn guard_accel(&self) -> f64 {
         self.guard.accel
     }
@@ -1892,7 +1888,6 @@ mod tests {
         fn gated_tick(&mut self, mut s: Sample<'_>, measured: f64, gate: Option<&[f64; 5]>) -> f64 {
             s.frame_id = self.frame / 5;
             self.frame += 1;
-            let was_guarded = self.c.guard_accel() != 0.;
             let raw = self.c.update(&s);
             if let Some(&[_, left, right, ul, ur]) = gate {
                 self.c.path.weights[0] *= left;
@@ -1917,9 +1912,7 @@ mod tests {
                 )
                 .unwrap()
                 .0;
-            if !was_guarded || !self.c.overridden() {
-                assert!((self.command - before).abs() * s.speed.powi(2) <= 0.050001);
-            }
+            assert!((self.command - before).abs() * s.speed.powi(2) <= 0.050001);
             (self.command - self.model) * s.speed.powi(2)
         }
         fn warm(s: Sample<'_>) -> Self {
@@ -3414,7 +3407,7 @@ mod tests {
     }
 
     #[test]
-    fn guard_override_returns_the_ordinary_command_immediately() {
+    fn guard_override_stops_request_and_slews_command_to_zero() {
         let lines = guard_case();
         let s = sample(22., &lines);
         for driver in [true, false] {
@@ -3428,8 +3421,17 @@ mod tests {
                 right_blinker: !driver,
                 ..s
             };
-            assert_eq!(r.tick(stop, 0.), 0.);
-            assert_eq!(r.tick(stop, 0.), 0.);
+            let mut previous = r.command;
+            for tick in 0..13 {
+                r.tick(stop, 0.);
+                assert_eq!(r.c.guard_accel(), 0.);
+                assert!(r.command >= previous && r.command <= 0.);
+                if tick == 0 {
+                    assert!(r.command < 0.);
+                }
+                previous = r.command;
+            }
+            assert_eq!(r.command, 0.);
         }
     }
 
