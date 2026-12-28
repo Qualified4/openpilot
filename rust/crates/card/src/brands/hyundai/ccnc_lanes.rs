@@ -152,9 +152,11 @@ impl Change {
         frame: LaneFrame,
         allow_crossing: bool,
         signed_crossing: bool,
+        observed: bool,
     ) -> [f64; 2] {
         let side = self.side;
-        if !self.crossed && allow_crossing {
+        // An inferred distance can reach zero solely because the lane widens.
+        if !self.crossed && allow_crossing && (observed || signed_crossing) {
             let raw = targets[side];
             let shifted =
                 signed_crossing || raw < 0.1 || (self.minimum < 0.5 && raw - self.minimum > 0.3);
@@ -367,6 +369,15 @@ const SPINE_MAX_LATERAL_SPEED: f64 = 2.0;
 const SPINE_SPEED_WINDOW: f64 = 0.5;
 const SPINE_SPEED_MIN_SPAN: f64 = 0.25;
 
+// Compare centres when possible: the 12-27 turn approach had a 4.55 m model
+// lane over a 3.3 m map lane. Allow more uncertainty for a single boundary.
+// At 0.3 m/s, 0.6 m plus 0.3 s releases after about 2.3 s of drift.
+const CENTRE_DRIFT: f64 = 0.6;
+const SINGLE_LINE_DRIFT: f64 = 0.8;
+const DRIFT_DURATION: f64 = 0.3;
+// Exclude turn noise (0.00-0.03) while retaining the 0.10 automatic change case.
+const LANE_CHANGE_MIN_PROB: f64 = 0.05;
+
 /// The car crossed a lane line when the model renames its inner lines: both jump the same way by
 /// most of a lane within half a second, and the line on that side was under the car just before.
 #[derive(Default)]
@@ -439,6 +450,7 @@ struct Spine {
     rejected: bool,
     crossed: bool,
     saturation: Option<(f64, f64)>,
+    drift: Option<(f64, f64)>,
     model_aligned: bool,
     unlocked_at: Option<f64>,
 }
@@ -462,6 +474,39 @@ fn lane_coordinate(positions: [f64; 2]) -> f64 {
 }
 
 impl Spine {
+    fn drifting(
+        &mut self,
+        now: f64,
+        u: f64,
+        width: f64,
+        lines: Option<[f64; 2]>,
+        geometry: Option<&GeometryInput>,
+    ) -> bool {
+        if self.drift.is_some_and(|(_, last)| now - last > 0.25) {
+            self.drift = None;
+        }
+        let Some([l, r]) = lines else { return false };
+        let Some([lp, rp]) = geometry.and_then(|g| g.probs.get(1..3)) else {
+            return false;
+        };
+        let (error, threshold) = match (*lp > 0.3, *rp > 0.3) {
+            (true, true) if (2.5..=5.5).contains(&(r - l)) => {
+                ((u * width + (l + r) * 0.5).abs(), CENTRE_DRIFT)
+            }
+            (true, false) if l.is_finite() => ((width * (0.5 + u) + l).abs(), SINGLE_LINE_DRIFT),
+            (false, true) if r.is_finite() => ((width * (0.5 - u) - r).abs(), SINGLE_LINE_DRIFT),
+            _ => return false,
+        };
+        // A near lane-width jump is a relabel, owned by LineCrossing.
+        if !(threshold < error && error < width - SINGLE_LINE_DRIFT) {
+            self.drift = None;
+            return false;
+        }
+        let (start, last) = self.drift.get_or_insert((now, now));
+        *last = now;
+        now - *start >= DRIFT_DURATION
+    }
+
     fn update(
         &mut self,
         now: f64,
@@ -535,6 +580,7 @@ impl Spine {
                 || self.hand_back_age(now).is_some()
                 || (self.rejected && auto_side.is_none() && manual.side.is_some());
             self.rejected = locked.is_some();
+            self.drift = None;
             if locked.is_none() {
                 self.lanes.clear();
             }
@@ -556,11 +602,17 @@ impl Spine {
             manual.accept(side);
             self.crossed = true;
             self.model_aligned = false;
+            self.drift = None;
             self.saturation = None;
             self.anchor = Some(if side == 0 { 0.5 } else { -0.5 } - coordinate);
             return Some(on_line(side, width));
         }
         let u = (coordinate + anchor).clamp(-0.5, 0.5);
+        if !self.crossed && self.drifting(now, u, width, lines, geometry) {
+            self.rejected = true;
+            self.release(now);
+            return None;
+        }
         // Once the renamed lines are reliable in the new lane, hand back
         // before a diverging map can carry the display to the next line.
         let inside =
@@ -628,6 +680,7 @@ impl Spine {
 
     fn release(&mut self, now: f64) {
         self.anchor = None;
+        self.drift = None;
         self.saturation = None;
         self.crossed = false;
         self.unlocked_at = Some(now);
@@ -751,7 +804,8 @@ impl LanePanel {
             let g = geometry?;
             let &p = g.probs.get(i + 1)?;
             let y = g.lines.get(i + 1)?.1.first()?.abs();
-            (y.is_finite() && (p > 0.3 || lane_change_bypass)).then_some(y)
+            (y.is_finite() && (p > 0.3 || (lane_change_bypass && p > LANE_CHANGE_MIN_PROB)))
+                .then_some(y)
         });
         let was_crossed = self.spine.crossed;
         let spine = if model_lanes_present {
@@ -849,6 +903,7 @@ impl LanePanel {
                     frame,
                     allowed,
                     signed_crossing == Some(side),
+                    observed[side].is_some(),
                 );
                 if !crossed && change.crossed {
                     self.manual_crossing.accept(side);
@@ -1032,6 +1087,108 @@ mod tests {
     /// mapd's coordinate re-centred by a lane past 0.55, as on the wire.
     fn wire(u: f32) -> f32 {
         u - (u + 0.45).floor()
+    }
+
+    #[test]
+    fn centre_drift_releases_after_sustained_disagreement() {
+        let mut panel = LanePanel::default();
+        let car = CarState {
+            speed: 10.,
+            blinkers: [true, false],
+            ..Default::default()
+        };
+        for i in 0..=50 {
+            let now = 1_000_000_000 + i * 50_000_000;
+            let m = model(now, [-2.275, 2.275], [0.9; 2], None);
+            let map = spine_map(i as f32 * 0.015 / 3.5);
+            panel.update(now, Some(&m), car, 0., Some(&map));
+            // At 0.3 m/s, the threshold is reached at 2 s (one tick of f32 rounding).
+            if i < 46 {
+                assert!(!panel.spine.rejected);
+            }
+            if i >= 48 {
+                assert!(panel.spine.rejected);
+            }
+        }
+    }
+
+    #[test]
+    fn turning_lane_drift_releases_before_the_edge() {
+        for (side, lines, probs) in [
+            (1, [-1.73, 1.5], [0.43, 0.08]),
+            (0, [-1.4, 1.4], [0.87, 0.58]),
+        ] {
+            let mut panel = LanePanel::default();
+            let car = CarState {
+                speed: 10.,
+                blinkers: [side == 0, side == 1],
+                ..Default::default()
+            };
+            for i in 0..=32 {
+                let now = 1_000_000_000 + i * 50_000_000;
+                let map = spine_map(if side == 0 { -0.012 } else { 0.012 } * i as f32);
+                let m = model(now, lines, probs, None);
+                let output = panel.update(now, Some(&m), car, 0., Some(&map));
+                assert!(!output.crossed);
+                assert!(output.positions.unwrap()[side] > 0.3);
+            }
+            assert!(panel.spine.rejected);
+        }
+    }
+
+    #[test]
+    fn wide_lane_and_full_width_relabel_do_not_release_the_lock() {
+        let mut panel = LanePanel::default();
+        spine_run(&mut panel, &[(0., [-2.6, 2.6]); 10], 0);
+        // The old left line was far from ego, so this relabel is not a crossing.
+        let ticks: Vec<_> = (0..25)
+            .map(|i| (i as f32 * 0.015 / 3.5, [-5.25, -1.75]))
+            .collect();
+        assert_eq!(wraps(&spine_run(&mut panel, &ticks, 10)), 0);
+        assert!(panel.spine.anchor.is_some());
+        assert!(!panel.spine.crossed);
+    }
+
+    #[test]
+    fn blinker_change_wraps_once_without_a_centre_bounce() {
+        let mut panel = LanePanel::default();
+        let car = CarState {
+            speed: 12.,
+            blinkers: [false, true],
+            ..Default::default()
+        };
+        let mut left = Vec::new();
+        for i in 0..60 {
+            let now = 1_000_000_000 + i * 50_000_000;
+            let u = 0.012 * i as f32;
+            let right = if i < 44 { 1.75 } else { 5.25 } - 3.5 * f64::from(u);
+            let m = model(now, [right - 3.5, right], [0.1; 2], Some(1));
+            let map = spine_map(wire(u));
+            let output = panel.update(now, Some(&m), car, 0., Some(&map));
+            left.push(output.positions.unwrap()[0]);
+        }
+        assert_eq!(wraps(&left), 1);
+        assert!(left.windows(2).all(|w| {
+            let step = (w[1] - w[0]).abs();
+            step <= 0.5 || step >= 3.
+        }));
+    }
+
+    #[test]
+    fn single_side_inference_never_triggers_a_change_or_sets_its_minimum() {
+        let mut panel = LanePanel::default();
+        let car = CarState {
+            speed: 10.,
+            blinkers: [true, false],
+            ..Default::default()
+        };
+        for i in 0..12 {
+            let now = 1_000_000_000 + i * 50_000_000;
+            let m = model(now, [-0.02, panel.width - 0.05], [0.02, 0.9], Some(0));
+            let output = panel.update(now, Some(&m), car, 0., None);
+            assert!(!output.crossed);
+            assert!(panel.change.as_ref().unwrap().minimum > 0.5);
+        }
     }
 
     #[test]
