@@ -758,7 +758,6 @@ html[data-theme="light"] .nordic-unsent { background: var(--nordic-surface); bor
 html[data-theme="light"] .egpu-model-card__state { color: var(--nordic-accent); background: var(--nordic-tint); }
 html[data-theme="light"] .egpu-model-card[data-state="compiled"] .egpu-model-card__state { color: var(--md-success); background: var(--md-success-cont); }
 html[data-theme="light"] :is(.egpu-model-card[data-state="error"] .egpu-model-card__state, .model-library[data-state="error"] .model-library__summary p) { color: var(--md-error); }
-html[data-theme="light"] .terminal-support-open.has-pending { color: var(--md-warning); }
 html[data-theme="light"] :is(.terminal-head,.terminal-xterm,.terminal-shell,.terminal-screen) { background: var(--nordic-surface); }
 
 html[data-theme="light"] { accent-color: var(--nordic-mark); }

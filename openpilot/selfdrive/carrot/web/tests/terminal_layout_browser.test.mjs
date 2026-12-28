@@ -36,16 +36,18 @@ for (const [width, height] of [[1200, 900], [680, 840], [390, 844]]) for (const 
       const page = await open(browser, width, height, theme);
       await page.locator("#btnTools").click();
       await page.locator("#btnTerminal").click();
-      await page.locator("#btnTerminalReconnect").waitFor();
+      await page.locator("#terminalKeys button").first().waitFor();
       await page.waitForFunction(() => !document.querySelector(".page-transitioning, .tab-enter")
         && document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity || a.playState === "finished"));
       if (evidence) await page.screenshot({ path: path.join(evidence, `${width}-${theme}.png`) });
-      const { bar, shell, controls } = await page.evaluate(() => {
+      const { bar, shell, head, output, controls } = await page.evaluate(() => {
         const box = el => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height }; };
         const shown = [...document.querySelectorAll("#pageTerminal button, #pageTerminal summary")].filter(el => el.checkVisibility());
         return {
           bar: box(document.querySelector("nav.topbar")),
           shell: box(document.querySelector(".terminal-shell")),
+          head: box(document.querySelector(".terminal-head")),
+          output: box([...document.querySelectorAll("#terminalScreen, #terminalXterm")].find(el => el.checkVisibility())),
           controls: shown.map(el => {
             const r = box(el);
             const points = [r.top + 2, (r.top + r.bottom) / 2, r.bottom - 2];
@@ -55,13 +57,15 @@ for (const [width, height] of [[1200, 900], [680, 840], [390, 844]]) for (const 
           }),
         };
       });
-      for (const id of ["btnSupportTerminalOpen", "btnTerminalReconnect"]) assert.ok(controls.some(c => c.id === id), id);
+      assert.equal(await page.locator(".terminal-head button").count(), 0);
+      assert.deepEqual(await page.locator("#terminalMeta, #terminalSessionMeta").evaluateAll(els => els.map(el => el.checkVisibility())), [true, true]);
+      assert.ok(output.top >= head.bottom - 0.5 && output.height > height / 3, "terminal output is covered or squeezed");
       assert.deepEqual(controls.filter(c => !c.reachable || c.clipped || c.left < 0 || c.right > width).map(c => c.id), []);
       assert.ok(shell.bottom <= bar.top + 0.5 || shell.top >= bar.bottom - 0.5, "terminal and tab bar overlap");
       assert.ok(shell.bottom <= height + 0.5, "terminal runs past the screen");
       const toastTop = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".app-toast-host")).top));
       const headBottom = await page.evaluate(() => document.querySelector(".terminal-head").getBoundingClientRect().bottom);
-      assert.ok(toastTop >= headBottom, `a toast covers the connection buttons: ${toastTop} < ${headBottom}`);
+      assert.ok(toastTop >= headBottom, `a toast covers the connection status: ${toastTop} < ${headBottom}`);
     } finally {
       await browser.close();
     }

@@ -287,14 +287,6 @@ for (const [width, height] of sizes.filter(([w]) => [390, 555, 1089].includes(w)
             carrotReplayControls.hidden = true;
           });
         }
-        if (tab === "terminal") {
-          await page.evaluate(() => btnSupportTerminalOpen.click());
-          await page.waitForSelector("#appDialog.app-dialog--support-terminal:visible");
-          await page.evaluate(() => showAppToast("연결을 확인하세요.", { tone: "error" }));
-          assert.ok(await page.evaluate(() => Number(getComputedStyle(appToastHost).zIndex) > Number(getComputedStyle(appDialog).zIndex)));
-          await page.locator("#appDialogConfirm").click();
-          await page.waitForSelector("#appDialog", { state: "hidden" });
-        }
         await page.evaluate(() => CarrotUI.toast.dismiss({ immediate: true }));
         assert.deepEqual(await page.evaluate(toastGeometry), before);
       }
