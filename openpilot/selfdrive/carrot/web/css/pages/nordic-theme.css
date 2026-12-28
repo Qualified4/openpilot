@@ -11,6 +11,10 @@ html[data-theme="light"] {
   --nordic-fill: #cf4611;
   --nordic-fill-pressed: #b33a0b;
   --nordic-fill-border: transparent;
+  --nordic-fill-face: linear-gradient(180deg, #da541d, #cf4611 32%, #c9420f 68%, #bb3a0a);
+  --nordic-fill-face-hover: linear-gradient(180deg, #d44d17, #ca430f 32%, #c03d0c 68%, #b03507);
+  --nordic-fill-bevel: inset 0 1px 0 rgb(255 158 112 / 24%), inset 0 -1px 0 rgb(96 24 0 / 26%);
+  --nordic-fill-lift: 0 1px 2px rgb(124 40 6 / 26%), 0 7px 16px -5px rgb(207 70 17 / 46%);
   --nordic-on-fill: #fff;
   --nordic-ink: #b03a0c;
   --nordic-accent: var(--nordic-ink);
@@ -23,6 +27,9 @@ html[data-theme="light"] {
   --nordic-key-line: #d5d0c3;
   --nordic-key-shadow: 0 2px 0 #cfc9bb, 0 4px 8px rgb(52 46 30 / 12%);
   --nordic-well: #e9e6dd;
+  --nordic-ruler: linear-gradient(var(--nordic-groove), var(--nordic-surface) 30% 62%, var(--nordic-groove));
+  --nordic-ruler-line: var(--nordic-key-line);
+  --nordic-ruler-shadow: none;
   --nordic-well-line: #dad5c8;
   --nordic-lcd: #26241f;
   --nordic-lcd-text: #f6f3ea;

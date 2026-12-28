@@ -6,7 +6,7 @@ function topCar(x, y, angle = 0, opacity = 1) {
 }
 
 // Two cars in profile. Ranges up to 10 m draw the gap to the scale of the
-// 4.9 m car; longer ones only show how far along the range the value is.
+// 4.9 m own car; longer ones only show how far along the range the value is.
 function gapSvg(model, value, fraction, amber, caption) {
   const metre = 150 / 4.9;
   const metres = value / model.scale;
@@ -15,14 +15,18 @@ function gapSvg(model, value, fraction, amber, caption) {
   const left = 320 - gap / 2;
   const right = 320 + gap / 2;
   const ground = 130;
-  const car = (x, lead) => `<image href="/assets/sonata-side.webp" x="${x}" y="${ground - 47}" width="150" height="50"/>
-    <g opacity=".12"><image href="/assets/sonata-side.webp" x="${x}" y="${-ground - 47}" width="150" height="50" transform="scale(1 -1)"/></g>
-    ${lead ? `<circle cx="${x + 5}" cy="${ground - 31}" r="13" fill="#ff4a3a" opacity=".16"/><circle cx="${x + 5}" cy="${ground - 31}" r="6" fill="#ff4a3a" opacity=".4"/>` : ""}`;
+  const car = (name, x, width, height) => {
+    const image = y => `<image href="/assets/${name}.webp" x="${x}" y="${y}" width="${width}" height="${height}"`;
+    const below = 2.8;
+    return `${image(ground + below - height)}/><g opacity=".12">${image(below - ground - height)} transform="scale(1 -1)"/></g>`;
+  };
+  const lamp = `cx="${right + 5}" cy="${ground - 26}" fill="#ff4a3a"`;
   const ticks = toScale ? Array.from({ length: Math.ceil(metres) - 1 }, (_, i) => `M${left + (i + 1) * metre} ${ground + 4}v8`).join("") : "";
   const label = Math.max(64, caption.length * 10 + 20);
   return `<svg viewBox="0 18 640 158" role="img" aria-label="${caption}">
     <path d="M0 ${ground}H640" stroke="var(--nordic-groove)"/>
-    ${car(left - 150, false)}${car(right, true)}
+    ${car("sonata-side", left - 150, 150, 50)}${car("lead-suv-side", right, 142.4, 52.2)}
+    <circle ${lamp} r="13" opacity=".16"/><circle ${lamp} r="6" opacity=".4"/>
     <rect x="${left}" y="${ground - 62}" width="${gap}" height="62" fill="${amber}" opacity=".14"/>
     <path d="M${left} ${ground - 62}V${ground + 12}M${right} ${ground - 62}V${ground + 12}" stroke="${amber}" stroke-width="1.5" stroke-dasharray="3 3"/>
     <path d="M${left} ${ground + 12}H${right}${ticks}" stroke="${amber}" stroke-width="2" fill="none"/>

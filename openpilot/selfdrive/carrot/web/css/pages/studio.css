@@ -11,6 +11,26 @@
   font-weight: 600;
 }
 .studio-key.btn:active:not(:disabled) { box-shadow: none; background: var(--nordic-raised); }
+
+/* Filled accent buttons: a same-hue gradient, a tinted shadow and a warm bevel. No white edge. */
+html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-update-actions > .btn:not(#btnGitForceSync), .btn--filled, .hybrid-primary.btn,
+  .c-state-surface__action--primary, .setting-toolbar-action--primary) { border-width: 0; }
+html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-update-actions > .btn:not(#btnGitForceSync), .btn--filled, .hybrid-primary.btn,
+  .c-state-surface__action--primary, .setting-toolbar-action--primary):not(:disabled) {
+  background: var(--nordic-fill-face) var(--nordic-fill);
+  box-shadow: var(--nordic-fill-bevel), var(--nordic-fill-lift);
+  color: var(--nordic-on-fill);
+}
+@media (hover: hover) and (pointer: fine) {
+  html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-update-actions > .btn:not(#btnGitForceSync), .btn--filled, .hybrid-primary.btn,
+  .c-state-surface__action--primary, .setting-toolbar-action--primary):hover:not(:disabled) { background: var(--nordic-fill-face-hover) var(--nordic-fill); }
+}
+html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-update-actions > .btn:not(#btnGitForceSync), .btn--filled, .hybrid-primary.btn,
+  .c-state-surface__action--primary, .setting-toolbar-action--primary):active:not(:disabled) {
+  background: var(--nordic-fill-pressed);
+  box-shadow: inset 0 2px 4px rgb(80 20 0 / 34%);
+  transform: translateY(1px);
+}
 .studio-key.btn:disabled { color: var(--nordic-muted); opacity: .5; }
 
 /* A sunken track whose chosen segment is a raised key. */
@@ -177,9 +197,10 @@
   position: relative;
   height: 60px;
   overflow: hidden;
-  border: 1px solid var(--nordic-key-line);
+  border: 1px solid var(--nordic-ruler-line);
   border-radius: 12px;
-  background: linear-gradient(var(--nordic-groove), var(--nordic-surface) 30% 62%, var(--nordic-groove));
+  background: var(--nordic-ruler);
+  box-shadow: var(--nordic-ruler-shadow);
   cursor: ew-resize;
   touch-action: pan-y;
   user-select: none;
@@ -313,17 +334,11 @@
 #updateCard .nordic-update-actions { min-height: 46px; margin-top: auto; }
 #updateCard:not([data-update-state="current"]) #nordicDeviceUpdate,
 #updateCard:has(#btnGitForceSync:not([hidden])) #nordicDeviceUpdate { display: none; }
-/* Filled accent buttons stay flat along the top edge. */
 #pageTools #updateCard .nordic-update-actions > .btn:not(#btnGitForceSync) {
   min-height: 46px;
-  border: 0;
   border-radius: 12px;
-  background: var(--md-action-filled);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 14%);
-  color: var(--md-on-action-filled);
   font-weight: 700;
 }
-#pageTools #updateCard .nordic-update-actions > .btn:active:not(:disabled) { background: var(--nordic-fill-pressed); }
 #pageTools #updateCard #btnGitForceSync { min-height: 46px; border-radius: 12px; }
 
 #pageTools .model-library { flex: 1 1 auto; margin: 8px 0; padding: 0; border: 0; background: none; }

@@ -43,7 +43,7 @@ test("Fold categories put frequent controls first without changing catalog order
 });
 
 test("the car views and device illustration ship as transparent WebP assets", () => {
-  for (const name of ["sonata-side", "sonata-top", "sonata-aero-top", "mici-face"]) {
+  for (const name of ["sonata-side", "lead-suv-side", "sonata-top", "sonata-aero-top", "mici-face"]) {
     const bytes = readFileSync(new URL(`../assets/${name}.webp`, import.meta.url));
     assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
     assert.equal(bytes.toString("ascii", 8, 16), "WEBPVP8X");
