@@ -906,7 +906,7 @@ impl TunnelState {
         };
     }
 
-    fn step(&mut self, now: f64, s: &Signals, gear: Gear, eligible: bool) -> Option<TunnelCue> {
+    fn step(&mut self, now: f64, s: &Signals, gear: Gear) -> Option<TunnelCue> {
         if !s.started || !s.car_fresh {
             self.reset(now);
             return None;
@@ -1007,9 +1007,6 @@ impl TunnelState {
         self.active = self
             .active
             .filter(|cue| now - cue.start < cue.duration && gear == Gear::Drive && !s.standstill);
-        if !eligible {
-            return None;
-        }
         self.active
     }
 }
@@ -2309,14 +2306,21 @@ impl Director {
         if phone_lingers && scene != Scene::Phone {
             self.dm_phone.set(false);
         }
-        let tunnel_eligible = s.car_fresh
-            && self.camera == CameraCue::Normal
-            && !self.lead
-            && !s.lane_change
-            && !s.left_blinker
-            && !s.right_blinker
-            && matches!(scene, Scene::Cruise | Scene::Ready);
-        let tunnel = self.tunnel.step(now, &s, gear, tunnel_eligible);
+        let tunnel = self.tunnel.step(now, &s, gear).filter(|cue| {
+            self.camera == CameraCue::Normal
+                && !s.lane_change
+                && !s.left_blinker
+                && !s.right_blinker
+                && match scene {
+                    Scene::Cruise | Scene::Ready => true,
+                    // Daylight at the exit covers a lead held at a steady gap, never one the car
+                    // is running up to.
+                    Scene::Lead => {
+                        cue.kind == TunnelKind::Exit && cue.is_day && !lead_closing(&s)
+                    }
+                    _ => false,
+                }
+        });
         if let Some(cue) = tunnel {
             timeline = Some((cue.start, 0.0));
             scene = match cue.kind {
