@@ -71,7 +71,6 @@ pub(crate) fn update(out: &mut UiSnapshot, frame: &Frame, watch: &DriverCameraWa
         out.road.second_lead = road::radar_lead(frame, &frame.msg.radar.lead_two);
     }
     road::radar_targets(&mut out.road.radar, frame);
-    out.road.stop_object = hazard::stop_object(frame);
     out.car.blindspot = hazard::blindspot(frame);
     out.car.lane_changing = hazard::lane_changing(frame);
     if frame.changed(&[S::CarrotMan, S::CarrotNavi, S::ControlsState, S::CarState, S::LongitudinalPlan]) {

@@ -1,6 +1,6 @@
 //! 도로 위 그림. 아래에서 위로 이 순서로만 쌓는다.
 //!
-//! 도로 경계 · 차선 · 경로 · 커브 벽 · 타이어 궤적 → BSD → 정지 콘 → 주행 방식 빛 → 끼어들 차의 길 → 앞차
+//! 도로 경계 · 차선 · 경로 · 커브 벽 · 타이어 궤적 → BSD → 주행 방식 빛 → 끼어들 차의 길 → 앞차
 //! → 주행 상태 문구 → 레이더 → TF → 앞앞차 → 쏠림 눈금.
 //! 글자끼리는 먼저 그린 쪽이 자리를 갖는다.
 
@@ -157,7 +157,6 @@ impl Parts {
             lead: None,
             lead_text: None,
             drift: None,
-            cone: None,
             taken: Taken::default(),
         };
         road_scene.lead = self.lead.place(ui, &road_scene);
@@ -201,9 +200,6 @@ impl Parts {
         }
         if has(Layer::Blindspot) {
             self.blindspot.draw(ui, s, &mut p.thinned(strength(thin.blindspot), hole.is_some()));
-        }
-        if has(Layer::StopCone) && !s.yielding {
-            road::stop_cone::draw(ui, s, &mut p);
         }
         if has(Layer::LaneMode) && ui.is_c3() && !s.yielding {
             self.guide.draw(ui, s, &mut p);

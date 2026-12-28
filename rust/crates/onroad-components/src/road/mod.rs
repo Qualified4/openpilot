@@ -17,7 +17,6 @@ pub mod radar_target;
 pub mod road_edge;
 pub mod scrim;
 pub mod second_lead;
-pub mod stop_cone;
 mod surface;
 pub mod tire_trajectory;
 
@@ -59,8 +58,6 @@ pub struct RoadScene<'a> {
     /// 앞차 거리를 적은 자리. 박스를 그린 뒤에 정해진다
     pub lead_text: Option<LeadText>,
     pub drift: Option<Drift>,
-    /// 정지 콘이 가리는 자리. 콘을 그린 뒤에 정해진다
-    pub cone: Option<Rect>,
     /// 다른 글자가 이미 쓰는 자리
     pub taken: Taken,
 }

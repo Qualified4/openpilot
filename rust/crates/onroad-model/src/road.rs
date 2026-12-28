@@ -71,8 +71,6 @@ pub struct Road {
     pub lead: Option<Lead>,
     pub second_lead: Option<Lead>,
     pub radar: ArrayVec<RadarTarget, 48>,
-    /// 멈춰 있는 물체까지의 거리
-    pub stop_object: Option<f32>,
     pub calibration: Calibration,
 }
 

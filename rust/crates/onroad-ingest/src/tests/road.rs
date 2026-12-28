@@ -199,30 +199,6 @@ fn waiting_to_change_lanes_is_not_changing_lanes() {
 }
 
 #[test]
-fn stop_object_needs_every_condition() {
-    let mut bench = Bench::driving();
-    let send = |bench: &mut Bench, gas: bool, lead: bool| {
-        bench.car_state(|mut m| m.set_gas_pressed(gas));
-        bench.send(Service::CarControl, |e| {
-            let mut m = e.init_car_control();
-            m.set_enabled(true);
-            m.set_long_active(true);
-            m.init_hud_control().set_signal_stop_object(true);
-        });
-        bench.send(Service::CarOutput, |e| {
-            e.init_car_output().init_actuators_output().set_stop_object_active(true);
-        });
-        bench.send(Service::RadarState, |e| e.init_radar_state().init_lead_two().set_status(lead));
-        bench.next().road.stop_object
-    };
-    assert_eq!(send(&mut bench, false, false), Some(3.0));
-    assert_eq!(send(&mut bench, true, false), None);
-    assert_eq!(send(&mut bench, false, true), None);
-    assert_eq!(send(&mut bench, false, false), Some(3.0));
-    assert_eq!(bench.after(200_000_000).road.stop_object, None);
-}
-
-#[test]
 fn light_and_sensor_come_from_the_cameras() {
     let mut bench = Bench::driving();
     bench.send(Service::RoadCameraState, |e| {

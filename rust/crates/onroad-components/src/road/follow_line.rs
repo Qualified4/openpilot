@@ -168,7 +168,7 @@ impl FollowLine {
     }
 }
 
-/// 그 높이에 앞차 박스와 글자, 정지 콘, 화면 아래 글자가 없는지.
+/// 그 높이에 앞차 박스와 글자, 화면 아래 글자가 없는지.
 fn is_free(scene: &RoadScene<'_>, y: f32, margin: f32, is_tight: bool) -> bool {
     let beside_lead = scene.lead.zip(scene.lead_text).is_none_or(|(place, text)| {
         // 좁은 화면에서는 숫자가 박스 안이나 위에 있을 수 있다.
@@ -178,8 +178,7 @@ fn is_free(scene: &RoadScene<'_>, y: f32, margin: f32, is_tight: bool) -> bool {
         };
         y > bottom + BELOW_TEXT + margin || y < top - ABOVE_BOX - margin
     });
-    let beside_cone = scene.cone.is_none_or(|cone| y <= cone.y || y >= cone.bottom());
-    beside_lead && beside_cone && y < scene.view.bottom() - BOTTOM
+    beside_lead && y < scene.view.bottom() - BOTTOM
 }
 
 /// 기기보다 좁은 화면에서 선이 화면의 글자를 지나거나 숫자가 화면을 벗어나는지.

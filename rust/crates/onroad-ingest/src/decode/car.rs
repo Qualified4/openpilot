@@ -120,8 +120,6 @@ pub(crate) struct CarControl {
     pub enabled: bool,
     pub lat_active: bool,
     pub long_active: bool,
-    /// 신호에 서려고 멈춘 물체를 만들어 달라고 한 요청
-    pub stop_object_requested: bool,
 }
 
 impl CarControl {
@@ -129,7 +127,6 @@ impl CarControl {
         self.enabled = m.get_enabled();
         self.lat_active = m.get_lat_active();
         self.long_active = m.get_long_active();
-        self.stop_object_requested = m.get_hud_control()?.get_signal_stop_object();
         Ok(())
     }
 }
@@ -137,14 +134,12 @@ impl CarControl {
 #[derive(Debug, Default)]
 pub(crate) struct CarOutput {
     pub torque: f32,
-    pub stop_object_sent: bool,
 }
 
 impl CarOutput {
     pub fn read(&mut self, m: car_output::Reader) -> Result<()> {
         let output = m.get_actuators_output()?;
         self.torque = finite(output.get_torque()).unwrap_or_default();
-        self.stop_object_sent = output.get_stop_object_active();
         Ok(())
     }
 }

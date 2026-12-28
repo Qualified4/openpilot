@@ -81,8 +81,6 @@ pub mod color {
     pub mod road {
         use super::Rgba;
 
-        /// 정지 콘
-        pub const CONE: Rgba = Rgba::hex(0xF5C84C);
         /// 도로 경계
         pub const EDGE: Rgba = Rgba::hex(0xB8B2A7);
         /// 흰 차선
@@ -2876,69 +2874,6 @@ pub mod state_glow {
         wide_x: 0.56,
         wide_y: 190.0,
     };
-}
-
-pub mod stop_cone {
-    use super::*;
-
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    pub struct Tokens {
-        pub color: Rgba,
-        /// 바닥 그림자
-        pub contact_alpha: f32,
-        /// 가장 작아지는 거리 m
-        pub far_at: f32,
-        /// 가장 커지는 거리 m
-        pub near_at: f32,
-        /// 폭 대비 높이
-        pub ratio: f32,
-        /// 그늘과 바닥 그림자
-        pub shade: Rgba,
-        /// 오른쪽 그늘
-        pub shade_alpha: f32,
-        /// 왼쪽 밝은 면
-        pub shine: f32,
-        pub stripe: Rgba,
-        /// 가까울 때 받침 폭
-        pub width: f32,
-        /// 멀 때 받침 폭
-        pub width_far: f32,
-    }
-
-    pub const C3: Tokens = Tokens {
-        color: Rgba::hex(0xF5C84C),
-        contact_alpha: 0.45,
-        far_at: 30.0,
-        near_at: 6.0,
-        ratio: 0.92,
-        shade: Rgba::hex(0x050504),
-        shade_alpha: 0.42,
-        shine: 0.3,
-        stripe: Rgba::hex(0xF7F5F2),
-        width: 124.0,
-        width_far: 92.0,
-    };
-
-    pub const C4: Tokens = Tokens {
-        color: Rgba::hex(0xF5C84C),
-        contact_alpha: 0.45,
-        far_at: 30.0,
-        near_at: 6.0,
-        ratio: 0.92,
-        shade: Rgba::hex(0x050504),
-        shade_alpha: 0.42,
-        shine: 0.3,
-        stripe: Rgba::hex(0xF7F5F2),
-        width: 42.0,
-        width_far: 32.0,
-    };
-
-    pub const fn get(device: Device) -> &'static Tokens {
-        match device {
-            Device::C3 => &C3,
-            Device::C4 => &C4,
-        }
-    }
 }
 
 pub mod tire_pressure {

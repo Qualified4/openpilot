@@ -1,6 +1,6 @@
 use super::{
     fd_stopping::apply_stopping,
-    stopping::{CanfdStopping, ENTRY_SPEED},
+    stopping::CanfdStopping,
     wire::{boolean, get, set, values, CanWriter, Values},
     Error,
 };
@@ -24,10 +24,6 @@ pub struct AccInput {
     pub carrot_accel: f64,
     pub lead: [f64; 4],
     #[serde(default)]
-    pub signal_stop_object: bool,
-    #[serde(default)]
-    pub has_lead: bool,
-    #[serde(default)]
     pub pitch_rad: f64,
     #[serde(default)]
     pub close_lead: bool,
@@ -44,7 +40,6 @@ pub struct SccState<'a> {
     pub brake_hold: bool,
     pub parking_brake: bool,
     pub can_valid: bool,
-    pub can_timeout: bool,
     pub drive: bool,
     pub available: bool,
     pub standstill: bool,
@@ -61,54 +56,12 @@ pub fn jerk_limit(accel: f64, previous: f64, limits: [f64; 2]) -> f64 {
     )
 }
 
-/// A low-speed signal-stop CAN object, never a radar/planner observation.
-/// Returns whether the final, already-interlocked packet contains the object.
-fn apply_signal_stop_object(
-    data: &mut Values,
-    state: &SccState<'_>,
-    input: &AccInput,
-) -> Result<bool, Error> {
-    let [fl, fr, rl, rr] = state.wheels;
-    let speeds = [state.v_ego, state.v_ego_raw, fl, fr, rl, rr];
-    if !input.signal_stop_object
-        || get(data, "ACCMode")? != 1.
-        || get(data, "StopReq")? != 1.
-        || !state.can_valid
-        || state.can_timeout
-        || !state.drive
-        || state.gas
-        || state.brake
-        || state.brake_hold
-        || state.parking_brake
-        || !speeds.iter().all(|value| value.is_finite())
-        || speeds.iter().any(|value| value.abs() > ENTRY_SPEED)
-        || input.has_lead
-    {
-        return Ok(false);
-    }
-    // A stationary object has zero absolute speed, not zero relative speed while
-    // ego creeps. This is intentionally local to the outgoing SCC object fields.
-    set(
-        data,
-        &[
-            ("ACC_ObjDist", 3.),
-            ("ACC_ObjLatPos", 0.),
-            ("ACC_ObjRelSpd", -state.v_ego),
-            ("HUD_LEAD_INFO", 2.),
-        ],
-    );
-    Ok(true)
-}
-
 pub fn camera_acc(
     writer: &mut CanWriter,
     state: &SccState<'_>,
-    mut controller: Option<&mut CanfdStopping>,
+    controller: Option<&mut CanfdStopping>,
     input: &AccInput,
 ) -> Result<(Option<Frame>, f64), Error> {
-    if let Some(controller) = controller.as_deref_mut() {
-        controller.stop_object_active = false;
-    }
     let Some(original) = state.original else {
         if let Some(controller) = controller {
             controller.reset();
@@ -200,17 +153,12 @@ pub fn camera_acc(
         );
     }
     let stopping_input = AccInput { accel, ..*input };
-    apply_stopping(
-        &mut data,
-        state,
-        (controller.as_deref_mut(), &stopping_input, jerk_u, false),
-    )?;
-    if let Some(controller) = controller {
+    apply_stopping(&mut data, state, (controller, &stopping_input, jerk_u, false))?;
+    if has_controller {
         // OEM SCC_ObjSta=2 denotes an object controllable longitudinally. During
         // a final stop request a receding real lead (state 1) is promoted too,
         // keeping its measured range and speed, next to the no-lead fallback
-        // (state 0). The requested signal-stop object additionally supplies
-        // range and speed.
+        // (state 0).
         let lead_state = get(&data, "HUD_LEAD_INFO")?;
         if get(&data, "ACCMode")? == 1.
             && get(&data, "StopReq")? == 1.
@@ -218,7 +166,6 @@ pub fn camera_acc(
         {
             data.insert("HUD_LEAD_INFO".into(), 2.);
         }
-        controller.stop_object_active = apply_signal_stop_object(&mut data, state, input)?;
     }
     let value = get(&data, "aReqValue")?;
     Ok((

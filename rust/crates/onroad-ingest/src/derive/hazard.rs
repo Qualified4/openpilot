@@ -4,27 +4,7 @@ use super::Frame;
 use crate::link::seconds_between;
 use crate::service::Service as S;
 
-/// 신호에 설 때 앞에 세워 보이는 물체까지의 거리(m). `opendbc/car/hyundai/stop_object.py`
-const STOP_OBJECT_DISTANCE: f32 = 3.0;
-const STOP_OBJECT_MAX_AGE: f64 = 0.2;
 const BLINDSPOT_MAX_AGE: f64 = 1.5;
-
-/// `stop_object.py` `stop_object_visible`
-pub(crate) fn stop_object(frame: &Frame) -> Option<f32> {
-    let fresh = [S::CarOutput, S::CarControl, S::CarState, S::RadarState].into_iter().all(|service| {
-        let young = |age: f64| (0.0..=STOP_OBJECT_MAX_AGE).contains(&age);
-        frame.link.healthy(service)
-            && frame.this_drive(service)
-            && young(frame.link.received_age(service))
-            && young(frame.link.logged_age(service))
-    });
-    let (msg, car) = (frame.msg, &frame.msg.car);
-    let sent = msg.output.stop_object_sent && msg.control.stop_object_requested;
-    let controlling = msg.control.enabled && msg.control.long_active;
-    let car_ready = car.can_valid && !car.can_timeout && !car.gas_pressed && !car.brake_pressed;
-    let no_lead = !msg.radar.lead_one.present && !msg.radar.lead_two.present;
-    (fresh && sent && controlling && car_ready && no_lead).then_some(STOP_OBJECT_DISTANCE)
-}
 
 /// `mici/onroad/model_renderer.py` `_draw_blindspots` · `vision_status.py` `blindspot_sources`
 pub(crate) fn blindspot(frame: &Frame) -> Sides<Blindspot> {

@@ -73,8 +73,6 @@ pub struct CanfdStopping {
     pub stall_ref_speed: f64,
     #[serde(skip)]
     pub warnings: Vec<String>,
-    #[serde(skip)]
-    pub stop_object_active: bool,
 }
 impl Default for CanfdStopping {
     fn default() -> Self {
@@ -88,7 +86,6 @@ impl Default for CanfdStopping {
             stall_time: 0.,
             stall_ref_speed: f64::INFINITY,
             warnings: Vec::new(),
-            stop_object_active: false,
         }
     }
 }

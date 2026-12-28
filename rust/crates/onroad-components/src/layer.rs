@@ -14,7 +14,6 @@ pub enum Layer {
     SecondLead,
     RadarTarget,
     FollowLine,
-    StopCone,
     PhaseLabel,
     Speed,
     SetSpeed,
@@ -45,7 +44,7 @@ pub enum Layer {
 }
 
 impl Layer {
-    pub const ALL: [(Self, &'static str); 40] = [
+    pub const ALL: [(Self, &'static str); 39] = [
         (Self::Camera, "camera"),
         (Self::Scrim, "scrim"),
         (Self::RoadEdge, "road-edge"),
@@ -58,7 +57,6 @@ impl Layer {
         (Self::SecondLead, "second-lead"),
         (Self::RadarTarget, "radar-target"),
         (Self::FollowLine, "follow-line"),
-        (Self::StopCone, "stop-cone"),
         (Self::PhaseLabel, "phase-label"),
         (Self::Speed, "speed"),
         (Self::SetSpeed, "set-speed"),

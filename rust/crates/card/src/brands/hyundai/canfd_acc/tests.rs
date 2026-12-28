@@ -32,7 +32,6 @@ fn state(original: &Values) -> SccState<'_> {
         brake_hold: false,
         parking_brake: false,
         can_valid: true,
-        can_timeout: false,
         drive: true,
         available: true,
         standstill: false,
@@ -58,8 +57,6 @@ fn input(v_rel: f64) -> AccInput {
         carrot_cruise: 0,
         carrot_accel: 0.,
         lead: [5.1, -0.1, v_rel, if v_rel > 0.3 { 1. } else { 2. }],
-        signal_stop_object: false,
-        has_lead: true,
         pitch_rad: 0.,
         close_lead: false,
     }
