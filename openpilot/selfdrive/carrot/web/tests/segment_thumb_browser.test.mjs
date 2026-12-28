@@ -196,3 +196,45 @@ test("every segmented setting fits its card and moves the key to the chosen opti
     }
   } finally { await browser.close(); }
 });
+
+test("every Korean setting page has one line on its first card, a filled overview and named choices", { skip, timeout: 120000 }, async t => {
+  const browser = await chromium.launch({ executablePath });
+  try {
+    await Promise.all([[390, 844], [680, 840], [1200, 900]].map(async ([width, height]) => {
+      const { page, errors } = await open(browser, width, height);
+      await visit(page, "setting");
+      const result = await page.evaluate(async items => {
+        const failures = [];
+        let pages = 0, tallest = 0;
+        const pick = items.filter(p => !p.detail_parent && p.name !== "SoundLanguageSetting"
+          && getSettingDerivedModel().getGroupMeta(findSettingItemByName(p.name)?.group)?.category !== "EXCLUDED");
+        for (const p of [...pick, items.find(item => item.name === "SoundLanguageSetting")]) {
+          const { group } = findSettingItemByName(p.name);
+          // Two settings are reached only by searching for them.
+          settingInlineSearchQuery = p.search_only ? settingItemTitle(p) : "";
+          await selectSettingDetail(p.search_only ? SETTING_INLINE_SEARCH_GROUP : group?.group || group, p.name, false);
+          pages += 1;
+          const card = document.querySelector(`#settingScreenItems [data-setting-name="${p.name}"]`);
+          const lines = card.querySelectorAll(".setting-summary");
+          const line = lines[0];
+          const rows = line ? Math.round(line.getBoundingClientRect().height / parseFloat(getComputedStyle(line).lineHeight)) : 0;
+          tallest = Math.max(tallest, rows);
+          if (lines.length !== 1 || !/[가-힣]/.test(line.textContent) || line.scrollWidth > line.clientWidth) failures.push(p.name + " first card");
+          if (rows > 2) failures.push(`${p.name} ${rows} rows`);
+          if (!document.querySelector("#settingScreenItems .setting-overview__summary").textContent.trim()) failures.push(p.name + " overview");
+          if (["segmented", "select"].includes(getSettingControlConfig(p).kind) && p.name !== "SoundLanguageSetting") {
+            for (const value of getSettingOptionValues(p.name, getSettingControlConfig(p))) {
+              if (/^-?\d+$/.test(getSettingOptionLabel(p.name, value))) failures.push(`${p.name} choice ${value}`);
+            }
+          }
+          if (document.documentElement.scrollWidth > innerWidth) failures.push(p.name + " page width");
+        }
+        return { failures, pages, tallest };
+      }, params);
+      t.diagnostic(`${width}: ${result.pages} pages, at most ${result.tallest} lines`);
+      assert.deepEqual(result.failures, []);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }));
+  } finally { await browser.close(); }
+});

@@ -31,7 +31,7 @@ export function resolveSettingChoiceLayout(setting, context = {}) {
   if (configured) return configured;
 
   const name = String(context.name ?? setting?.name ?? "").trim();
-  if (name === "SoundLanguageSetting" || hasLocalizedChoiceLabels(setting)) {
+  if (name === "SoundLanguageSetting" || context.named || hasLocalizedChoiceLabels(setting)) {
     return SETTING_CHOICE_LAYOUTS.LIST;
   }
   return SETTING_CHOICE_LAYOUTS.VALUE_GRID;

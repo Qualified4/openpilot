@@ -1,3 +1,5 @@
+import { koreanChoices, koreanSummaries } from "./korean_text.js";
+
 /* Storage units follow the server catalog. Volume defaults follow params_keys.h. */
 export const quickSettings = ["MyDrivingMode", "StopDistanceCarrot", "LanelessCentering", "CanfdBlinkerHoldChange"];
 
@@ -30,7 +32,7 @@ const focus = {
   VehicleNaviSectionAvgControl: ["구간 단속 평균속도 제어", "차량 내비의 구간 단속 평균속도를 유지하도록 속도를 조절합니다."],
   AutoNaviSpeedCtrlEnd: ["과속카메라 감속 여유", "카메라 도달 전 감속을 완료할 시간입니다.", "짧게", "길게", "camera"],
   AutoCurveSpeedFactor: ["커브 감속", "값이 클수록 커브를 더 천천히 통과합니다.", "빠르게", "천천히", "speed"],
-  AutoNaviSpeedCtrlMode: ["내비 감속 대상", "과속카메라, 방지턱, 이동식 카메라 중 감속할 대상을 고릅니다."],
+  AutoNaviSpeedCtrlMode: ["내비 감속 대상", "과속·구간단속에 방지턱과 이동식 단속을 어디까지 추가할지 고릅니다."],
   AutoNaviSpeedDecelRate: ["과속카메라 접근 감속도", "값이 작으면 더 먼 곳에서 감속을 시작합니다.", "완만하게", "강하게", "", 100, "decelMps2"],
   AutoRoadSpeedAdjust: ["도로 제한속도 반영", "도로 제한속도를 크루즈 속도에 반영하는 정도입니다.", "적게", "많이"],
   AutoSpeedUptoRoadSpeedLimit: ["도로 제한속도까지 자동 가속", "앞차에 따라 속도를 올릴 때 적용할 제한속도 대비 비율입니다.", "낮게", "높게"],
@@ -161,7 +163,7 @@ export function displaySetting(def, lang) {
       return lc === 1 ? "기존 동작" : lc === 3 ? "原有行为" : "Unchanged";
     }
     const declared = def.options?.[lang] || def.options?.en || def.options?.ko;
-    const choices = declared || choiceLabels[def.name]?.[lc - 1];
+    const choices = declared || choiceLabels[def.name]?.[lc - 1] || (lc === 1 ? koreanChoices[def.name] : undefined);
     const choice = choices?.[Number(value) - Number(def.min)];
     if (choice !== undefined) return choice;
     if (Number(def.min) === 0 && Number(def.max) === 1 && (!def.control || def.control === "toggle")) {
@@ -173,6 +175,7 @@ export function displaySetting(def, lang) {
   return {
     title: lang === "ko" ? title || additionalKoreanTitles.get(def.name) || plainTitle(def.title) || undefined : undefined,
     description: lang === "ko" ? description || (focus[def.name] && def.descr) : undefined,
+    summary: lang === "ko" ? koreanSummaries[def.name] : undefined,
     lower: lang === "ko" ? lower : undefined,
     upper: lang === "ko" ? upper : undefined,
     viz,

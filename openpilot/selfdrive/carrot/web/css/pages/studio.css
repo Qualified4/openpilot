@@ -288,6 +288,7 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 #pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments .setting-segment { min-width: 56px; min-height: 44px; border: 0; border-radius: var(--seg-key-radius); background: none; color: var(--nordic-secondary); }
 #pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments .setting-segment.is-active { background: var(--seg-face, var(--nordic-key)); box-shadow: var(--seg-lift, 0 0 0 1px var(--nordic-key-line), 0 1px 3px rgb(0 0 0 / 16%)); color: var(--nordic-text); font-weight: 700; }
 .setting-place { margin: 2px 0 0; color: var(--nordic-secondary); font-size: 14px; line-height: 1.4; }
+.setting-summary { margin: 6px 0 0; color: var(--nordic-secondary); font-size: 14px; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; }
 #pageSetting .setting-screen-items--detail .setting .setting-protection-notice { margin: 8px 0 0; padding: 0; border: 0; background: none; color: var(--nordic-secondary); font-size: 13px; font-weight: 500; line-height: 1.5; }
 #pageSetting .setting-screen-items--detail .setting .nordic-tuner { padding-top: 14px; }
 #pageSetting .setting-screen-items--detail .setting-actions { display: flex; justify-content: flex-end; margin-top: 8px; }

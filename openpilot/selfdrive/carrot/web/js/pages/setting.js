@@ -109,27 +109,44 @@ function settingPlaceLabel(group, name) {
     .filter(Boolean).join(" · ");
 }
 
+function settingSentences(value) {
+  return String(value || "").split(/\n|(?<=[.!?。])\s*(?=[^\d\s)])/u).map(part => part.trim()).filter(Boolean);
+}
+
+// Numbered and dashed lines are value tables, which read better in the fold.
+function settingProse(value) {
+  return settingSentences(String(value || "").split("\n").filter(line => !/^\s*[-•(\d]/u.test(line)).join("\n"));
+}
+
+// Setting names inside a text are shown by their title.
+function nameSettingsInText(line) {
+  return line.replace(/\b[A-Z][A-Za-z]{5,}\b/gu, word => {
+    const other = findSettingItemByName(word);
+    return other ? settingItemTitle(other.item, word) : word;
+  });
+}
+
+function settingSummaryLine(model, fullDescription) {
+  return nameSettingsInText(model.summary || settingSentences(model.description)[0] || settingProse(fullDescription)[0] || "");
+}
+
 // Two plain sentences and the facts as tiles. Longer notes, the published guide
 // and the storage key sit in one fold below them.
 function createSettingOverview(item, group, model, fullDescription) {
   const root = document.createElement("div");
   root.className = "setting-overview";
-  const sentences = value => String(value || "").split(/\n|(?<=[.!?。])\s*(?=[^\d\s)])/u).map(part => part.trim()).filter(Boolean);
-  // Numbered and dashed lines are value tables, which read better in the fold.
   // A curated description replaces the opening line of the catalog text.
-  const catalog = sentences(String(fullDescription || "").split("\n").filter(line => !/^\s*[-•(\d]/u.test(line)).join("\n"));
-  const curated = sentences(model.description);
+  const catalog = settingProse(fullDescription);
+  const curated = settingSentences(model.description);
   const lines = curated.length && model.description !== fullDescription ? [...curated, ...catalog.slice(1)] : catalog;
-  const shown = lines.slice(0, 2);
-  const named = line => line.replace(/\b[A-Z][A-Za-z]{5,}\b/gu, word => {
-    const other = findSettingItemByName(word);
-    return other ? settingItemTitle(other.item, word) : word;
-  });
+  // A text that is only a value table still gets a line: the short summary, or
+  // the table's first row in a language without one.
+  const shown = lines.length ? lines.slice(0, 2) : [model.summary || settingSentences(fullDescription)[0]].filter(Boolean);
   const summary = document.createElement("p");
   summary.className = "setting-overview__summary";
   for (const sentence of shown) {
     const line = document.createElement("span");
-    line.textContent = named(sentence);
+    line.textContent = nameSettingsInText(sentence);
     summary.appendChild(line);
   }
   const facts = document.createElement("dl");
@@ -155,9 +172,9 @@ function createSettingOverview(item, group, model, fullDescription) {
   const toggle = document.createElement("summary");
   toggle.textContent = getUIText("nordic_setting_notes", "Operating details");
   more.appendChild(toggle);
-  if (sentences(fullDescription).some(sentence => !shown.includes(sentence))) {
+  if (settingSentences(fullDescription).some(sentence => !shown.includes(sentence))) {
     const rest = document.createElement("p");
-    rest.textContent = named(fullDescription);
+    rest.textContent = nameSettingsInText(fullDescription);
     more.appendChild(rest);
   }
   const guide = document.createElement("div");
@@ -2949,6 +2966,13 @@ async function renderItems(group, options = {}) {
       place.textContent = [settingPlaceLabel(originGroup, name), name === "UseWideCamera" && getUIText("fold_reboot")]
         .filter(Boolean).join(" · ");
       left.querySelector(".setting-title-row").after(place);
+      const line = settingSummaryLine(model, fullDescription);
+      if (line) {
+        const summary = document.createElement("p");
+        summary.className = "setting-summary";
+        summary.textContent = line;
+        place.after(summary);
+      }
     }
     top.appendChild(left);
     top.appendChild(ctrl);
@@ -2968,7 +2992,7 @@ async function renderItems(group, options = {}) {
     d.textContent = descr;
 
     el.appendChild(top);
-    // The first card's description belongs to the panel below it.
+    // The first card carries one line; the full text belongs to the panel below it.
     if (!detailMode || index > 0) el.appendChild(d);
 
     const cur = (name in values) ? values[name] : defaultValue;
@@ -3311,7 +3335,7 @@ async function renderItems(group, options = {}) {
           className: "setting-choice-option",
         };
       });
-      const choiceLayout = window.CarrotUI?.settingsChoiceDialog?.resolveLayout?.(p, { name }) || "list";
+      const choiceLayout = window.CarrotUI?.settingsChoiceDialog?.resolveLayout?.(p, { name, named: choices.some(choice => choice.label !== choice.value) }) || "list";
       const currentLabel = getSettingOptionLabel(name, current);
       const choiceMeta = choiceLayout === "list"
         ? `${getUIText("setting_choice_current", "Current")}: ${currentLabel}`

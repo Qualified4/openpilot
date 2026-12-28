@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { koreanChoices, koreanSummaries } from "../src/features/settings/nordic/korean_text.js";
 import menu from "../src/features/settings/menu.json" with { type: "json" };
 import { directRulerValue, displaySetting, nordicDefault, nordicFocus, plainTitle, rulerBounds, snapRulerValue, stepRulerValue } from "../src/features/settings/nordic/display.js";
 
@@ -57,6 +58,21 @@ test("physical units and localized choices agree with the original storage value
   for (const [name, raw, expected] of cases) {
     assert.equal(displaySetting(definitions.get(name), "ko").label(raw), expected, name);
   }
+});
+
+test("every Korean choice list names each stored value once, and every summary has a setting", () => {
+  assert.equal(Object.keys(koreanChoices).length, 24);
+  for (const [name, labels] of Object.entries(koreanChoices)) {
+    const def = definitions.get(name);
+    assert.equal(labels.length, def.max - def.min + 1, name);
+    assert.equal(new Set(labels).size, labels.length, name);
+    labels.forEach((label, index) => assert.equal(displaySetting(def, "ko").label(def.min + index), label, name));
+  }
+  for (const [name, summary] of Object.entries(koreanSummaries)) {
+    assert.ok(definitions.has(name), name);
+    assert.match(summary, /[가-힣].*\.$/, name);
+  }
+  assert.equal(displaySetting(definitions.get("TrafficLightDetectMode"), "en").label(1), "1");
 });
 
 test("each torque coefficient resets to auto independently without a GM selector", () => {
