@@ -2900,7 +2900,6 @@ async function renderItems(group, options = {}) {
     `;
 
     const controlConfig = getSettingControlConfig(p);
-    top.classList.toggle("settingTop--choices", controlConfig.kind === "segmented" && Boolean(p.options));
     const compactNumeric = controlConfig.kind === "slider";
     const useRuler = detailMode && compactNumeric && controlConfig.max > controlConfig.min;
     // The markup comes from the shared component; this file keeps the wiring.
@@ -2928,6 +2927,8 @@ async function renderItems(group, options = {}) {
     const selectInput = control.selectInput;
     const segmentGroup = control.segmentGroup;
     const segmentButtons = control.segmentButtons;
+    // Display formatters also supply named choices outside the catalog.
+    top.classList.toggle("settingTop--choices", segmentButtons.some(button => button.textContent !== button.dataset.value));
     if (unitBtn) setSettingUnitButtonLabel(unitBtn, name);
 
     const popularEntry = getSettingPopularDisplayEntry(p, getSettingPopularValue(name));

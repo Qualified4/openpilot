@@ -148,3 +148,51 @@ test("the floating tab bar slides, and reduced motion jumps", { skip, timeout: 6
     assert.equal((await slide(calm.page, "nav.topbar", "#btnSetting", "reduced bar")).between, 0);
   } finally { await browser.close(); }
 });
+
+test("every segmented setting fits its card and moves the key to the chosen option", { skip, timeout: 120000 }, async t => {
+  const browser = await chromium.launch({ executablePath });
+  try {
+    for (const [width, height] of [[390, 844], [680, 840], [1200, 900]]) {
+      const { page, errors } = await open(browser, width, height);
+      await visit(page, "setting");
+      const names = await page.evaluate(items => items.filter(p => getSettingControlConfig(p).kind === "segmented").map(p => p.name), params);
+      assert.ok(names.includes("AutoNaviSpeedCtrlMode"));
+      let count = 0;
+      for (const name of names) {
+        const id = width + " " + name;
+        await page.evaluate(async name => {
+          const { group } = findSettingItemByName(name);
+          await selectSettingDetail(group?.group || group, name, false);
+          await document.fonts.ready;
+        }, name);
+        const selector = `#settingScreenItems [data-setting-name="${name}"] .setting-segments`;
+        const track = page.locator(selector);
+        const result = await track.evaluate(el => {
+          const card = el.closest(".settingTop").getBoundingClientRect();
+          const box = el.getBoundingClientRect();
+          const failures = [];
+          if (!box.width || box.left < card.left - 1 || box.right > card.right + 1) failures.push("outside card");
+          const buttons = [...el.querySelectorAll(".setting-segment")];
+          if (buttons.some(b => b.textContent !== b.dataset.value) && Math.abs(box.width - card.width) > 1) failures.push("unused card width");
+          for (const button of buttons) {
+            const rect = button.getBoundingClientRect();
+            if (button.scrollWidth > button.clientWidth || button.scrollHeight > button.clientHeight ||
+                rect.left < box.left || rect.right > box.right || rect.top < box.top || rect.bottom > box.bottom ||
+                getComputedStyle(button).wordBreak !== "keep-all") failures.push(button.textContent);
+          }
+          const target = buttons.filter(b => b.getAttribute("aria-pressed") === "false").at(-1);
+          target.click();
+          return { failures, count: buttons.length, value: target.dataset.value };
+        });
+        assert.deepEqual(result.failures, [], id);
+        count += result.count;
+        await page.waitForTimeout(300);
+        assert.equal(await track.locator('[aria-pressed="true"]').getAttribute("data-value"), result.value, id);
+        settled(await page.evaluate(measure, selector), id);
+      }
+      t.diagnostic(`${width}: ${names.length} settings, ${count} buttons`);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
