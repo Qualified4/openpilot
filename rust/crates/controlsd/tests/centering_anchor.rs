@@ -66,6 +66,7 @@ struct Drive {
     tick: u32,
     /// Per tick: accel_out, block, anchor_side.
     log: Vec<(f64, u32, i8)>,
+    ordinary: Vec<f64>,
 }
 
 impl Drive {
@@ -74,6 +75,7 @@ impl Drive {
             c: Centering::default(),
             tick: 0,
             log: Vec::new(),
+            ordinary: Vec::new(),
         }
     }
 
@@ -136,6 +138,7 @@ impl Drive {
                 leads_right: &inputs.leads_right,
                 radar_valid: true,
             });
+            self.ordinary.push(self.c.ordinary_accel());
             self.log
                 .push((self.c.accel_out, self.c.block, self.c.anchor_side));
             self.tick += 1;
@@ -198,7 +201,7 @@ fn a6_17_pocket_anchors_on_the_left_line_and_pulls_back_left_only() {
 }
 
 #[test]
-fn a6_17_car_left_of_the_virtual_centre_gets_no_push_right() {
+fn a6_17_only_the_guard_can_push_right_of_the_virtual_centre() {
     let mut d = Drive::new();
     d.frames(60, |_| good(), &plain());
     let start = d.log.len();
@@ -212,7 +215,11 @@ fn a6_17_car_left_of_the_virtual_centre_gets_no_push_right() {
         &plain(),
     );
     assert!(d.log[start..].iter().any(|(_, b, _)| b & ANCHOR != 0));
-    assert!(d.log[start..].iter().all(|(a, _, _)| *a <= 0.));
+    assert!(d.ordinary[start..].iter().all(|a| *a <= 0.));
+    assert!(d.log[start..].iter().any(|(a, _, _)| *a > 0.));
+    assert!(d.log[start..]
+        .iter()
+        .all(|(a, b, _)| *a <= 0. || (*a <= 0.45 && b & Block::Guard as u32 != 0)));
     assert!(d.c.curvature_limits.1 == 0.);
 }
 
@@ -514,7 +521,7 @@ fn in_a_curve_a_sure_line_too_close_takes_over_from_its_anchor() {
         d.log.last()
     );
     assert!(!d.c.urgent && d.c.curvature_limits.1 > 0.);
-    // traffic on the right keeps it at nothing that way
+    // Traffic vetoes the floor, but the guard may push off the left line.
     let mut d = Drive::new();
     d.frames(60, |_| bent(good()), &plain());
     let start = d.log.len();
@@ -530,5 +537,9 @@ fn in_a_curve_a_sure_line_too_close_takes_over_from_its_anchor() {
         ..plain()
     };
     d.frames(80, slid, &side);
-    assert!(d.log[start..].iter().all(|(a, _, _)| *a <= 0.));
+    assert!(d.ordinary[start..].iter().all(|a| *a <= 0.));
+    assert!(d.log[start..].iter().any(|(a, _, _)| *a > 0.));
+    assert!(d.log[start..]
+        .iter()
+        .all(|(a, b, _)| *a <= 0. || (*a <= 0.45 && b & Block::Guard as u32 != 0)));
 }

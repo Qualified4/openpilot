@@ -159,7 +159,7 @@ const OUTWARD_RAMP: (f64, f64) = (0.1, 0.25);
 /// Why the correction is off or ramping out this step, as bits of `block`
 /// (ccnc-hda1 controlsState.lanelessCenteringBlock).
 /// `anchor` is a state, not a block: the lane centre came from one line.
-pub const BLOCK_REASONS: [&str; 16] = [
+pub const BLOCK_REASONS: [&str; 17] = [
     "input",
     "speed",
     "curvature",
@@ -176,6 +176,7 @@ pub const BLOCK_REASONS: [&str; 16] = [
     "off",
     "anchor",
     "floor",
+    "guard",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -199,6 +200,8 @@ pub enum Block {
     Anchor = 1 << 14,
     /// The sure-line floor set the correction this step (a state).
     Floor = 1 << 15,
+    /// Predictive boundary correction is acting (a state).
+    Guard = 1 << 16,
 }
 
 /// The names of the bits set in `mask`, in `BLOCK_REASONS` order.
@@ -297,14 +300,123 @@ pub fn atc_active(atc_type: &str) -> bool {
     !(matches!(atc_type, "" | "none" | "straight") || atc_type.ends_with(" prepare"))
 }
 
+/// Distances are positive outwards on either side. Trust and approach rate
+/// advance only on a new model frame, independently of the anchor's sure line.
+#[derive(Default)]
+struct GuardLine {
+    good: u8,
+    bad: u8,
+    low: u8,
+    trusted: bool,
+    last: Option<f64>,
+    rate: f64,
+}
+
+impl GuardLine {
+    fn predict(&mut self, distance: f64, prob: f64, std: f64) -> f64 {
+        let good = prob >= 0.7 && std <= 0.3;
+        self.good = consecutive(self.good, good);
+        self.bad = consecutive(self.bad, !good);
+        self.low = consecutive(self.low, prob < 0.3);
+        if self.low >= 3 {
+            *self = Self::default();
+        } else if self.bad >= 10 {
+            self.trusted = false;
+        } else if self.good >= 3 {
+            self.trusted = true;
+        }
+        if let Some(last) = self.last.replace(distance) {
+            let delta = distance - last;
+            if delta.abs() <= 0.20 {
+                let rate = (delta / DT_MDL).clamp(-0.6, 0.6);
+                self.rate += (rate - self.rate) * DT_MDL / (0.4 + DT_MDL);
+            }
+        }
+        let approach = self.rate - self.rate.clamp(-0.10, 0.10);
+        const HORIZON_S: f64 = 1.;
+        distance + (HORIZON_S * approach).max(-0.30)
+    }
+}
+
+#[derive(Default)]
+struct BoundaryGuard {
+    lines: [GuardLine; 2],
+    target: f64,
+    accel: f64,
+    input_hold: f64,
+}
+
+impl BoundaryGuard {
+    fn observe(&mut self, lane: &Lane<'_>, half_width: f64) -> Option<()> {
+        let distances = [
+            -at(lane.left_x, lane.left_y, 0.)?,
+            at(lane.right_x, lane.right_y, 0.)?,
+        ];
+        let probs = [lane.left_prob, lane.right_prob];
+        let stds = [lane.left_std, lane.right_std];
+        let safe = (half_width - 0.35).min(1.20);
+        let spare = [0, 1].map(|i| {
+            let predicted = self.lines[i].predict(distances[i], probs[i], stds[i]);
+            1.8 * (predicted - safe)
+        });
+        let push = |i: usize, other: usize| {
+            if !self.lines[i].trusted {
+                return 0.;
+            }
+            let need = (-spare[i]).max(0.);
+            if probs[other] >= 0.5 {
+                need.min(spare[other].max(0.))
+            } else {
+                need
+            }
+        };
+        self.target = (push(0, 1) - push(1, 0)).clamp(-0.45, 0.45);
+        Some(())
+    }
+
+    fn step(&mut self, enabled: bool, speed_ramp: f64) -> f64 {
+        let target = self.target * speed_ramp;
+        if !enabled || self.input_hold > 0. || speed_ramp == 0. {
+            self.accel = 0.;
+        } else if target.abs() < self.accel.abs() || target * self.accel < 0. {
+            self.accel += (target - self.accel) * DT / 0.2;
+            if target == 0. && self.accel.abs() < 0.001 {
+                self.accel = 0.;
+            }
+        } else {
+            self.accel += (target - self.accel).clamp(-0.8 * DT, 0.8 * DT);
+        }
+        self.input_hold = (self.input_hold - DT).max(0.);
+        self.accel
+    }
+}
+
+pub(crate) fn guarded_accel(base: f64, guard: f64) -> f64 {
+    if base * guard < 0. {
+        guard
+    } else {
+        (base + guard).clamp(-0.60, 0.60)
+    }
+}
+
+/// Preserve the ordinary controller's request and its vetoes through a guard.
+#[derive(Clone, Copy)]
+pub(crate) struct OrdinaryRequest {
+    pub accel: f64,
+    pub limits: (f64, f64),
+    pub urgent: bool,
+}
+
 #[derive(Default)]
 pub struct Centering {
+    guard: BoundaryGuard,
+    pub(crate) ordinary: Option<OrdinaryRequest>,
     pub(crate) path: PathTarget,
     pub(crate) blend: f64,
     integral: f64,
     /// Smoothed, rate-limited target before the blend, m/s².
     accel: f64,
-    /// blend × accel: what was added this step, m/s².
+    /// Combined request including the boundary guard, m/s².
     pub accel_out: f64,
     /// The correction's curvature range the side traffic allows (left, right).
     pub curvature_limits: (f64, f64),
@@ -1024,6 +1136,16 @@ impl PathTarget {
     }
 }
 impl Centering {
+    /// Ordinary centring/floor request before the independent guard, m/s².
+    pub fn ordinary_accel(&self) -> f64 {
+        self.ordinary
+            .map_or(self.accel_out, |request| request.accel)
+    }
+
+    pub fn guard_accel(&self) -> f64 {
+        self.guard.accel
+    }
+
     /// Clears every state; the next steps ramp in from nothing.
     pub fn reset(&mut self) {
         *self = Self::default();
@@ -1261,6 +1383,8 @@ impl Centering {
             lane.as_ref().map_or((0., [0.; 2], [false; 2]), |lane| {
                 self.anchor.floor(lane, v, kappa)
             });
+        // Use actual lines, never the anchor's synthetic opposite line.
+        let guard_lane = lane;
         // With an anchor the weak line is replaced by the anchor line moved
         // across by the remembered width. Its probability is 0 so the side
         // test never takes a radar track on that side for a road edge.
@@ -1627,6 +1751,36 @@ impl Centering {
         // physical vetoes separately so only an anchor-only handoff can fade.
         self.path.urgent[0] |= left_reasons != 0;
         self.path.urgent[1] |= right_reasons != 0;
+        self.ordinary = None;
+        if fails & Block::Input as u32 != 0
+            || (new_frame
+                && guard_lane
+                    .as_ref()
+                    .and_then(|l| self.guard.observe(l, self.anchor.half_width()))
+                    .is_none())
+        {
+            self.guard = BoundaryGuard {
+                input_hold: LANE_JUMP_HOLD_S,
+                ..Default::default()
+            };
+        }
+        let guard = self.guard.step(
+            fails & floor_gate == 0 && kappa.abs() <= CURVATURE_MAX_CONFIDENT,
+            speed_ramp,
+        );
+        if guard != 0. {
+            self.ordinary = Some(OrdinaryRequest {
+                accel: self.accel_out,
+                limits: self.curvature_limits,
+                urgent: self.urgent,
+            });
+            self.block |= Block::Guard as u32;
+            self.urgent = false;
+            self.accel_out = guarded_accel(self.accel_out, guard);
+            let request = self.accel_out / speed_squared;
+            self.curvature_limits.0 = self.curvature_limits.0.min(request);
+            self.curvature_limits.1 = self.curvature_limits.1.max(request);
+        }
         self.accel_out / speed_squared
     }
 }
@@ -2480,11 +2634,14 @@ mod tests {
     }
 
     #[test]
-    fn a_path_far_off_the_lane_on_a_straight_is_still_taken_for_bad_lines() {
+    fn far_straight_path_blocks_centring_but_not_the_close_line_guard() {
         // 0.8 m off is accepted in a firm curve, not on a straight road
         let lines = straight(-0.8, 0.);
         let mut c = Centering::default();
-        assert_eq!(settle(&mut c, &sample(70. / 3.6, &lines), 300), 0.);
+        let request = settle(&mut c, &sample(70. / 3.6, &lines), 300);
+        assert_eq!(c.ordinary_accel(), 0.);
+        assert!(request < 0.);
+        assert_eq!(c.accel_out, c.guard_accel());
     }
 
     #[test]
@@ -3156,6 +3313,184 @@ mod tests {
                 (c.accel_out, c.block)
             })
             .collect()
+    }
+
+    #[test]
+    fn guard_trust_counts_frames_and_ignores_distance_spikes_in_the_rate() {
+        let mut line = super::GuardLine::default();
+        for _ in 0..2 {
+            line.predict(1.4, 0.7, 0.3);
+            assert!(!line.trusted);
+        }
+        assert_eq!(line.predict(0.9, 0.7, 0.3), 0.9);
+        assert!(line.trusted);
+        for _ in 0..9 {
+            line.predict(0.9, 0.6, 0.3);
+            assert!(line.trusted);
+        }
+        line.predict(0.9, 0.6, 0.3);
+        assert!(!line.trusted);
+        for _ in 0..3 {
+            line.predict(0.9, 0.8, 0.1);
+        }
+        for i in 0..3 {
+            line.predict(0.9, 0.29, 0.1);
+            assert_eq!(line.trusted, i < 2);
+        }
+    }
+
+    #[test]
+    fn guard_reaches_the_command_and_withdraws_under_the_physical_jerk_limit() {
+        let lines = guard_case();
+        let s = Sample {
+            left_blindspot: true,
+            ..sample(22., &lines)
+        };
+        let mut r = Rig::default();
+        for _ in 0..120 {
+            r.tick(s, 0.);
+        }
+        assert!(r.tick(s, 0.) <= -0.35);
+        let override_sample = Sample {
+            steering_pressed: true,
+            ..s
+        };
+        r.tick(override_sample, 0.);
+        assert_eq!(r.c.guard_accel(), 0.);
+        for _ in 0..12 {
+            r.tick(override_sample, 0.);
+        }
+        assert_eq!(r.command, 0.);
+    }
+
+    #[test]
+    fn guard_gates_and_speed_ramp() {
+        let lines = guard_case();
+        let s = sample(22., &lines);
+        for stop in [
+            Sample { strength: 0., ..s },
+            Sample {
+                speed: 20. / 3.6,
+                ..s
+            },
+            Sample {
+                model_curvature: 0.0201,
+                ..s
+            },
+            Sample {
+                lane_change: true,
+                ..s
+            },
+            Sample { desire: 3, ..s },
+            Sample {
+                atc_type: "turn left",
+                ..s
+            },
+            Sample { lane: None, ..s },
+        ] {
+            let mut c = Centering::default();
+            run(&mut c, &s, 120);
+            assert!(c.guard_accel() < 0.);
+            run(&mut c, &stop, 1);
+            assert_eq!(c.guard_accel(), 0.);
+        }
+        let mut c = Centering::default();
+        run(
+            &mut c,
+            &Sample {
+                speed: 25. / 3.6,
+                ..s
+            },
+            120,
+        );
+        assert!((c.guard_accel() + 0.225).abs() < 1e-9);
+    }
+
+    fn guard_case() -> ([f64; 33], [f64; 33], [f64; 33]) {
+        bent(0., -2.7, 0.9, 0.)
+    }
+
+    #[test]
+    fn guard_survives_two_weak_frames() {
+        let lines = guard_case();
+        let s = sample(22., &lines);
+        let mut c = Centering::default();
+        run(&mut c, &s, 120);
+        assert!(run(&mut c, &with_probs(s, 0.9, 0.6), 10)
+            .iter()
+            .all(|(a, _)| *a <= -0.35));
+    }
+
+    #[test]
+    fn guard_works_beside_radar_traffic_and_bsd() {
+        let lines = guard_case();
+        let leads = [SideLead {
+            status: true,
+            radar: true,
+            d_rel: 2.,
+            y_rel: 3.5,
+            v_lead: 15.,
+            v_lat: 0.,
+        }];
+        for (traffic, bsd) in [(&leads[..], false), (&[][..], true)] {
+            let s = Sample {
+                leads_left: traffic,
+                left_blindspot: bsd,
+                ..sample(22., &lines)
+            };
+            let mut c = Centering::default();
+            run(&mut c, &s, 120);
+            assert!(c.accel_out <= -0.35 && !c.urgent);
+            assert!(c.curvature_limits.0 * 22f64.powi(2) <= -0.35);
+        }
+    }
+
+    #[test]
+    fn guard_survives_offset_block() {
+        let lines = guard_case();
+        let mut c = Centering::default();
+        run(&mut c, &sample(22., &lines), 120);
+        assert_ne!(c.block & Block::Offset as u32, 0);
+        assert!(c.accel_out <= -0.35);
+    }
+
+    #[test]
+    fn guard_yields_on_the_first_override_tick() {
+        let lines = guard_case();
+        let s = sample(22., &lines);
+        for driver in [true, false] {
+            let mut c = Centering::default();
+            run(&mut c, &s, 120);
+            assert!(c.accel_out <= -0.35);
+            assert_eq!(
+                c.update(&Sample {
+                    steering_pressed: driver,
+                    left_blinker: !driver,
+                    ..s
+                }),
+                0.
+            );
+        }
+    }
+
+    #[test]
+    fn guard_is_idle_at_lane_centre() {
+        let lines = bent(0., -1.5, 1.5, 0.);
+        assert!(run(&mut Centering::default(), &sample(22., &lines), 120)
+            .iter()
+            .all(|(a, _)| *a == 0.));
+    }
+
+    #[test]
+    fn guard_is_symmetric() {
+        let left = bent(0., -0.9, 2.7, 0.);
+        let right = guard_case();
+        let trace = |lines| run(&mut Centering::default(), &sample(22., lines), 120);
+        let l = trace(&left);
+        assert!(l.last().unwrap().0 >= 0.35);
+        for ((a, _), (b, _)) in l.into_iter().zip(trace(&right)) {
+            assert_eq!(a, -b);
+        }
     }
 
     #[test]

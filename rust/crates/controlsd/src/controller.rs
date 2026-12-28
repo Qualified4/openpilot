@@ -142,12 +142,17 @@ impl Controls {
             (0., 0)
         }
     }
-    /// Blend and directional vetoes used for offline replay diagnostics.
+    /// Signed predictive guard request before final physical limits, m/s².
+    pub fn boundary_guard_accel(&self) -> f64 {
+        self.model_centering.centering.guard_accel()
+    }
+
     /// The line the laneless centre came from: −1 left, +1 right, 0 both.
     pub fn centering_anchor(&self) -> i8 {
         self.model_centering.centering.anchor_side
     }
 
+    /// Blend and directional vetoes used for offline replay diagnostics.
     pub fn centering_diagnostics(&self) -> (f64, (f64, f64)) {
         let centering = &self.model_centering.centering;
         (centering.blend, centering.curvature_limits)
@@ -486,6 +491,7 @@ pub(crate) struct CenteringHistory {
     pub correction: f64,
     pub shift: f64,
     residual: f64,
+    ordinary_previous: Option<f64>,
 }
 
 impl CenteringHistory {
@@ -501,6 +507,55 @@ impl CenteringHistory {
         c: &crate::centering::Centering,
         input: PathTargetInput,
     ) -> Result<(f64, bool), Error> {
+        // Keep both ordinary histories running under their original caps and
+        // vetoes. Only the independent guard may use the extra authority.
+        let previous = input.previous;
+        let ordinary_previous = self.ordinary_previous.take();
+        let v2 = input.speed.max(1.).powi(2);
+        let mut input = input;
+        input.previous = ordinary_previous.unwrap_or(previous);
+        let (limits, urgent) = if let Some(ordinary) = c.ordinary {
+            input.raw = ordinary.accel / v2;
+            (ordinary.limits, ordinary.urgent)
+        } else {
+            (c.curvature_limits, c.urgent)
+        };
+        let (desired, limited) = self.ordinary_target(c, &input, limits, urgent)?;
+        if c.ordinary.is_none() && ordinary_previous.is_none() {
+            return Ok((desired, limited));
+        }
+        let base = (desired - input.model) * v2;
+        let preferred = if c.ordinary.is_some() {
+            crate::centering::guarded_accel(base, c.guard_accel())
+        } else {
+            base
+        };
+        // Apply the physical roll/jerk envelope to the actual command, also
+        // on override. A forced withdrawal may require more than one tick.
+        let (actual, hit) = limit_command(
+            input.speed,
+            input.roll,
+            input.model,
+            previous,
+            preferred,
+            (previous - input.previous) * v2,
+            false,
+        )?;
+        if c.ordinary.is_some() || (actual - desired).abs() > 1e-15 {
+            self.ordinary_previous = Some(desired);
+            Ok((actual, limited || hit))
+        } else {
+            Ok((desired, limited || hit))
+        }
+    }
+
+    fn ordinary_target(
+        &mut self,
+        c: &crate::centering::Centering,
+        input: &PathTargetInput,
+        limits: (f64, f64),
+        urgent: bool,
+    ) -> Result<(f64, bool), Error> {
         let PathTargetInput {
             model,
             previous,
@@ -510,7 +565,7 @@ impl CenteringHistory {
             raw,
             strength,
             laneless,
-        } = input;
+        } = *input;
         let (base, limited) = if raw != 0. || self.correction != 0. {
             apply_centering(CenteringRequest {
                 speed,
@@ -521,10 +576,10 @@ impl CenteringHistory {
                 previous_correction: self.correction,
                 raw,
                 strength,
-                limits: c.curvature_limits,
+                limits,
                 straight_boost: c.straight_boost,
                 anchor: c.anchor_side != 0,
-                urgent: laneless && c.urgent,
+                urgent: laneless && urgent,
             })?
         } else {
             (model, false)
@@ -537,7 +592,7 @@ impl CenteringHistory {
         let d = c.path.distance(strength);
         self.shift = if laneless
             && measured.abs() < 0.0017
-            && c.block == 0
+            && c.block & !(crate::centering::Block::Guard as u32) == 0
             && d * raw > 0.
             && d * b > 0.
             // Only a remaining command in the old direction must unwind.
@@ -563,7 +618,7 @@ impl CenteringHistory {
         if base_only && !ramp_down {
             return Ok((base, limited));
         }
-        let (lo, hi) = c.curvature_limits;
+        let (lo, hi) = limits;
         let preferred = if ramp_down {
             // Anchor-only limits stop new input immediately. Only withdraw
             // the existing command, without crossing zero or adding authority.
@@ -594,7 +649,7 @@ impl CenteringHistory {
             && b.abs() > prior.abs()
             && laneless
             && strength > 0.
-            && c.block == 0
+            && c.block & !(crate::centering::Block::Guard as u32) == 0
             && c.path.weights[side] > 0.
             && !c.path.urgent[side];
         let preferred = if rejoin {
@@ -827,6 +882,7 @@ mod centering_limits_tests {
                     base: sign * base / S,
                     correction: sign * base / S,
                     residual: sign * (total - base) / S,
+                    ordinary_previous: None,
                     shift: 0.,
                 };
                 let mut previous = sign * total / S;

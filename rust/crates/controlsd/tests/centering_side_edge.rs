@@ -392,10 +392,11 @@ fn the_curve_car_term_stays_under_the_curve_cap() {
     for tick in 0..600 {
         c.update(&scene.sample(tick / 5));
         assert!(
-            c.accel_out.abs() <= cap + 1e-12,
+            c.ordinary_accel().abs() <= cap + 1e-12,
             "{tick}: {} > {cap}",
-            c.accel_out
+            c.ordinary_accel()
         );
+        assert!(c.accel_out.abs() <= 0.60);
     }
 }
 
