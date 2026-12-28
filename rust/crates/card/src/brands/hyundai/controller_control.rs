@@ -27,6 +27,7 @@ pub struct Steering {
     pub torque: f64,
     pub angle: f64,
     count: i32,
+    release: super::steering_release::Release,
     pub authority: AngleAuthority,
     active_carrot: i16,
     haptic_end: i64,
@@ -47,6 +48,8 @@ impl Steering {
         ),
         settings: &Settings,
         frame: u32,
+        apply: &crate::core::ApplyInput<'_>,
+        template_ready: bool,
     ) -> Result<Command, Error> {
         let (cc, state, model, now_ns) = input;
         let y_std = model.y_std;
@@ -131,6 +134,23 @@ impl Steering {
                 });
             }
         }
+        let (torque, request) = if state.config.flags & (f::CANFD | f::ANGLE_CONTROL) == f::CANFD {
+            self.release.update(
+                super::steering_release::Input {
+                    car: cs,
+                    now: apply.monotonic_ns,
+                    ready: apply.lateral_ready,
+                    impact: apply.impact_reboot,
+                    template: template_ready,
+                    active: lat,
+                    request,
+                },
+                self.torque,
+                torque,
+            )
+        } else {
+            (torque, request)
+        };
         self.torque = torque;
         self.angle = angle;
         let warning = matches!(

@@ -20,6 +20,7 @@ pub mod config;
 pub mod controller;
 mod controller_buttons;
 mod controller_control;
+mod steering_release;
 mod controller_fd;
 mod controller_hud;
 mod controller_legacy;

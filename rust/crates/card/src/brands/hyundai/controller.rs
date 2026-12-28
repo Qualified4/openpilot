@@ -171,6 +171,8 @@ impl Controller {
             (cc, state, &model, input.now_ns),
             &self.settings,
             self.frame,
+            &input,
+            self.steering_template_ready,
         )?;
         let captures: BTreeMap<&str, Values> = state
             .inputs
