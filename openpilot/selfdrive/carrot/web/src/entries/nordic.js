@@ -75,6 +75,10 @@ function gapStepper(button, item, group) {
   return row;
 }
 
+const rowIcons = {
+  MyDrivingMode: "speed", LanelessCentering: "road", LaneChangeDelay: "clock", RecordRoadCam: "video",
+  AutoNaviSpeedCtrlMode: "video", AutoNaviSpeedCtrlEnd: "video", CanfdBvmReverse: "video",
+};
 let section;
 let inlineDistance;
 const categoryBar = document.getElementById("foldCategories");
@@ -173,11 +177,9 @@ function mountDistance(item, group, raw) {
     invalid: () => showAppToast(getUIText("setting_value_invalid")),
   });
   const head = document.createElement("header");
-  head.innerHTML = '<button type="button"></button><small></small><span></span><button type="button" class="nordic-favorite"></button>';
+  head.innerHTML = '<button type="button"></button><button type="button" class="nordic-favorite"></button>';
   head.firstChild.textContent = title;
   head.firstChild.onclick = () => selectSettingDetail(group, item.name, true, { nordicList: true }).catch(reportNordicError);
-  head.querySelector("small").textContent = getUIText("fold_now");
-  head.querySelector("span").textContent = nordicText("fold_step", { value: model.label(item.unit) });
   head.lastChild.setAttribute("aria-label", getSettingFavoritesLabel());
   head.lastChild.onclick = () => toggleSettingFavorite(item.name);
   syncSettingFavoriteButton(head.lastChild, item.name);
@@ -195,8 +197,24 @@ function renderNordicMaster() {
   const all = groups.flatMap(meta => getSettingItemEntriesForGroup(meta.group).map(({ item }) => ({
     item, group: meta, section: settingSection(meta.group, item.name),
   })));
-  const rows = prioritize(all.filter(row => section === "all" || (section === "favorites"
+  const listed = prioritize(all.filter(row => section === "all" || (section === "favorites"
     ? favorites.includes(row.item.name) : row.section === section)), section);
+  const headingOf = ({ item, group, section: itemSection }) =>
+    section === "all" ? getSettingGroupLabel(group.group)
+      : window.CarrotNordicSettings.subgroupLabel(item.name, LANG)
+        || (itemSection === "lane" ? getUIText("fold_lane") : getSettingGroupLabel(group.group));
+  // Favorites lead every list and are not repeated further down. The rest keep
+  // their order, gathered under the first appearance of each heading.
+  const sets = new Map([[getSettingFavoritesLabel(), listed.filter(row => favorites.includes(row.item.name))]]);
+  if (section !== "favorites") {
+    for (const row of listed) {
+      if (favorites.includes(row.item.name)) continue;
+      const heading = headingOf(row);
+      if (!sets.has(heading)) sets.set(heading, []);
+      sets.get(heading).push(row);
+    }
+  }
+  const rows = [...sets].flatMap(([heading, entries]) => entries.map(row => ({ ...row, heading })));
   const signature = JSON.stringify([LANG, section, favorites, rows.map(row => row.item.name)]);
   if (root.dataset.signature !== signature) {
     root.dataset.signature = signature;
@@ -211,25 +229,25 @@ function renderNordicMaster() {
       empty.textContent = getUIText("setting_favorites_empty_desc", getUIText("setting_favorites_empty_title"));
       root.appendChild(empty);
     }
-    let previousGroup;
+    let previousHeading;
     let warned = false;
-    for (const { item, group, section: itemSection } of rows) {
-      if (section === "all" && previousGroup !== group.group) {
-        const heading = document.createElement("h3");
-        heading.textContent = getSettingGroupLabel(group.group);
-        root.appendChild(heading);
-        previousGroup = group.group;
+    for (const { item, group, section: itemSection, heading } of rows) {
+      if (previousHeading !== heading) {
+        const title = document.createElement("h3");
+        title.textContent = heading;
+        root.appendChild(title);
+        previousHeading = heading;
       }
       const button = document.createElement("button");
       button.type = "button";
       button.dataset.nordicSetting = item.name;
       button.dataset.groupId = group.group;
+      const icon = document.createElement("i");
+      icon.className = "nordic-row-icon";
+      icon.dataset.icon = rowIcons[item.name] || itemSection;
+      icon.setAttribute("aria-hidden", "true");
       const label = document.createElement("span");
       label.textContent = settingItemTitle(item, item.name);
-      const context = document.createElement("small");
-      context.className = "fold-group";
-      const subgroup = section === "steer" && window.CarrotNordicSettings.subgroupLabel(item.name, LANG);
-      context.textContent = itemSection === "lane" ? getUIText("fold_lane") : subgroup || getSettingGroupLabel(group.group);
       const protectedGroup = group.category === "PROTECTED";
       if (protectedGroup && section !== "favorites" && !warned) {
         warned = true;
@@ -249,12 +267,13 @@ function renderNordicMaster() {
         button.setAttribute("aria-describedby", badgeId);
       }
       const value = document.createElement("strong");
-      label.appendChild(context);
       if (item.name === "UseWideCamera") {
-        context.classList.add("fold-reboot");
-        context.textContent = getUIText("fold_reboot");
+        const note = document.createElement("small");
+        note.className = "fold-reboot";
+        note.textContent = getUIText("fold_reboot");
+        label.appendChild(note);
       }
-      button.append(label);
+      button.append(icon, label);
       button.onclick = () => {
         const scroll = document.getElementById("settingScreenGroups");
         history.replaceState({ ...history.state, nordicScroll: scroll?.scrollTop || 0 }, "");
@@ -317,9 +336,9 @@ function renderNordicMaster() {
       for (const row of root.querySelectorAll("[data-nordic-setting]")) {
         paintNordicRow(row, values[row.dataset.nordicSetting]);
       }
-      const first = rows[0];
-      if (first?.item.name === "StopDistanceCarrot" && values.StopDistanceCarrot != null) {
-        mountDistance(first.item, first.group.group, values.StopDistanceCarrot);
+      const distance = section !== "all" && rows.find(row => row.item.name === "StopDistanceCarrot");
+      if (distance && values.StopDistanceCarrot != null) {
+        mountDistance(distance.item, distance.group.group, values.StopDistanceCarrot);
       }
     }).catch(error => {
       if (root.dataset.signature !== signature) return;
@@ -361,8 +380,24 @@ function paintNordicRow(row, raw) {
     if (status && !toggle.dataset.saving) status.textContent = getUIText("hybrid_immediate", "Saves immediately");
   } else {
     if (item.name === "StopDistanceCarrot" && raw != null) inlineDistance?.sync(raw);
-    row.lastElementChild.textContent = raw == null ? "—" : formatSettingDisplayValue(item, raw);
+    const value = row.lastElementChild;
+    value.textContent = raw == null ? "—" : formatSettingDisplayValue(item, raw);
+    paintNordicMeter(value, item, Number(raw));
   }
+}
+
+// A short bar under the value: how far along the range it is, or which of a
+// few choices is picked.
+function paintNordicMeter(value, item, raw) {
+  const [min, max] = [Number(item.min), Number(item.max)];
+  const measured = Number.isFinite(raw) && max > min;
+  value.toggleAttribute("data-meter", measured);
+  if (!measured) return;
+  const at = Math.max(0, Math.min(1, (raw - min) / (max - min)));
+  const choices = max - min <= 5 ? max - min + 1 : 0;
+  value.style.setProperty("--pips", choices || 1);
+  value.style.setProperty("--from", choices ? (raw - min) / choices * 100 + "%" : "0%");
+  value.style.setProperty("--to", choices ? (raw - min + 1) / choices * 100 + "%" : at * 100 + "%");
 }
 
 function reportNordicError(error) {
@@ -429,7 +464,6 @@ async function refreshNordicRecent() {
     open.onclick = () => openNordicSetting(change.name).catch(reportNordicError);
     const undo = document.createElement("button");
     undo.type = "button";
-    undo.textContent = "↶";
     undo.setAttribute("aria-label", `${name} · ${getUIText("setting_history_undo", "Undo")}`);
     undo.onclick = async () => {
       undo.disabled = true;
@@ -698,13 +732,8 @@ async function refreshNordicDevice() {
       (software?.commit || gitParams?.GitCommit)?.slice(0, 8)].filter(Boolean).join(" · ") || "—");
   }
 
-  function paintRoadViewer(label) {
-    setText("deviceRvStatus", label);
-    setText("toolsRvValue", label);
-  }
-
   paintNetwork();
-  paintRoadViewer(loading);
+  setText("toolsRvValue", loading);
   await Promise.allSettled([
     readNetwork(),
     getJson("/api/tools/device_info").then(({ info }) => {
@@ -716,7 +745,7 @@ async function refreshNordicDevice() {
     }, () => { if (current()) window.paintFoldIdentity?.(null); }),
     bulkGet(["GitBranch", "GitCommit"]).then(params => { gitParams = params; paintVersion(); }),
     getJson("/api/road-viewer/status").then(result => result.state, () => null).then(state => {
-      if (current()) paintRoadViewer(roadViewerStatusLabel(state));
+      if (current()) setText("toolsRvValue", roadViewerStatusLabel(state));
     }),
     window.CarrotToolsRuntime.refreshGitPullStatus(),
   ]);
@@ -727,8 +756,8 @@ function roadViewerStatusLabel(state) {
 }
 
 const themeMode = document.getElementById("nordicThemeMode");
-themeMode.value = document.documentElement.dataset.themeMode;
-themeMode.onchange = () => window.setNordicThemeMode(themeMode.value);
+window.setNordicThemeMode(document.documentElement.dataset.themeMode);
+themeMode.onchange = event => window.setNordicThemeMode(event.target.value);
 
 const sendUnsent = document.getElementById("sendAllPending");
 const sendAll = document.getElementById("sendAllDashcam");
@@ -836,7 +865,7 @@ globalThis.CarrotGlobalSearch = createGlobalSearch({
       { id: "nordicDeviceUpdate", title: getUIText("nordic_check_update"), terms: "update software version 업데이트 버전", clue: [git.value?.head?.slice(0, 8), window.CarrotToolsRuntime.updateView.message].filter(Boolean).join(" · ") },
       { id: "nordicDeviceRoadViewer", title: getUIText("rv_settings"), terms: "send upload transfer 전송 연결", clue: rv.value?.state ? getUIText("rv_state_" + rv.value.state, rv.value.state) : "" },
       { id: "btnReboot", title: getUIText("hybrid_general_reboot"), terms: "reboot restart 재시작", clue: getUIText("v2_tools") },
-      { id: "nordicThemeMode", title: getUIText("nordic_theme"), terms: "theme light dark", clue: getUIText("nordic_theme_" + themeMode.value) },
+      { id: "nordicThemeMode", title: getUIText("nordic_theme"), terms: "theme light dark", clue: getUIText("nordic_theme_" + document.documentElement.dataset.themeMode) },
     ];
   },
   async select(target) {

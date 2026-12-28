@@ -109,9 +109,35 @@ export function displayRaw(_def, value) {
 }
 
 const additionalKoreanTitles = new Map([
+  ["CustomSteerMax", "조향 토크 상한"],
+  ["CustomSteerDeltaUp", "토크 증가 한도"],
+  ["CustomSteerDeltaDown", "토크 풀림 한도"],
+  ["CustomSteerDeltaUpLC", "차로 변경 중 토크 증가 한도"],
+  ["CustomSteerDeltaDownLC", "차로 변경 중 토크 풀림 한도"],
+  ["LatMpcPathCost", "레인모드 경로 추종 가중치"],
+  ["LatMpcMotionCost", "레인모드 헤딩 가중치"],
+  ["LatMpcAccelCost", "레인모드 횡가속도 제한"],
+  ["LatMpcJerkCost", "레인모드 조향 저크 제한"],
+  ["LatMpcSteeringRateCost", "레인모드 조향 변화율 제한"],
+  ["LatMpcInputOffset", "레인모드 커브 진입 보상"],
+  ["LongTuningKpV", "가감속 비례 게인 (Kp)"],
+  ["LongTuningKiV", "가감속 적분 게인 (Ki)"],
+  ["LongTuningKf", "가감속 피드포워드 (Kf)"],
+  ["AutoNaviSpeedBumpTime", "과속방지턱 감속 완료 시점"],
+  ["HyundaiCameraSCC", "현대·기아 카메라 SCC"],
   ["TrafficStopDistanceAdjust", "신호 정차 위치 보정"],
   ["SteerRatioRate", "학습 조향비 반영 비율"],
 ]);
+
+// Catalog titles carry the default and the storage scale, e.g. "크루즈ON거리(0cm)"
+// or "_Name(0)x0.01". The value beside the title already says both.
+export function plainTitle(title) {
+  return String(title || "")
+    .replace(/^[_*]+/, "")
+    .replace(/(?:x0\.\d+[\w/^]*|\*0\.\d+\w*)(?=\s*(?:\(|$))/, "")
+    .replace(/\s*\(-?\d[^)]*\)\s*(?:x0\.\d+[\w/^]*|%|cm)?\s*$/, "")
+    .replace(/[\s:]+$/, "");
+}
 
 export function displaySetting(def, lang) {
   const [title, description, lower, upper, viz, divisor, forcedUnit] = focus[def.name] || [];
@@ -145,7 +171,7 @@ export function displaySetting(def, lang) {
     return number(value) + (suffix && suffix !== "%" && suffix !== "°" ? " " : "") + suffix;
   };
   return {
-    title: lang === "ko" ? title || additionalKoreanTitles.get(def.name) || (focus[def.name] && def.title) : undefined,
+    title: lang === "ko" ? title || additionalKoreanTitles.get(def.name) || plainTitle(def.title) || undefined : undefined,
     description: lang === "ko" ? description || (focus[def.name] && def.descr) : undefined,
     lower: lang === "ko" ? lower : undefined,
     upper: lang === "ko" ? upper : undefined,

@@ -100,8 +100,8 @@ Only the results scroll in global search. Clear search to reset the category to 
 
 - Tap a switch to save immediately. Tap a number or choice to open its detail view. Wide screens keep the list beside the editor.
 - Search by setting name or description. Opening an advanced search result expands its group.
-- For a numeric setting, scrub the ruler or tap a one-step or five-step button. Tap the large number to enter a value in the displayed unit. **Restore default** applies to the current setting.
-- Use **Recently changed** to reopen a setting or undo its most recent change.
+- For a numeric setting, scrub the ruler or tap `−` or `+` to move one step. Tap the large number to type a value in place, in the displayed unit. **Use default** applies to the current setting.
+- Use **Recent changes** to reopen a setting or undo its most recent change.
 - Long-press a setting to add or remove it from Favorites.
 - Profiles save a group of values and allow selected values to be applied later.
 - A setting detail page can show popular values, recent change history, and a verified Wiki guide.
@@ -121,7 +121,7 @@ The **Device** tab contains management actions that can immediately change devic
 
 On wide screens, open **Device** to connect Road Viewer, change the model, or check for updates.
 
-Use **Notifications** next to the Device heading to see job results. The Device status card shows network and Road Viewer status separately. Follow the connection action for the reported condition.
+Use **Notifications** next to the Device heading to see job results. The **Connections** card shows network, Road Viewer, and Tailscale status separately. Follow the connection action for the reported condition.
 
 ### Quick actions
 
@@ -162,7 +162,7 @@ The page provides file backup/restore, QR backup/restore, setting-value copy, an
 
 ### System command field
 
-Under **Device status → Display theme**, choose Automatic, Dark, or Light. Automatic follows your system appearance. The selection is saved in this browser.
+Under **Tools → Display theme**, choose Automatic, Light, or Dark. Automatic follows your system appearance. The selection is saved in this browser.
 
 The command field at the bottom of the Device tab accepts only server-allowlisted Git management or inspection commands and diagnostics such as `df`, `free`, and `uptime`. Output appears in the panel below it. Prefer the prepared buttons for routine device operations.
 

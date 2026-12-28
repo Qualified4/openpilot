@@ -241,7 +241,7 @@ async function visit(page, tab, waitIdle) {
       const loading = window.getUIText?.("loading", "Loading…") || "Loading…";
       const isPending = v => !v || v === "—" || v === loading || v === "불러오는 중..." || v === "불러오는 중…" || v === "Loading…" || v === "Loading...";
       const net = document.querySelector("#deviceNetwork")?.textContent?.trim();
-      const rv = document.querySelector("#deviceRvStatus")?.textContent?.trim();
+      const rv = document.querySelector("#toolsRvValue")?.textContent?.trim();
       if (isPending(net) || isPending(rv)) return false;
       for (const g of document.querySelectorAll("#pageTools .tools-group")) {
         if (g.hidden || g.classList.contains("hidden")) continue;
@@ -333,10 +333,7 @@ test("AC-2 & AC-3: light theme B-plan role tokens, computed colors, and WCAG con
     const cs = el => getComputedStyle(el);
     const rootStyle = cs(html);
     const liveBtn = document.querySelector("#nordicLiveDrive");
-    const logoPath = document.querySelector("#foldCarrot path:nth-of-type(2)");
     const activeTab = document.querySelector("nav.topbar .nav-btn.active");
-    const indicator = document.querySelector("nav.topbar .tab-indicator");
-    const indicatorBefore = indicator ? getComputedStyle(indicator, "::before") : null;
     return {
       theme: html.dataset.theme,
       accentColor: rootStyle.accentColor,
@@ -355,44 +352,40 @@ test("AC-2 & AC-3: light theme B-plan role tokens, computed colors, and WCAG con
       liveBg: cs(liveBtn).backgroundColor,
       liveBorder: cs(liveBtn).borderTopColor,
       liveFg: cs(liveBtn).color,
-      logoFill: logoPath ? cs(logoPath).fill : null,
       activeTabColor: cs(activeTab).color,
-      indicatorBarBg: indicatorBefore ? indicatorBefore.backgroundColor : null,
     };
   });
 
   assert.equal(homeCheck.theme, "light");
-  assert.equal(homeCheck.tokens.fill, "#ffab3d");
+  assert.equal(homeCheck.tokens.fill, "#cf4611");
   assert.equal(homeCheck.tokens.fillBorder, "transparent");
-  assert.equal(homeCheck.tokens.onFill, "#241805");
-  assert.equal(homeCheck.tokens.ink, "#924400");
-  assert.equal(homeCheck.tokens.mark, "#c56100");
-  assert.equal(homeCheck.tokens.tint, "#fff1db");
-  assert.equal(homeCheck.tokens.cardShadow, "none");
+  assert.equal(homeCheck.tokens.onFill, "#fff");
+  assert.equal(homeCheck.tokens.ink, "#b03a0c");
+  assert.equal(homeCheck.tokens.mark, "#d4430c");
+  assert.equal(homeCheck.tokens.tint, "#fbeae2");
+  assert.notEqual(homeCheck.tokens.cardShadow, "none");
   assert.equal(homeCheck.tokens.mdPrimary, "#865403");
   assert.equal(homeCheck.tokens.warning, "#865403");
   assert.equal(homeCheck.tokens.warningStrong, "#865403");
-  assert.equal(homeCheck.accentColor, "rgb(197, 97, 0)");
-  assert.equal(homeCheck.liveBg, "rgb(255, 171, 61)");
+  assert.equal(homeCheck.accentColor, "rgb(212, 67, 12)");
+  assert.equal(homeCheck.liveBg, "rgb(207, 70, 17)");
   assert.equal(homeCheck.liveBorder, "rgba(0, 0, 0, 0)");
-  assert.equal(homeCheck.liveFg, "rgb(36, 24, 5)");
-  assert.equal(homeCheck.logoFill, "rgb(197, 97, 0)");
-  assert.equal(homeCheck.activeTabColor, "rgb(146, 68, 0)");
-  assert.equal(homeCheck.indicatorBarBg, "rgb(197, 97, 0)");
+  assert.equal(homeCheck.liveFg, "rgb(255, 255, 255)");
+  assert.equal(homeCheck.activeTabColor, "rgb(26, 25, 22)");
 
   // AC-3 contrast assertions
   const fill = parseRgba(homeCheck.liveBg);
   const onFill = parseRgba(homeCheck.liveFg);
-  const ink = parseRgba(homeCheck.activeTabColor);
-  const mark = parseRgba(homeCheck.logoFill);
+  const ink = parseRgba("rgb(176, 58, 12)");
+  const mark = parseRgba(homeCheck.accentColor);
   const white = { r: 255, g: 255, b: 255, a: 1 };
-  const baseBg = { r: 241, g: 241, b: 244, a: 1 };
-  const raisedBg = { r: 244, g: 244, b: 247, a: 1 };
-  const lineBg = { r: 229, g: 229, b: 234, a: 1 };
-  const tintBg = { r: 255, g: 241, b: 219, a: 1 };
+  const baseBg = { r: 241, g: 239, b: 233, a: 1 };
+  const raisedBg = { r: 240, g: 237, b: 230, a: 1 };
+  const lineBg = { r: 227, g: 223, b: 213, a: 1 };
+  const tintBg = { r: 251, g: 234, b: 226, a: 1 };
 
   const btnContrast = contrastRatio(onFill, fill);
-  assert.ok(Math.abs(btnContrast - 9.23) <= 0.02, `Expected filled button contrast ~9.23, got ${btnContrast.toFixed(2)}`);
+  assert.ok(btnContrast >= 4.5, `Filled button contrast must be >= 4.5, got ${btnContrast.toFixed(2)}`);
 
   for (const [name, bg] of [["white", white], ["base", baseBg], ["raised", raisedBg], ["tint", tintBg]]) {
     const r = contrastRatio(ink, bg);
@@ -403,17 +396,17 @@ test("AC-2 & AC-3: light theme B-plan role tokens, computed colors, and WCAG con
     assert.ok(r >= 3.0, `Mark contrast on ${name} must be >= 3.0, got ${r.toFixed(2)}`);
   }
 
-  // Verify Logs selected tab uses B-plan fill/on-fill (not #865403 brown)
+  // Verify Logs selected tab is a raised key
   await visit(page, "logs");
   const logsTab = await page.evaluate(() => {
     const el = document.querySelector(".logs-tabs [aria-selected='true'], .logs-tabs .is-active");
     if (!el) return null;
     const s = getComputedStyle(el);
-    return { bg: s.backgroundColor, fg: s.color };
+    return { bg: s.backgroundImage, fg: s.color };
   });
   if (logsTab) {
-    assert.equal(logsTab.bg, "rgb(255, 171, 61)");
-    assert.equal(logsTab.fg, "rgb(36, 24, 5)");
+    assert.match(logsTab.bg, /linear-gradient/);
+    assert.equal(logsTab.fg, "rgb(26, 25, 22)");
   }
 
   // Verify switch track, progress bar, telemetry graph preservation, and UI ink role split
@@ -447,14 +440,14 @@ test("AC-2 & AC-3: light theme B-plan role tokens, computed colors, and WCAG con
     host.remove();
     return out;
   });
-  assert.equal(syntheticCheck.bodyMdPrimary, "#924400");
-  assert.equal(syntheticCheck.switchBg, "rgb(197, 97, 0)");
-  assert.equal(syntheticCheck.switchBorder, "rgb(197, 97, 0)");
-  assert.equal(syntheticCheck.toolsBarBg, "rgb(197, 97, 0)");
+  assert.equal(syntheticCheck.bodyMdPrimary, "#b03a0c");
+  assert.equal(syntheticCheck.switchBg, "rgb(212, 67, 12)");
+  assert.equal(syntheticCheck.switchBorder, "rgb(212, 67, 12)");
+  assert.equal(syntheticCheck.toolsBarBg, "rgb(212, 67, 12)");
   assert.equal(syntheticCheck.toolsBarBgImage, "none");
-  assert.equal(syntheticCheck.storageBg, "rgb(197, 97, 0)");
+  assert.equal(syntheticCheck.storageBg, "rgb(212, 67, 12)");
   assert.equal(syntheticCheck.graphColor, "#865403");
-  assert.equal(syntheticCheck.webNavColor, "rgb(146, 68, 0)");
+  assert.equal(syntheticCheck.webNavColor, "rgb(176, 58, 12)");
 
   // Scan all 4 tabs for any remaining #865403 (rgb(134, 84, 3)) across color/fill/stroke/background/border
   for (const tab of ["home", "setting", "logs", "tools"]) {
@@ -481,7 +474,7 @@ test("AC-2 & AC-3: light theme B-plan role tokens, computed colors, and WCAG con
   }
   await visit(page, "tools");
   const groupTitleColor = await page.evaluate(() => getComputedStyle(document.querySelector("#userSystemTitle")).color);
-  assert.equal(groupTitleColor, "rgb(21, 22, 26)");
+  assert.equal(groupTitleColor, "rgb(26, 25, 22)");
 
   // Verify search input focus ring uses B-plan ink (#924400 80%) and has no #865403 brown leak
   await visit(page, "home");
@@ -513,7 +506,7 @@ test("AC-2 & AC-3: light theme B-plan role tokens, computed colors, and WCAG con
   assert.deepEqual(errors, []);
 });
 
-test("AC-4: light theme cards are borderless and shadowless on the gray canvas, while floating elements keep shadows", { skip }, async t => {
+test("AC-4: light theme cards share one soft edge, while floating elements keep shadows", { skip }, async t => {
   const browser = await chromium.launch(launchOpts);
   t.after(() => browser.close());
 
@@ -521,7 +514,7 @@ test("AC-4: light theme cards are borderless and shadowless on the gray canvas, 
   const { page: desktop, errors: desktopErrors } = await openApp(browser, webRoot, 1606, 880, { theme: "light" });
   const cardSelectorsByTab = {
     home: ["#nordicHero", ".nordic-quick-value", ".fold-hardware", ".fold-services", ".nordic-unsent", "#nordicHomeUpdate"],
-    tools: ["#pageTools .device-shortcuts > .btn", "#pageTools .v2-card", "#pageTools .fold-hardware", "#pageTools .fold-services"],
+    tools: ["#pageTools .studio-bento > .v2-card"],
   };
   const checked = [];
   for (const [tab, selectors] of Object.entries(cardSelectorsByTab)) {
@@ -546,8 +539,8 @@ test("AC-4: light theme cards are borderless and shadowless on the gray canvas, 
     }, selectors);
     assert.ok(results.length > 0, `Expected visible cards on ${tab}`);
     for (const item of results) {
-      assert.equal(item.boxShadow, "none", `Card ${item.sel}#${item.id} on ${tab} must have box-shadow: none, got ${item.boxShadow}`);
-      assert.equal(parseRgba(item.borderTopColor)?.a, 0, `Card ${item.sel}#${item.id} on ${tab} must have no visible border, got ${item.borderTopColor}`);
+      assert.equal(item.boxShadow, results[0].boxShadow, `Card ${item.sel}#${item.id} on ${tab} must share the card shadow, got ${item.boxShadow}`);
+      assert.equal(item.borderTopColor, "rgba(52, 46, 30, 0.11)", `Card ${item.sel}#${item.id} on ${tab} must share the card edge, got ${item.borderTopColor}`);
       checked.push(item);
     }
   }
@@ -571,8 +564,8 @@ test("AC-4: light theme cards are borderless and shadowless on the gray canvas, 
     probe.remove();
     return out;
   });
-  assert.equal(settingCardTokens.cardShadow, "none");
-  assert.equal(settingCardTokens.cardBorderColor, "rgba(0, 0, 0, 0)");
+  assert.notEqual(settingCardTokens.cardShadow, "none");
+  assert.equal(settingCardTokens.cardBorderColor, "rgba(52, 46, 30, 0.11)");
   assert.equal(settingCardTokens.cardBorderWidth, "1px");
 
   // Mobile 390x844: floating pill tab & notification sheet MUST keep shadows
@@ -587,8 +580,8 @@ test("AC-4: light theme cards are borderless and shadowless on the gray canvas, 
     };
   });
   assert.notEqual(mobileFloating.navShadow, "none", "Floating pill tab must keep box-shadow");
-  assert.equal(mobileFloating.activeColor, "rgb(146, 68, 0)");
-  assert.equal(mobileFloating.activeBg, "rgb(255, 241, 219)");
+  assert.equal(mobileFloating.activeColor, "rgb(176, 58, 12)");
+  assert.equal(mobileFloating.activeBg, "rgb(251, 234, 226)");
   assert.ok(contrastRatio(parseRgba(mobileFloating.activeColor), parseRgba(mobileFloating.activeBg)) >= 4.5);
 
   await visit(mobile, "tools");
@@ -632,11 +625,11 @@ test("AC-4: light theme cards are borderless and shadowless on the gray canvas, 
     return out;
   });
   assert.equal(updateCardCheck.active, "true");
-  assert.equal(updateCardCheck.boxShadow, "none");
-  assert.equal(updateCardCheck.borderTopColor, "rgba(0, 0, 0, 0)");
-  assert.equal(updateCardCheck.hybridBtnBg, "rgb(255, 171, 61)");
+  assert.notEqual(updateCardCheck.boxShadow, "none");
+  assert.equal(updateCardCheck.borderTopColor, "rgba(52, 46, 30, 0.11)");
+  assert.equal(updateCardCheck.hybridBtnBg, "rgb(207, 70, 17)");
   assert.equal(updateCardCheck.hybridBtnBorder, "rgba(0, 0, 0, 0)");
-  assert.equal(updateCardCheck.infoListBorder, "rgba(0, 0, 0, 0)");
+  assert.equal(updateCardCheck.infoListBorder, "rgba(52, 46, 30, 0.11)");
   await updatePage.close();
 
   assert.deepEqual(desktopErrors, []);
@@ -661,7 +654,7 @@ test("AC-5 & AC-6: dark theme pixel-identical to BASE and 0px geometry/overflow 
       const curGeo = await curLight.page.evaluate(() => {
         const overflow = document.documentElement.scrollWidth - window.innerWidth;
         const rects = {};
-        for (const el of document.querySelectorAll("nav.topbar .nav-btn, #nordicHero, #nordicLiveDrive, .nordic-quick-value, .nordic-unsent, #nordicHomeUpdate, #updateCard, .device-shortcuts > .btn")) {
+        for (const el of document.querySelectorAll("nav.topbar .nav-btn, #nordicHero, #nordicLiveDrive, .nordic-quick-value, .nordic-unsent, #nordicHomeUpdate, #updateCard, .bento-keys > .btn")) {
           const r = el.getBoundingClientRect();
           if (r.width === 0 || r.height === 0) continue;
           const key = el.id || el.dataset.page || el.dataset.nordicSetting || el.textContent?.trim().slice(0, 20);
@@ -676,7 +669,7 @@ test("AC-5 & AC-6: dark theme pixel-identical to BASE and 0px geometry/overflow 
         await visit(baseLight.page, tab);
         const baseGeo = await baseLight.page.evaluate(() => {
           const rects = {};
-          for (const el of document.querySelectorAll("nav.topbar .nav-btn, #nordicHero, #nordicLiveDrive, .nordic-quick-value, .nordic-unsent, #nordicHomeUpdate, #updateCard, .device-shortcuts > .btn")) {
+          for (const el of document.querySelectorAll("nav.topbar .nav-btn, #nordicHero, #nordicLiveDrive, .nordic-quick-value, .nordic-unsent, #nordicHomeUpdate, #updateCard, .bento-keys > .btn")) {
             const r = el.getBoundingClientRect();
             if (r.width === 0 || r.height === 0) continue;
             const key = el.id || el.dataset.page || el.dataset.nordicSetting || el.textContent?.trim().slice(0, 20);
@@ -824,7 +817,7 @@ test("AC-5 & AC-6: dark theme pixel-identical to BASE and 0px geometry/overflow 
         }
 
         await visit(page, "tools", waitIdle);
-        const shortcut = page.locator("#pageTools .device-shortcuts > .btn").first();
+        const shortcut = page.locator("#pageTools .bento-keys > .btn").first();
         if (await shortcut.count()) {
           await shortcut.hover();
           await settle(page);

@@ -100,7 +100,75 @@ function settingNodeLabel(node) {
 function settingItemTitle(item, fallback = "") {
   const title = item && window.CarrotNordicSettings.displaySetting(item, LANG).title;
   if (title) return title;
-  return settingDerivedRuntime.localizedItemText(item, "title", "etitle", fallback, LANG);
+  return window.CarrotNordicSettings.plainTitle(
+    settingDerivedRuntime.localizedItemText(item, "title", "etitle", fallback, LANG)) || fallback;
+}
+
+function settingPlaceLabel(group, name) {
+  return [...new Set([getSettingGroupLabel(group), window.CarrotNordicSettings.subgroupLabel(name, LANG)])]
+    .filter(Boolean).join(" · ");
+}
+
+// Two plain sentences and the facts as tiles. Longer notes, the published guide
+// and the storage key sit in one fold below them.
+function createSettingOverview(item, group, model, fullDescription) {
+  const root = document.createElement("div");
+  root.className = "setting-overview";
+  const sentences = value => String(value || "").split(/\n|(?<=[.!?。])\s*(?=[^\d\s)])/u).map(part => part.trim()).filter(Boolean);
+  // Numbered and dashed lines are value tables, which read better in the fold.
+  // A curated description replaces the opening line of the catalog text.
+  const catalog = sentences(String(fullDescription || "").split("\n").filter(line => !/^\s*[-•(\d]/u.test(line)).join("\n"));
+  const curated = sentences(model.description);
+  const lines = curated.length && model.description !== fullDescription ? [...curated, ...catalog.slice(1)] : catalog;
+  const shown = lines.slice(0, 2);
+  const named = line => line.replace(/\b[A-Z][A-Za-z]{5,}\b/gu, word => {
+    const other = findSettingItemByName(word);
+    return other ? settingItemTitle(other.item, word) : word;
+  });
+  const summary = document.createElement("p");
+  summary.className = "setting-overview__summary";
+  for (const sentence of shown) {
+    const line = document.createElement("span");
+    line.textContent = named(sentence);
+    summary.appendChild(line);
+  }
+  const facts = document.createElement("dl");
+  const choices = getSettingControlConfig(item).kind !== "slider";
+  const range = Number.isFinite(Number(item.min)) && Number.isFinite(Number(item.max)) && !choices;
+  for (const [key, value] of [
+    ["studio_default", item.default === undefined ? "" : formatSettingDisplayValue(item, window.CarrotNordicSettings.nordicDefault(item))],
+    ["studio_range", range && `${model.number(item.min)} – ${model.number(item.max)}${model.suffix ? ` ${model.suffix}` : ""}`],
+    ["studio_step", range && [model.number(item.unit || 1), model.suffix].filter(Boolean).join(" ")],
+    ["studio_place", getSettingGroupLabel(group)],
+  ]) {
+    if (!value) continue;
+    const tile = document.createElement("div");
+    const term = document.createElement("dt");
+    const detail = document.createElement("dd");
+    term.textContent = getUIText(key);
+    detail.textContent = value;
+    tile.append(term, detail);
+    facts.appendChild(tile);
+  }
+  const more = document.createElement("details");
+  more.className = "nordic-setting-notes";
+  const toggle = document.createElement("summary");
+  toggle.textContent = getUIText("nordic_setting_notes", "Operating details");
+  more.appendChild(toggle);
+  if (sentences(fullDescription).some(sentence => !shown.includes(sentence))) {
+    const rest = document.createElement("p");
+    rest.textContent = named(fullDescription);
+    more.appendChild(rest);
+  }
+  const guide = document.createElement("div");
+  guide.className = "setting-context__documentation";
+  guide.textContent = getUIText("setting_doc_loading", "Loading guide...");
+  const storageKey = document.createElement("small");
+  storageKey.className = "nordic-setting-key";
+  storageKey.textContent = item.name;
+  more.append(guide, storageKey);
+  root.append(summary, facts, more);
+  return { root, guide };
 }
 
 function settingProfileGroup(profileId) {
@@ -2085,23 +2153,14 @@ async function selectSettingDetail(group, name, pushHistory = true, { nordicList
   }), "forward");
 }
 
-function loadSettingDocumentationPanel(contextPanel, name, renderToken) {
-  contextPanel.setLoading(
-    "description",
-    getUIText("setting_doc_loading", "Loading guide..."),
-  );
+function loadSettingGuide(guide, contextPanel, name, renderToken) {
+  const active = () => renderToken === settingRenderToken && guide.isConnected;
   settingDocumentationRuntime.load(name, LANG).then((payload) => {
-    if (renderToken !== settingRenderToken || !contextPanel.root.isConnected) return;
-    if (!payload?.available || !Array.isArray(payload.ast)) {
-      contextPanel.setEmpty(
-        "description",
-        getUIText("setting_context_description_empty", "No detailed description is available yet."),
-      );
-      return;
-    }
-
-    const content = document.createElement("div");
-    content.className = "setting-context__documentation";
+    if (!active()) return;
+    const body = payload?.available ? settingDocumentationRuntime.guideBody(payload.ast) : [];
+    guide.hidden = !body.length;
+    if (!body.length) return;
+    guide.replaceChildren();
     if (payload.fallback) {
       const fallback = document.createElement("div");
       fallback.className = "setting-doc-language-fallback";
@@ -2109,22 +2168,13 @@ function loadSettingDocumentationPanel(contextPanel, name, renderToken) {
         "setting_doc_language_fallback",
         "This detailed guide is currently shown in English.",
       );
-      content.appendChild(fallback);
+      guide.appendChild(fallback);
     }
-
-    const article = settingDocumentationRuntime.renderAst(document, payload.ast, {
-      text: getUIText,
-    });
-    content.appendChild(article);
+    guide.appendChild(settingDocumentationRuntime.renderAst(document, body, { text: getUIText }));
     contextPanel.root.dataset.docSource = `${payload.source || ""}#${payload.anchor || ""}`;
     contextPanel.root.dataset.docContentSource = payload.content_source || "";
-    contextPanel.setContent("description", content);
   }).catch(() => {
-    if (renderToken !== settingRenderToken || !contextPanel.root.isConnected) return;
-    contextPanel.setEmpty(
-      "description",
-      getUIText("setting_doc_load_failed", "The detailed guide could not be loaded."),
-    );
+    if (active()) guide.textContent = getUIText("setting_doc_load_failed", "The detailed guide could not be loaded.");
   });
 }
 
@@ -2739,9 +2789,7 @@ async function renderItems(group, options = {}) {
 
   if (profile && !detailMode) appendSettingProfileHeader(profile, itemsBox);
 
-  if (getSettingDerivedModel().getGroupMeta(group)?.category === "PROTECTED" ||
-      detailMode && list.some(entry => entry.item?.risk === "high" ||
-        getSettingDerivedModel().getGroupMeta(entry.group)?.category === "PROTECTED")) {
+  if (!detailMode && getSettingDerivedModel().getGroupMeta(group)?.category === "PROTECTED") {
     const notice = document.createElement("p");
     notice.className = "setting-protection-notice";
     notice.textContent = getUIText(
@@ -2894,11 +2942,12 @@ async function renderItems(group, options = {}) {
       left.appendChild(warning);
       toggleInput?.setAttribute("aria-describedby", warning.id);
     }
-    if (detailMode && (name === "StopDistanceCarrot" || name === "UseWideCamera")) {
-      const application = document.createElement("small");
-      application.className = name === "UseWideCamera" ? "fold-reboot" : "fold-now";
-      application.textContent = getUIText(name === "UseWideCamera" ? "fold_reboot" : "fold_now");
-      left.appendChild(application);
+    if (detailMode && index === 0) {
+      const place = document.createElement("p");
+      place.className = "setting-place";
+      place.textContent = [settingPlaceLabel(originGroup, name), name === "UseWideCamera" && getUIText("fold_reboot")]
+        .filter(Boolean).join(" · ");
+      left.querySelector(".setting-title-row").after(place);
     }
     top.appendChild(left);
     top.appendChild(ctrl);
@@ -2918,8 +2967,8 @@ async function renderItems(group, options = {}) {
     d.textContent = descr;
 
     el.appendChild(top);
-    el.appendChild(d);
-    if (detailMode) appendRelatedSettings(el, p);
+    // The first card's description belongs to the panel below it.
+    if (!detailMode || index > 0) el.appendChild(d);
 
     const cur = (name in values) ? values[name] : defaultValue;
     if (useRuler) {
@@ -2931,18 +2980,23 @@ async function renderItems(group, options = {}) {
       nordicTuners.set(el, tuner);
       el.appendChild(tuner.root);
     }
+    if (detailMode) appendRelatedSettings(el, p);
 
     const popularTopValues = Array.isArray(popularEntry?.top_values) ? popularEntry.top_values : [];
     let contextPanel = null;
     let popularDetail = null;
     let historyBlock = null;
     let historyFullBlock = null;
+    let guide = null;
     if (detailMode && index === 0) {
       contextPanel = settingContextRuntime.create({
         document,
         text: getUIText,
         locale: settingDocumentationRuntime.normalizeLanguage(LANG),
       });
+      const overview = createSettingOverview(p, originGroup, model, fullDescription);
+      contextPanel.setContent("description", overview.root);
+      guide = overview.guide;
       if (popularTopValues.length) {
         popularDetail = document.createElement("div");
         popularDetail.className = "setting-popular-detail-block";
@@ -3008,7 +3062,7 @@ async function renderItems(group, options = {}) {
     const defaultBtn = document.createElement("button");
     defaultBtn.type = "button";
     defaultBtn.className = "setting-default-reset";
-    defaultBtn.textContent = detailMode ? getUIText("nordic_restore_default", "Restore default") : getUIText("setting_reset_default", "Default");
+    defaultBtn.textContent = getUIText("studio_reset", "Default");
     defaultBtn.setAttribute("aria-label", getUIText("setting_reset_default_aria", "Reset to default"));
     let resettingDefault = false;
     defaultBtn.onclick = async (event) => {
@@ -3044,34 +3098,18 @@ async function renderItems(group, options = {}) {
       defaultBtn.disabled = resettingDefault || String(normalizeSettingValue(defaultValue) ?? defaultValue) === String(value);
     }
     syncDefaultButton(cur);
-    actions.appendChild(defaultBtn);
-    el.classList.add("setting--has-actions");
-    el.appendChild(actions);
-    if (detailMode) {
-      const more = document.createElement("details");
-      more.className = "nordic-setting-notes";
-      const summary = document.createElement("summary");
-      summary.textContent = getUIText("nordic_setting_notes", "Operating details");
-      more.appendChild(summary);
-      if (fullDescription && fullDescription !== descr) {
-        const description = document.createElement("p");
-        description.textContent = fullDescription;
-        more.appendChild(description);
-      }
-      const key = document.createElement("small");
-      key.className = "nordic-setting-key";
-      key.textContent = name;
-      more.appendChild(key);
-      el.appendChild(more);
+    if (!useRuler) actions.appendChild(defaultBtn);
+    if (actions.childElementCount) {
+      el.classList.add("setting--has-actions");
+      el.appendChild(actions);
     }
-
     currentItemContainer.appendChild(el);
     if (contextPanel) {
       // The setting control and its supplementary information are independent
       // surfaces. Keep the context panel outside the setting card so the DOM
       // structure matches the visual hierarchy at every viewport size.
       itemsBox.appendChild(contextPanel.root);
-      loadSettingDocumentationPanel(contextPanel, name, renderToken);
+      loadSettingGuide(guide, contextPanel, name, renderToken);
     }
 
     syncSettingControlState(el, cur);

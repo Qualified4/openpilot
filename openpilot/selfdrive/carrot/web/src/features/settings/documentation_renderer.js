@@ -236,3 +236,16 @@ export function settingDocumentationPlainText(ast) {
   collectText(ast, output);
   return output.join(" ").replace(/\s+/g, " ").trim();
 }
+
+/**
+ * The part of a guide the settings card does not already show. A published page
+ * opens with the raw parameter name and a list of its defaults and range, which
+ * the card prints as tiles. Nested folds are opened out, since the guide itself
+ * sits inside one.
+ */
+export function settingGuideBody(ast) {
+  const nodes = (Array.isArray(ast) ? ast : []).flatMap(node => node?.type === "details"
+    ? [{ type: "heading", depth: 3, children: node.summary }, ...node.children] : [node]);
+  const start = nodes.findIndex(node => node?.type === "heading" && node.depth >= 3);
+  return start < 0 ? nodes.filter(node => node?.type !== "heading") : nodes.slice(start);
+}

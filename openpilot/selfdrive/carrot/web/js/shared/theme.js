@@ -15,10 +15,10 @@
     }
     for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
       const light = mode === "auto" ? meta.media.includes("light") : theme === "light";
-      meta.content = light ? "#F1F1F4" : "#0d0e10";
+      meta.content = light ? "#F1EFE9" : "#141413";
     }
-    const select = document.getElementById("nordicThemeMode");
-    if (select) select.value = mode;
+    const choice = document.querySelector(`#nordicThemeMode input[value="${mode}"]`);
+    if (choice) choice.checked = true;
     window.dispatchEvent(new Event("carrot:themechange"));
   }
   let saved;

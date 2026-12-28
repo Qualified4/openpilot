@@ -1,5 +1,5 @@
-/* Robot Face Demo card inside #pageTools (.v2-device-grid).
-   Strictly uses Nordic Precision semantic tokens and suppresses focus outlines. */
+/* Robot Face Demo card inside #pageTools (.studio-bento).
+   Strictly uses the shared theme tokens and suppresses focus outlines. */
 #miciFaceDemoCard {
   grid-column: 1 / -1;
   min-width: 0;
@@ -25,14 +25,14 @@
   justify-content: space-between;
   gap: 12px;
   padding-bottom: 12px;
-  border-bottom: 1px solid var(--nordic-line, #30333a);
+  border-bottom: 1px solid var(--nordic-line);
 }
 
 .mici-face-demo__subtitle {
   flex: 1 1 200px;
   min-width: 0;
   margin: 0;
-  color: var(--nordic-secondary, #aeadb0);
+  color: var(--nordic-secondary);
   font-size: 13px;
   line-height: 1.4;
 }
@@ -44,8 +44,8 @@
   padding: 0 16px;
   border: 0;
   border-radius: 22px;
-  background: var(--nordic-tint, #e8a23422);
-  color: var(--nordic-accent, #e8a234);
+  background: var(--nordic-tint);
+  color: var(--nordic-accent);
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
@@ -57,7 +57,7 @@
 }
 
 .mici-face-demo__stop:active:not(:disabled) {
-  background: color-mix(in srgb, var(--nordic-accent, #e8a234) 28%, transparent);
+  background: color-mix(in srgb, var(--nordic-accent) 28%, transparent);
 }
 
 .mici-face-demo__stop:disabled {
@@ -68,7 +68,7 @@
 .mici-face-demo__notice {
   margin: 12px 0 0;
   padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, #c9933b 45%, var(--nordic-line, #30333a));
+  border: 1px solid color-mix(in srgb, #c9933b 45%, var(--nordic-line));
   border-radius: 8px;
   background: color-mix(in srgb, #c9933b 12%, var(--nordic-raised, #26292e));
   color: var(--nordic-text, #f3f1ec);
@@ -120,7 +120,7 @@
   padding: 8px 14px;
   border: 1px solid transparent;
   border-radius: 22px;
-  background: var(--nordic-surface, #1b1d21);
+  background: var(--nordic-surface);
   color: var(--nordic-text, #f3f1ec);
   font-size: 14px;
   font-weight: 560;
@@ -136,14 +136,14 @@
 
 @media (hover: hover) and (pointer: fine) {
   .mici-face-demo__chip:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--nordic-accent, #e8a234) 45%, var(--nordic-line, #30333a));
+    border-color: color-mix(in srgb, var(--nordic-accent) 45%, var(--nordic-line));
   }
 }
 
 .mici-face-demo__chip.is-active {
-  border-color: var(--nordic-accent, #e8a234);
-  background: var(--nordic-tint, #e8a23422);
-  color: var(--nordic-accent, #e8a234);
+  border-color: var(--nordic-accent);
+  background: var(--nordic-tint);
+  color: var(--nordic-accent);
   font-weight: 700;
 }
 
@@ -164,8 +164,8 @@
   display: block;
   margin-top: 16px;
   padding-top: 12px;
-  border-top: 1px solid var(--nordic-line, #30333a);
-  color: var(--nordic-secondary, #aeadb0);
+  border-top: 1px solid var(--nordic-line);
+  color: var(--nordic-secondary);
   font-size: 13px;
   line-height: 1.4;
 }

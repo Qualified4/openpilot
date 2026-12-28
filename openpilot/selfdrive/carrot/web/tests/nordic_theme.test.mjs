@@ -11,24 +11,25 @@ test("browser theme follows the system until explicitly fixed and recovers from 
   const dataset = {};
   const schemes = [{}, {}];
   const colors = [{ media: "(prefers-color-scheme: dark)" }, { media: "(prefers-color-scheme: light)" }];
-  const select = {};
+  const modes = { auto: {}, light: {}, dark: {} };
+  const choice = selector => modes[selector.match(/value="(\w+)"/)[1]];
   let stored = "old-mode";
   runInNewContext(script, {
     matchMedia: () => system, Event, window,
     document: {
       documentElement: { dataset },
       querySelectorAll: selector => selector.includes("theme-color") ? colors : schemes,
-      getElementById: () => select,
+      querySelector: choice,
     },
     localStorage: { getItem: () => stored, setItem: (_, mode) => { stored = mode; } },
   });
   const verify = (mode, active, scheme, bars) => {
     assert.deepEqual(dataset, { themeMode: mode, theme: active });
-    assert.equal(select.value, mode);
+    assert.equal(modes[mode].checked, true);
     assert.deepEqual(schemes.map(meta => meta.content), [scheme, scheme]);
     assert.deepEqual(colors.map(meta => meta.content), bars);
   };
-  const dark = "#0d0e10", light = "#F1F1F4";
+  const dark = "#141413", light = "#F1EFE9";
   verify("auto", "dark", "dark light", [dark, light]);
   window.setNordicThemeMode("light");
   verify("light", "light", "only light", [light, light]);

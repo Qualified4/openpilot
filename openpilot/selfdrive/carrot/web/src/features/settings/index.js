@@ -26,6 +26,7 @@ import {
   createSettingDocumentationView,
   renderSettingDocumentationAst,
   settingDocumentationPlainText,
+  settingGuideBody,
 } from "./documentation_renderer.js";
 import {
   CHANGE_SOURCE_LABEL_KEYS,
@@ -116,6 +117,7 @@ export function installSettingsRuntimeFacade(target = globalThis, options = {}) 
       normalizeLanguage: normalizeSettingDocLanguage,
       createView: createSettingDocumentationView,
       renderAst: renderSettingDocumentationAst,
+      guideBody: settingGuideBody,
       plainText: settingDocumentationPlainText,
     }),
     context: Object.freeze({

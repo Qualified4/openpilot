@@ -49,7 +49,7 @@ On a fresh install, `Device > Web Settings > Layout` starts with **Area 1 full s
 
 ## Using the Settings screen
 
-A search result opens the same setting detail as the Settings list, with the current value and any protection notice. Enter a value in the numeric field and choose **Save** or press Enter. Values outside the displayed range are blocked. **Restore default** is unavailable when the current value already matches the default. Switches save immediately, with confirmation for protected changes. Enter a number below the ruler and select **Save**, or use `−` and `+` to adjust one step.
+A search result opens the same setting detail as the Settings list, with the current value and any protection notice. Enter a value in the numeric field and choose **Save** or press Enter. Values outside the displayed range are blocked. **Use default** is unavailable when the current value already matches the default. Switches save immediately, with confirmation for protected changes. Enter a number below the ruler and select **Save**, or use `−` and `+` to adjust one step.
 
 Carrot Web provides:
 
@@ -57,8 +57,8 @@ Carrot Web provides:
 - **Search** by display title or parameter name
 - **Related settings** links open another setting or highlight its border if it is already on screen. Following a link leaves all values unchanged.
 - **Favorites** by holding an item or tapping the star on its detail screen
-- **Numeric controls** with a ruler and controls for adjusting by one or five steps. Tap the number to enter a value in the displayed unit. Direct entry rounds to the nearest storage integer within the supported range. **Restore default** applies to the current setting.
-- **Recently changed** to reopen a setting or undo its latest change
+- **Numeric controls** with a ruler and `−` and `+` keys that move one step. Tap the number to enter a value in the displayed unit. Direct entry rounds to the nearest storage integer within the supported range. **Use default** applies to the current setting.
+- **Recent changes** to reopen a setting or undo its latest change
 - **Profiles** to save and restore named groups of values
 - **Compare** to inspect a profile or backup before applying it
 - **Reset** to restore the catalog defaults

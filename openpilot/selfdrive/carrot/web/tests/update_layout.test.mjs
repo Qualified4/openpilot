@@ -82,7 +82,7 @@ function geometry() {
   const next = [...card.parentNode.children].find(el => el.offsetHeight && rect(el).top > box.top);
   const actions = rect(!tools && !foldSync.hidden ? foldSync : card.querySelector(".nordic-update-actions"));
   const header = document.querySelector(tools ? ".nordic-device-header" : ".fold-home-header");
-  return { top: rect(header).bottom, above: rect(document.querySelector(tools ? ".device-shortcuts" : ".nordic-unsent")).top,
+  return { top: rect(header).bottom, above: rect(document.querySelector(tools ? ".bento-temp" : ".nordic-unsent")).top,
     card: box.y, height: box.height, actions: actions.y, actionHeight: actions.height, below: next ? rect(next).top : box.bottom };
 }
 
@@ -331,11 +331,11 @@ for (const [width, height] of sizes.slice(0, 2)) {
           const rect = el => el.getBoundingClientRect();
           const meta = rect(toolsMeta);
           const count = rect(toolsMeta.querySelector(".tools-meta__progress"));
-          const buttons = document.querySelectorAll(".nordic-device-header button, .device-shortcuts button");
+          const buttons = document.querySelectorAll(".nordic-device-header button, .bento-keys button");
           if (count.right > meta.right || toolsMeta.closest("[aria-live]")) return false;
           return [...buttons].every(button => {
             const box = rect(button);
-            if (!box.width || box.top < 0 || box.bottom > innerHeight - 52) return true;
+            if (!box.width || box.bottom > innerHeight - 72 || button.closest(".bento-keys") && box.top < 72) return true;
             const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
             return button.contains(hit) && (box.left >= meta.right || box.top >= meta.bottom || box.bottom <= meta.top);
           });

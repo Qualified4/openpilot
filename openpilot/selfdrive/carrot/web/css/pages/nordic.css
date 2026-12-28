@@ -14,20 +14,36 @@ html[data-theme="light"] #pageLogs {
 
 /* Nordic Precision surfaces for the four primary pages and their shared controls. */
 :root {
-  --nordic-base: #0d0e10;
-  --nordic-surface: #1b1d21;
-  --nordic-raised: #26292e;
-  --nordic-line: #30333a;
-  --nordic-text: #f3f1ec;
-  --nordic-secondary: #aeadb0;
-  --nordic-muted: #96938d;
-  --nordic-accent: #e8a234;
-  --nordic-tint: #e8a23426;
-  --nordic-card-border: transparent;
-  --nordic-danger: #ff9d93;
-  --nordic-danger-tint: #47201f;
-  --nordic-road-line: #f3f1ec55;
-  --nordic-ok: #9cc5a1;
+  --nordic-base: #141413;
+  --nordic-surface: #1c1c1a;
+  --nordic-raised: #292825;
+  --nordic-line: #35332e;
+  --nordic-text: #f2efe8;
+  --nordic-secondary: #b5b0a5;
+  --nordic-muted: #9a958a;
+  --nordic-accent: #f27a4b;
+  --nordic-tint: #f27a4b24;
+  --nordic-card-border: #ffffff0f;
+  --nordic-danger: #ff9aa5;
+  --nordic-danger-tint: #43222a;
+  --nordic-road-line: #f2efe855;
+  --nordic-ok: #8fc7a0;
+  --nordic-fill: #cf4611;
+  --nordic-fill-pressed: #b33a0b;
+  --nordic-fill-border: transparent;
+  --nordic-on-fill: #fff;
+  --nordic-mark: #ea6231;
+  --nordic-groove: #403d37;
+  --nordic-card-shadow: 0 1px 2px #0006, 0 14px 28px -20px #000;
+  --nordic-key: linear-gradient(#34322e, #272623);
+  --nordic-key-line: #4a463e;
+  --nordic-key-shadow: 0 2px 0 #0e0e0d, 0 4px 8px #0006;
+  --nordic-well: #131312;
+  --nordic-well-line: #2f2d29;
+  --nordic-lcd: #0d0d0c;
+  --nordic-lcd-text: #f7f3ea;
+  --nordic-stage: linear-gradient(#262522 0 80%, #1a1917 80%);
+  --nordic-selected: #35322d;
   /* Home vehicle illustration: body, glass, wheels, lamps and ground. */
   --nordic-car-body-hi: #646b77;
   --nordic-car-body: #3c414a;
@@ -57,7 +73,7 @@ html[data-theme="light"] #pageLogs {
   --md-surface-container: var(--nordic-surface);
   --md-surface-cont-low: var(--nordic-surface);
   --md-surface-cont-h: var(--nordic-raised);
-  --md-surface-cont-hh: #2a2d33;
+  --md-surface-cont-hh: #302e2a;
   --md-on-surface: var(--nordic-text);
   --md-on-surface-var: var(--nordic-secondary);
   --md-outline: var(--nordic-muted);
@@ -66,7 +82,7 @@ html[data-theme="light"] #pageLogs {
   --md-primary: var(--nordic-accent);
   --md-primary-state: var(--nordic-tint);
   --md-primary-state-soft: var(--nordic-tint);
-  --md-on-primary: #1a1408;
+  --md-on-primary: #fff;
   --r-md: 8px;
   --r-lg: 8px;
   --r-xl: 8px;
@@ -268,7 +284,6 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 .nordic-update-actions > .btn:disabled { opacity: 0.55; cursor: default; }
 .nordic-update-actions > [hidden] { display: none; }
 .nordic-update-actions > :is(.nordic-apply, [data-ready="true"]) { border-color: transparent; background: var(--md-action-filled); color: var(--md-on-action-filled); font-weight: 700; }
-.nordic-subgroup { margin: 0; padding: 12px 12px 4px; color: var(--nordic-muted); font-size: 12px; font-weight: 600; line-height: 1.4; background: var(--nordic-surface); }
 .nordic-card .btn, .nordic-entry, .nordic-quick-value { min-height: 48px; border-radius: 8px; white-space: normal; }
 .nordic-quick-value.btn {
   min-width: 0;
@@ -300,43 +315,6 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   z-index: 2;
 }
 .nordic-recent h2 { padding: 2px 0 6px; }
-#nordicRecentRows { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: thin; }
-#nordicRecentRows > span { flex: none; display: inline-flex; background: var(--nordic-tint); border-radius: 8px; }
-#nordicRecentRows button, #nordicMaster button {
-  min-height: 44px;
-  padding: 0 10px;
-  color: var(--nordic-text);
-  font: inherit;
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-}
-#nordicRecentRows button + button { min-width: 44px; color: var(--nordic-secondary); }
-#nordicRecentRows strong, #nordicMaster strong {
-  color: var(--nordic-accent);
-  font-variant-numeric: tabular-nums;
-}
-#nordicRecentRows strong { margin-left: 7px; }
-#nordicMaster {
-  position: relative;
-  max-height: min(42dvh, 340px);
-  overflow-y: auto;
-  margin: 8px 0 12px;
-  background: var(--nordic-surface);
-  border-radius: 8px;
-  border: 1px solid var(--nordic-line);
-}
-#nordicMaster button {
-  width: 100%;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--nordic-line);
-}
-#nordicMaster button:last-child { border-bottom: 0; }
-#nordicMaster button[aria-current="true"] { box-shadow: inset 2px 0 var(--nordic-mark, var(--nordic-accent)); background: var(--nordic-raised); }
 
 #pageSetting .setting-inline-search-wrap { min-width: 0; }
 #pageSetting .setting-title-row[role="button"] { min-height: 44px; cursor: pointer; }
@@ -389,59 +367,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.nordic-setting-notes { margin-top: 8px; font-size: .825rem; color: var(--nordic-secondary); }
-.nordic-setting-notes summary { min-height: 44px; align-content: center; cursor: pointer; }
-.nordic-setting-notes p { margin-top: 0; white-space: pre-line; overflow-wrap: anywhere; }
 .nordic-setting-key { display: block; margin: 10px 0 0; color: var(--nordic-muted); font-size: .7rem; overflow-wrap: anywhere; }
-
-.nordic-tuner { display: grid; min-width: 0; gap: 8px; padding-top: 12px; }
-.nordic-road svg { width: 100%; height: auto; display: block; max-height: 166px; }
-.nordic-road text { fill: var(--nordic-secondary); font: 700 12px Pretendard, system-ui, sans-serif; }
-.nordic-number {
-  justify-self: center;
-  display: block;
-  min-width: 100px;
-  min-height: 76px;
-  padding: 4px 12px;
-  color: var(--nordic-text);
-  background: transparent;
-  border: 0;
-  border-radius: 8px;
-  text-align: center;
-  font: inherit;
-  cursor: pointer;
-  font-variant-numeric: tabular-nums;
-}
-.nordic-number strong { font-size: 46px; letter-spacing: -.035em; line-height: 1.1; }
-.nordic-number small { margin-left: 4px; font-size: 17px; color: var(--nordic-secondary); }
-.nordic-number span { display: block; font-size: .75rem; color: var(--nordic-muted); }
-.nordic-compare { margin: 0; text-align: center; color: var(--nordic-secondary); font-size: .8rem; font-variant-numeric: tabular-nums; }
-.nordic-ruler {
-  height: 84px;
-  position: relative;
-  overflow: hidden;
-  background: var(--nordic-raised);
-  border-radius: 6px;
-  cursor: ew-resize;
-  touch-action: pan-y;
-  user-select: none;
-}
-.nordic-ticks {
-  position: absolute;
-  inset: 0 auto 0 50%;
-  background: repeating-linear-gradient(90deg, var(--nordic-secondary) 0 1px, transparent 1px 50px) top left / 100% 26px no-repeat,
-              repeating-linear-gradient(90deg, var(--nordic-muted) 0 1px, transparent 1px 10px) top left / 100% 14px no-repeat;
-}
-.nordic-ticks span, .nordic-ticks i { position: absolute; top: 40px; transform: translateX(-50%); color: var(--nordic-secondary); white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
-.nordic-ticks i { top: 63px; font-style: normal; font-weight: 650; }
-.nordic-ticks i::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: var(--nordic-text); }
-.nordic-needle { position: absolute; left: 50%; top: 0; width: 2px; height: 35px; background: var(--nordic-mark, var(--nordic-accent)); pointer-events: none; }
-.nordic-needle::before { content: ""; position: absolute; inset: 0 auto auto -4px; border: 5px solid transparent; border-top-color: var(--nordic-mark, var(--nordic-accent)); }
-.nordic-ruler::before, .nordic-ruler::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 38px; z-index: 1; pointer-events: none; background: linear-gradient(90deg, var(--nordic-raised), transparent); }
-.nordic-ruler::after { inset: 0 0 0 auto; rotate: 180deg; }
-.nordic-ends { display: flex; justify-content: space-between; color: var(--nordic-secondary); font-size: .76rem; }
-.nordic-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-.nordic-steps .btn { min-width: 0; min-height: 48px; padding: 0 2px; border-radius: 8px; }
 
 .nordic-route-progress { grid-column: 1 / -1; display: block; width: 100%; height: 4px; appearance: none; border: 0; border-radius: 4px; overflow: hidden; background: var(--nordic-line); }
 .nordic-route-progress::-webkit-progress-bar { background: var(--nordic-line); }
@@ -498,8 +424,8 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 }
 
 :root {
-  --md-action-filled: var(--nordic-accent);
-  --md-on-action-filled: #1a1408;
+  --md-action-filled: var(--nordic-fill);
+  --md-on-action-filled: var(--nordic-on-fill);
 }
 #nordicSearchSlot {
   position: sticky;
@@ -542,7 +468,6 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 #pageTools :is(#toolsMeta, #toolsProgress, #gitPullBadge, #btnGitPull)[hidden] { display: none; }
 
 @media (min-width: 768px) {
-  #pageSetting #nordicMaster { max-height: none; overflow: visible; }
   #pageSetting .nordic-recent { padding: 16px max(24px, calc((100vw - 1000px) / 2)) 8px; }
   #pageSetting #settingScreenGroups { --setting-landscape-fab-reserve: 0px; }
   #pageLogs .dashcam-route-card { height: auto; }
@@ -563,31 +488,14 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   margin: 0 0 14px; font-size: 26px; font-weight: 500; line-height: 1.25;
 }
 .v2-card { min-width: 0; padding: 16px; border: 1px solid var(--nordic-line); border-radius: 12px; background: var(--nordic-surface); }
-.v2-card h3, #nordicMaster h3, .v2-recent-title, .nordic-home-grid h2, #nordicRecent h2 {
+.v2-card h3, .v2-recent-title, .nordic-home-grid h2 {
   margin: 0 0 8px; font-size: 11.5px; letter-spacing: .12em; font-weight: 500; color: var(--nordic-secondary);
 }
 #pageSetting :is(#settingTabBar, #settingToolShortcuts), #groupList > :not(.groupBtn--profile,.groupBtn--favorites,.setting-profile-divider:not(.setting-category-divider)) { display: none; }
-#pageSetting #nordicMaster { display: block; max-height: none; overflow: visible; border: 0; background: transparent; }
 #settingFavorites { margin-block: 8px; }
 #settingFavorites:empty { display: none; }
-#pageSetting #carrotTabContent.is-inline-search :is(#settingFavorites, #nordicMaster) { display: none; }
-#pageSetting #nordicMaster button { min-height: 56px; padding: 8px 12px; background: var(--nordic-surface); border-bottom: 1px solid var(--nordic-line); font-size: 14px; }
-#nordicMaster h3 { margin: 20px 0 8px; }
-#nordicMaster summary { padding-block: 12px; min-height: 44px; cursor: pointer; }
-#nordicMaster strong { flex-shrink: 0; font-size: 13px; font-weight: 500; }
-#nordicMaster [role=switch] strong { position: relative; width: 38px; height: 22px; border-radius: 12px; background: var(--nordic-line); }
-#nordicMaster [role=switch] strong::after { position: absolute; content: ""; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--nordic-text); }
-#nordicMaster [aria-checked=true] strong { background: var(--nordic-mark, var(--nordic-accent)); }
-#nordicMaster [aria-checked=true] strong::after { left: 19px; background: var(--nordic-base); }
-#pageSetting #nordicRecent { position: sticky; top: 0; padding: 8px 0; }
-.v2-device-grid, .v2-device-column { display: grid; align-items: start; gap: 12px; min-width: 0; }
+#pageSetting #carrotTabContent.is-inline-search :is(#settingFavorites) { display: none; }
 .v2-card .btn { min-height: 44px; }
-#updateCard { container-type: inline-size; }
-#updateCard .nordic-update-actions { min-height: 44px; }
-.device-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 16px 0 0; }
-.device-metrics > div { min-width: 0; overflow-wrap: anywhere; }
-.device-metrics dt { color: var(--nordic-secondary); font-size: 12px; }
-.device-metrics dd { margin: 4px 0; }
 #pageLogs .dashcam-route-card { display: block; height: auto; margin: 0; border: 0; border-bottom: 1px solid var(--nordic-line); border-radius: 0; background: var(--nordic-surface); }
 #pageLogs .dashcam-route-main { display: grid; grid-template-columns: minmax(0,1fr) auto; height: auto; padding: 8px; align-items: center; }
 #pageLogs .dashcam-route-head { display: flex; min-width: 0; padding: 4px; }
@@ -686,7 +594,6 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 #appDialog.app-dialog--progress #appDialogCancel { min-width: 44px; min-height: 44px; }
 @media(min-width:768px) {
   #pageSetting #settingScreenHost > #settingScreenGroups { padding-inline-start: 24px; }
-  .v2-device-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   #pageSetting #settingScreenHost:has(#settingScreenItems.nordic-list-only) { grid-template-columns: minmax(0,1fr); }
 }
 #pageLogs .dashcam-routes { gap: 0; }
@@ -835,9 +742,6 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   #pageLogs .dashcam-segments { grid-row: 3; }
 }
 
-.nordic-theme-row { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--nordic-line); }
-.nordic-theme-row select { min-height: 44px; padding: 0 12px; border: 1px solid var(--nordic-line); border-radius: 8px; background: var(--nordic-surface); color: var(--nordic-text); font: inherit; }
-
 html[data-theme="light"] :is(.v2-card,.nordic-card) { box-shadow: var(--nordic-card-shadow); }
 html[data-theme="light"] .nordic-unsent { background: var(--nordic-surface); border-color: var(--nordic-line); }
 html[data-theme="light"] .egpu-model-card__state { color: var(--nordic-accent); background: var(--nordic-tint); }
@@ -865,8 +769,7 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   background: var(--nordic-surface);
 }
 .hybrid-search-panel .btn,
-.hybrid-actions .btn,
-.hybrid-tuner-entry .btn { min-height: 44px; }
+.hybrid-actions .btn { min-height: 44px; }
 
 @media (width < 850px) {
   :root { --nordic-header-inset: 8px; }
@@ -982,7 +885,7 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
 .hybrid-search-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
 .hybrid-search-head :is(h2, h3) { margin: 0; }
 .hybrid-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.hybrid-search-filters [aria-pressed="true"], .hybrid-steps [aria-current="step"] {
+.hybrid-search-filters [aria-pressed="true"] {
   background: var(--nordic-tint);
   color: var(--nordic-accent);
   font-weight: 700;
@@ -1041,45 +944,7 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
   overflow-wrap: anywhere;
 }
 .hybrid-actions { margin-block: 8px; }
-.hybrid-steps {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
-  list-style: none;
-  padding: 0;
-  margin-block: 8px;
-}
-.hybrid-steps li {
-  display: grid;
-  align-content: center;
-  min-height: 44px;
-  text-align: center;
-  padding: 4px;
-  font-size: 14px;
-  word-break: keep-all;
-  border-radius: 8px;
-  border: 1px solid var(--nordic-line);
-}
-@container (width < 384px) {
-  .hybrid-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-.hybrid-steps [data-complete="true"] { color: var(--nordic-ok); }
 .hybrid-warning { border-inline-start: 2px solid var(--nordic-mark, var(--nordic-accent)); padding: 8px; }
-.hybrid-tuner-entry {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto auto auto;
-  align-items: center;
-  gap: 8px;
-}
-.hybrid-tuner-entry label { display: contents; }
-.hybrid-tuner-entry label > span:first-child { grid-area: 1 / 1 / 2 / -1; }
-.hybrid-tuner-field { grid-area: 2 / 1; display: flex; gap: 8px; align-items: center; min-width: 0; }
-.hybrid-tuner-field small:empty { display: none; }
-.hybrid-tuner-field input { width: 100%; height: 44px; min-width: 0; }
-.hybrid-tuner-entry .btn { grid-area: 2 / 2; height: 44px; }
-.hybrid-tuner-entry p { grid-area: 3 / 1 / 4 / -1; margin: 0; }
-.hybrid-tuner-entry p:empty { display: none; }
 .hybrid-primary.btn:not(:disabled),
 .nordic-update-actions #btnGitPull.has-updates:not(:disabled) {
   --btn-border: var(--nordic-fill-border);
@@ -1095,8 +960,6 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
 #btnToolsNotifications { display: inline-flex; align-items: center; gap: 8px; }
 
 .hybrid-switch-status { color: var(--nordic-secondary); font-size: .85em; }
-#nordicMaster [role="switch"] { min-height: 56px; }
-#nordicMaster [role="switch"] .hybrid-switch-status { display: block; margin-top: 4px; }
 
 @media (width < 850px) {
   #swipeContainer:has(:is(#pageHome, #pageSetting, #pageLogs, #pageTools):not([hidden])) {
@@ -1139,7 +1002,6 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
 
 .nordic-update-actions #btnGitPull.has-updates #gitPullBadge { display: none; }
 
-
 .nordic-unsent[data-pending="no"] :is(.nordic-latest, #nordicHomeRvStatus),
 .nordic-unsent[data-pending="unknown"] .nordic-latest,
 .nordic-unsent-actions:not(:has(button:not([hidden]))) { display: none; }
@@ -1150,27 +1012,15 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
 #pageSetting .setting-search-summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; width: 100%; min-height: 56px; text-align: start; cursor: pointer; }
 .setting-search-summary strong { text-align: end; }
 .setting-search-summary small { color: var(--nordic-secondary); }
-#nordicMaster .setting-risk-badge { display: inline-block; margin-inline-start: 4px; }
 #pageSetting .settingTop--toggle { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 #pageSetting .settingTop--toggle .hybrid-switch-status { display: block; margin-top: 4px; }
 #pageSetting .settingTop--toggle .ctrl { grid-area: 1 / 2; min-width: 44px; min-height: 44px; }
 #pageSetting .settingTop--toggle:has(.nordic-favorite) { grid-template-columns: minmax(0, 1fr) auto auto; }
 #pageSetting .settingTop--toggle:has(.nordic-favorite) .nordic-favorite { grid-column: 3; }
 .nordic-favorite[aria-pressed="true"] { color: var(--nordic-accent); }
-#updateCard:not([data-update-state="current"]) #nordicDeviceUpdate { display: none; }
 #pageTools .nordic-device-header > .page-title { flex: none; }
 .nordic-device-header > button { order: 1; }
 .tools-activity { position: relative; flex: 1; min-width: 0; height: 44px; container-type: inline-size; }
-#updateCard .hybrid-steps li {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-height: 36px;
-  font-size: 12px;
-  line-height: 1.1;
-}
-.update-version { display: flex; align-items: center; gap: 8px; }
 #hybridUpdateTarget { flex: none; color: var(--nordic-secondary); font-size: 12px; }
 #deviceVersion, #deviceUpdateState, #nordicUpdateStatus, #nordicHomeVersion {
   display: block;
@@ -1181,20 +1031,12 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
   text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
 }
-.hybrid-steps li[data-complete="true"]::before { content: "✓"; color: var(--nordic-ok); }
 #pageLogs .dashcam-route-subtitle { display: block; margin: 4px 0; }
 .nordic-progress-chips { display: grid; gap: 4px; margin-top: 4px; color: var(--nordic-secondary); }
 #pageLogs .dashcam-selection-row { display: flex; flex-wrap: wrap; gap: 8px; }
 #pageLogs .dashcam-selection-row .smallBtn { min-height: 44px; }
 
 .hybrid-result-kind { color: var(--nordic-secondary); font-weight: 700; }
-
-
-.nordic-ends { gap: 8px; text-align: center; }
-.nordic-ends span { min-width: 0; overflow-wrap: anywhere; }
-#nordicMaster h3 { font-size: 1rem; font-weight: 750; }
-#nordicMaster .nordic-subgroup { font-weight: 620; }
-#nordicMaster details { border-radius: var(--r-md); }
 .nordic-hero-status { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
 .nordic-hero-status::before { flex: none; margin: 0; align-self: center; }
 #nordicHomeDriveState { font-weight: 720; }
@@ -1204,39 +1046,6 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
 .hybrid-search-head { flex-wrap: wrap; }
 #pageLogs :is(.dashcam-rv-status, .dashcam-route-badge) { min-height: 22px; padding: 4px 8px; line-height: 1.2; }
 
-
 #logsMenuButton { width: 44px; min-width: 44px; height: 44px; }
 #pageSetting .settingTop:has(.nordic-favorite) .setting-title-row { min-height: 44px; align-items: center; }
 #appCarPickerDismiss { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
-
-
-/* Keep everyday device actions visible above maintenance and settings. */
-.device-shortcuts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-block-end: 12px;
-}
-#pageTools .device-shortcuts > .btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-width: 0;
-  min-height: 56px;
-  padding: 12px;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  background: var(--nordic-surface);
-  border: 1px solid var(--nordic-line);
-  border-radius: 12px;
-  color: var(--nordic-text);
-}
-#pageTools .device-shortcuts > .device-console { grid-column: 1 / -1; }
-#pageTools .device-shortcuts > .device-console::before { content: ">_"; font: bold 16px monospace; color: var(--nordic-accent); }
-#pageTools .device-shortcuts > #btnReboot { color: var(--nordic-accent); }
-#pageTools .device-shortcuts > .btn:active { background: var(--nordic-raised); }
-@media (min-width: 760px) {
-  .device-shortcuts { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-  #pageTools .device-shortcuts > .device-console { grid-column: auto; }
-}

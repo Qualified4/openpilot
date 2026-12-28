@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import menu from "../src/features/settings/menu.json" with { type: "json" };
-import { directRulerValue, displaySetting, nordicDefault, nordicFocus, rulerBounds, snapRulerValue, stepRulerValue } from "../src/features/settings/nordic/display.js";
+import { directRulerValue, displaySetting, nordicDefault, nordicFocus, plainTitle, rulerBounds, snapRulerValue, stepRulerValue } from "../src/features/settings/nordic/display.js";
 
 const schema = JSON.parse(readFileSync(new URL("../../../carrot_settings.json", import.meta.url)));
 const definitions = new Map(schema.params.map(item => [item.name, item]));
@@ -21,6 +21,17 @@ test("all 45 focus settings use the original storage schema and product labels",
     assert.equal(snapRulerValue(min, definition), min, name);
     assert.equal(snapRulerValue(max, definition), max, name);
   }
+});
+
+test("catalog names never reach the screen with storage defaults, scales or raw keys", () => {
+  assert.equal(displaySetting(definitions.get("CustomSteerDeltaDownLC"), "ko").title, "차로 변경 중 토크 풀림 한도");
+  for (const definition of schema.params) {
+    const { title } = displaySetting(definition, "ko");
+    assert.match(title, /[가-힣]/, definition.name);
+    assert.doesNotMatch(title, /^[_*]|x0\.|\(-?\d/, definition.name);
+  }
+  assert.equal(plainTitle("LatSmoothSec(13)x0.01"), "LatSmoothSec");
+  assert.equal(plainTitle("자동전원OFF(분)"), "자동전원OFF(분)");
 });
 
 test("physical units and localized choices agree with the original storage values", () => {

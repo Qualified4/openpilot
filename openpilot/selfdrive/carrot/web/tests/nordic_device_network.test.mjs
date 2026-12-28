@@ -52,7 +52,7 @@ test("Wi-Fi paints before pending git and device info, and survives late empty m
   await flush();
   assert.equal(f.label(), "Wi-Fi · Car");
   assert.equal(f.fields.get("deviceVersion"), "main · fd73cfe7");
-  assert.equal(f.fields.get("deviceRvStatus"), "connected");
+  assert.equal(f.fields.get("toolsRvValue"), "connected");
   device.resolve({});
   await flush();
   assert.equal(f.label(), "Wi-Fi · Car");

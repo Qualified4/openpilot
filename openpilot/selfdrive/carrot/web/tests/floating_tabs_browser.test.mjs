@@ -77,7 +77,7 @@ async function visit(page, name) {
 }
 
 const bar = "nav.topbar";
-const hidden = page => page.locator(bar).evaluate(el => el.classList.contains("is-scroll-hidden"));
+const hidden = page => page.locator(bar).evaluate(el => el.classList.contains("is-tucked"));
 async function shot(page, id) {
   if (shots) await page.screenshot({ path: shots + "/" + id + ".png", animations: "disabled" });
 }
@@ -111,7 +111,7 @@ function geometry(el) {
     y: el.scrollTop, max: el.scrollHeight - el.clientHeight, gap: box.top - rect(last).bottom,
     nav: [box.left, box.top, box.width, box.height], overflow: document.documentElement.scrollWidth - innerWidth,
     buttons: [...nav.querySelectorAll(".nav-btn")].map(btn => [rect(btn).width, rect(btn).height]),
-    hidden: nav.classList.contains("is-scroll-hidden"), overlaps,
+    hidden: nav.classList.contains("is-tucked"), overlaps,
   };
 }
 
@@ -142,21 +142,16 @@ async function exercise(page, selector, id, results) {
   const box = await owner.boundingBox();
   await page.mouse.move(box.x + box.width / 3, box.y + box.height / 2);
   await page.mouse.wheel(0, Math.min(72, top.max - 25));
-  await page.waitForFunction(() => document.querySelector("nav.topbar").classList.contains("is-scroll-hidden-done"));
+  await page.waitForFunction(sel => document.querySelector(sel).scrollTop > 0, selector);
+  await settle(page);
   const middle = await owner.evaluate(geometry);
-  assert.ok(middle.hidden && middle.y >= 28 && middle.nav[1] >= height, id);
-  assert.equal(await page.evaluate(() => document.querySelector("nav.topbar").contains(document.elementFromPoint(innerWidth / 2, innerHeight - 44))), false);
-  await shot(page, id + "-hidden");
-  await page.mouse.wheel(0, -8);
-  await page.waitForFunction(() => !document.querySelector("nav.topbar").classList.contains("is-scroll-hidden"));
-  const up = await owner.evaluate(geometry);
-  assert.ok(up.y <= middle.y - 6, id);
-  await shot(page, id + "-up");
+  assert.deepEqual([middle.hidden, middle.nav], [false, top.nav], id);
+  await shot(page, id + "-scrolled");
   await scrollToEnd(page, selector);
   const end = await owner.evaluate(geometry);
   assert.ok(!end.hidden && Math.abs(end.gap - 16) <= 1, id + " gap " + end.gap);
   await shot(page, id + "-end");
-  Object.assign(results[id], { middle, up, end });
+  Object.assign(results[id], { middle, end });
 }
 
 async function expandHome(page, mock) {
@@ -177,7 +172,7 @@ async function firstScreen(page, tab) {
 
 async function tuner(page) {
   await page.locator('#foldDistance header button:visible, #nordicMaster [data-nordic-setting="StopDistanceCarrot"]:visible').first().click();
-  await page.locator("#settingScreenItems .fold-tuner:visible").first().waitFor();
+  await page.locator("#settingScreenItems .nordic-tuner:visible").first().waitFor();
   await settle(page);
 }
 
@@ -197,10 +192,10 @@ test("split settings cards share the original list outline in both themes", { sk
           getComputedStyle(document.querySelector(selector));
         return { borderTopColor, borderTopWidth, borderTopStyle, borderTopLeftRadius, boxShadow };
       }));
-    assert.equal(list.borderTopLeftRadius, "20px");
+    assert.equal(list.borderTopLeftRadius, "18px");
     assert.equal(list.borderTopWidth, "1px");
     assert.equal(list.borderTopStyle, "solid");
-    assert.equal(list.boxShadow, "none");
+    assert.notEqual(list.boxShadow, "none");
     assert.deepEqual(detail, list, theme);
     assert.deepEqual(context, list, theme);
     assert.deepEqual(errors, []);
@@ -308,62 +303,26 @@ async function fixture(t, width = 555) {
   return device;
 }
 
-test("restoration, stale frames, viewport metrics and non-tab pages", { skip }, async t => {
-  const { page } = await fixture(t);
-  const gap = () => page.evaluate(() => {
-    CarrotViewport.updateMetrics();
-    return document.documentElement.style.getPropertyValue("--app-nav-bottom-gap");
-  });
-  for (const name of ["logs", "setting"]) {
-    await firstScreen(page, name);
-    await move(page, owners[name], 128);
-    assert.ok(await hidden(page));
-    await visit(page, "tools");
-    await firstScreen(page, name);
-    await move(page, owners[name], 128, false);
-    assert.equal(await hidden(page), false);
-    await move(page, owners[name], 139);
-    assert.equal(await hidden(page), false);
-    await move(page, owners[name], 140);
-    assert.ok(await hidden(page));
-    await page.evaluate(() => {
-      const el = document.querySelector(document.body.dataset.page === "logs" ? "#dashcamRoutes" : "#settingScreenGroups");
-      el.scrollTop += 40;
-      el.dispatchEvent(new Event("scroll"));
-      showPage("tools");
-    });
-    await settle(page);
-    assert.equal(await hidden(page), false);
+test("the pill stays in place while every tab scrolls and across resizes", { skip }, async t => {
+  const { page } = await fixture(t, 680);
+  const place = () => page.locator(bar).evaluate(el => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; });
+  await firstScreen(page, "home");
+  const home = await place();
+  for (const [tab, selector] of Object.entries(owners)) {
+    await firstScreen(page, tab);
+    const max = await page.locator(selector).evaluate(el => el.scrollHeight - el.clientHeight);
+    for (const y of [40, max / 2, max, max / 2, 0]) {
+      await move(page, selector, y);
+      assert.equal(await hidden(page), false, tab);
+      assert.deepEqual(await place(), home, tab);
+    }
   }
-  for (const name of ["terminal", "carrot"]) {
-    await visit(page, name);
-    const normal = await gap();
-    await visit(page, "tools");
-    await move(page, owners.tools, 0, false);
-    const shown = await gap();
-    await move(page, owners.tools, 100);
-    assert.ok(await hidden(page));
-    assert.equal(await gap(), shown);
-    await visit(page, name);
-    assert.equal(await hidden(page), false);
-    assert.equal(await gap(), normal);
-    assert.equal(normal, "72px");
-    t.diagnostic(name + " gap " + normal + ", pill " + shown);
-  }
-  await visit(page, "tools");
-  await move(page, owners.tools, 0, false);
-  await move(page, owners.tools, 110);
-  await page.setViewportSize({ width: 555, height: 700 });
-  await settle(page);
-  assert.ok(await hidden(page));
+  assert.equal(await page.locator(bar).evaluate(el => getComputedStyle(el).borderTopLeftRadius), "999px");
   await page.setViewportSize({ width: 850, height: 900 });
   await settle(page);
-  assert.equal(await hidden(page), false);
-  await move(page, owners.tools, 250);
-  assert.equal(await hidden(page), false);
-  await page.setViewportSize({ width: 555, height: 732 });
+  await page.setViewportSize({ width: 680, height: 732 });
   await settle(page);
-  assert.equal(await hidden(page), false);
+  assert.deepEqual(await place(), home);
 });
 
 test("modal stacking, portrait backdrop, dock and both keyboard viewport modes", { skip }, async t => {
@@ -412,7 +371,7 @@ test("modal stacking, portrait backdrop, dock and both keyboard viewport modes",
   }
 });
 
-test("hidden tabs retain accessible names, Tab order, native keyboard clicks and touch scrolling", { skip }, async t => {
+test("tabs under scrolled content retain accessible names, Tab order, native keyboard clicks and touch scrolling", { skip }, async t => {
   const { page } = await fixture(t);
   await firstScreen(page, "setting");
   await page.evaluate(() => {
@@ -428,7 +387,7 @@ test("hidden tabs retain accessible names, Tab order, native keyboard clicks and
   for (const [anchor, key, id] of [["afterNav", "Shift+Tab", "btnTools"], ["beforeNav", "Tab", "btnHome"]]) {
     await page.evaluate(anchor => document.getElementById(anchor).focus({ preventScroll: true }), anchor);
     await move(page, owners.setting, anchor === "afterNav" ? 100 : 200);
-    assert.ok(await hidden(page));
+    assert.equal(await hidden(page), false);
     const snapshot = await page.locator(bar).ariaSnapshot();
     for (const name of ["주행", "주행 설정", "주행 기록", "기기"]) assert.ok(snapshot.includes('button "' + name + '"'), snapshot);
     assert.equal(await page.locator('nav [aria-current="page"]').getAttribute("id"), "btnSetting");
@@ -454,9 +413,6 @@ test("hidden tabs retain accessible names, Tab order, native keyboard clicks and
     await settle(page);
   }
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-  assert.ok(await hidden(page));
-  await page.locator(owners.tools).evaluate(el => el.replaceChildren());
-  await settle(page);
   assert.equal(await hidden(page), false);
 });
 
@@ -487,7 +443,7 @@ test("loading, empty list, connection failure and retry", { skip }, async t => {
   assert.equal(await hidden(page), false);
 });
 
-test("normal motion blocks hits until exit, never shifts content, and cancels a pending hide", { skip }, async t => {
+test("scrolling with motion allowed moves neither the pill nor the page frame", { skip }, async t => {
   const { page } = await fixture(t);
   await firstScreen(page, "logs");
   const cdp = await page.context().newCDPSession(page);
@@ -495,43 +451,22 @@ test("normal motion blocks hits until exit, never shifts content, and cancels a 
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await settle(page);
   const frames = await page.evaluate(async () => {
-    const nav = document.querySelector("nav.topbar");
-    const card = dashcamRoutes.querySelector(".dashcam-route-card");
     const samples = [];
-    const sample = () => {
-      const r = card.getBoundingClientRect(), b = nav.getBoundingClientRect();
-      const header = logsTabScreen.getBoundingClientRect();
-      samples.push({
-        layout: [r.x, r.top + dashcamRoutes.scrollTop, r.width, r.height, dashcamRoutes.clientHeight, dashcamRoutes.scrollHeight,
-          pageLogs.clientHeight, header.x, header.y, header.width, header.height],
-        y: b.top, events: getComputedStyle(nav).pointerEvents,
-        hit: b.top < innerHeight && nav.contains(document.elementFromPoint(innerWidth / 2, Math.min(innerHeight - 1, b.top + 5))),
-      });
-    };
-    sample();
-    dashcamRoutes.dispatchEvent(new WheelEvent("wheel"));
-    for (const y of [100, 94, 160, 154]) {
+    for (const y of [0, 100, 94, 160, 154]) {
       dashcamRoutes.scrollTop = y;
-      const start = performance.now();
-      do {
+      for (let i = 0; i < 6; i++) {
         await new Promise(requestAnimationFrame);
-        sample();
-      } while (performance.now() - start < (y === 100 ? 65 : 300));
+        const nav = document.querySelector("nav.topbar").getBoundingClientRect(), header = logsTabScreen.getBoundingClientRect();
+        samples.push([nav.x, nav.y, nav.width, nav.height, dashcamRoutes.clientHeight, dashcamRoutes.scrollHeight, header.x, header.y]);
+      }
     }
     return samples;
   });
-  if (shots) writeFileSync(shots + "/frames.json", JSON.stringify(frames));
-  assert.equal(frames[0].y, 636);
+  assert.equal(frames[0][1], 636);
+  for (const frame of frames) assert.deepEqual(frame, frames[0]);
   await scrollToEnd(page, owners.logs);
   const safeEnd = await page.locator(owners.logs).evaluate(geometry);
   assert.ok(Math.abs(safeEnd.gap - 16) <= 1);
-  assert.ok(frames.some(f => f.y > 636 && f.y < 732 && f.hit));
-  assert.ok(frames.some(f => f.events === "none"));
-  assert.equal(frames.at(-1).y, 636);
-  for (const f of frames) {
-    assert.deepEqual(f.layout, frames[0].layout);
-    if (f.y < 732) assert.ok(f.hit && f.events === "auto");
-  }
   t.diagnostic(frames.length + " frames, layout shift 0 px");
 });
 
@@ -545,7 +480,9 @@ test("overlapping controls receive no click through the pill and one after scrol
       await firstScreen(page, tab);
       if (width === 390 && tab === "home") await expandHome(page, mock);
       const owner = page.locator(selector);
-      await move(page, selector, 0, false);
+      // The first device controls sit below the gauges, clear of the pill.
+      const start = tab === "tools" ? 420 : 0;
+      await move(page, selector, start, false);
       const targets = await owner.evaluate(el => {
         const nav = document.querySelector("nav.topbar");
         const b = nav.getBoundingClientRect();
@@ -579,9 +516,7 @@ test("overlapping controls receive no click through the pill and one after scrol
       assert.ok(targets.length, width + " " + tab);
       for (const p of targets) await page.mouse.click(p.x, p.y);
       assert.deepEqual(await page.evaluate(() => clicks), targets.map(() => "nav"));
-      await page.mouse.move(145, 400);
-      await page.mouse.wheel(0, 88);
-      await page.waitForFunction(() => document.querySelector("nav.topbar").classList.contains("is-scroll-hidden-done"));
+      await move(page, selector, start + 120);
       for (const p of targets) {
         const control = owner.locator('[data-probe="' + p.id + '"]');
         const box = await control.boundingBox();
@@ -669,21 +604,6 @@ test("taps that miss a tab beside, below or between the pill never reach the con
       assert.deepEqual(await page.evaluate(() => stripClicks), [...probe.points, ...probe.points].map(() => "nav"), id);
       await page.evaluate(() => document.querySelector("[data-strip-probe]").remove());
     }
-    // Once the pill has scrolled away, the strip belongs to the content again.
-    await firstScreen(page, "logs");
-    await page.mouse.move(145, 300);
-    await page.mouse.wheel(0, 88);
-    await page.waitForFunction(() => document.querySelector("nav.topbar").classList.contains("is-scroll-hidden-done"));
-    const below = await page.evaluate(() => {
-      const button = document.createElement("button");
-      button.dataset.stripProbe = "1";
-      button.style.cssText = "position:fixed;left:0;right:0;bottom:0;height:220px;margin:0;opacity:.01";
-      dashcamRoutes.append(button);
-      stripClicks = [];
-      return [innerWidth / 2, innerHeight - 30];
-    });
-    await tap(page, ...below);
-    assert.deepEqual(await page.evaluate(() => stripClicks), ["content"], width + " hidden pill");
     assert.deepEqual(errors, []);
     await page.close();
   }

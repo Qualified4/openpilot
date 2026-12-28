@@ -2,26 +2,14 @@
    its role: "›" moves, a switch toggles, a pill runs, a round chevron folds. */
 :root { --inset-radius: 20px; }
 #pageHome :is(#nordicHero, .fold-hardware, .fold-services, .nordic-card, .nordic-quick-value.btn),
-#pageTools :is(.v2-card, .fold-hardware, .fold-services, .device-shortcuts > .btn),
-#pageSetting :is(#foldDistance, #foldHardware, #nordicMaster, .setting-screen-items--detail .setting),
+#pageTools :is(.v2-card, .fold-hardware, .fold-services),
+#pageSetting :is(#foldDistance, #foldHardware, .setting-screen-items--detail .setting),
 #pageLogs :is(.dashcam-storage, .dashcam-transfer-bar) {
   border-color: var(--nordic-card-border);
 }
 #pageHome :is(.fold-services, .nordic-card, .nordic-quick-value.btn),
 #pageTools :is(.v2-card, .fold-services),
-#pageSetting :is(#nordicMaster, #foldHardware, .setting-screen-items--detail .setting) { border-radius: var(--inset-radius); }
-#pageTools .device-shortcuts > .btn { border-radius: 16px; }
-
-.ui-group { min-width: 0; }
-.v2-device-grid .ui-group__title {
-  margin: 0;
-  padding: 4px 4px 8px;
-  color: var(--nordic-secondary);
-  font-size: 13px;
-  font-weight: 650;
-  line-height: 1.4;
-}
-#pageTools :is(.v2-device-grid, .v2-device-column) { gap: 16px; }
+#pageSetting :is( #foldHardware, .setting-screen-items--detail .setting) { border-radius: var(--inset-radius); }
 #pageTools .v2-card.tool-list { padding: 0; overflow: hidden; }
 
 /* Rows */
@@ -202,14 +190,7 @@
 }
 [aria-checked="true"] > .tool-switch { background: var(--nordic-mark, var(--nordic-accent)); }
 [aria-checked="true"] > .tool-switch::after { transform: translateX(22px); }
-
-/* Cards beside the grouped rows follow the same surfaces. */
-#pageTools .device-metrics { margin-top: 0; }
-#pageTools .nordic-theme-row { justify-content: space-between; }
-#pageTools .nordic-theme-row select { background: var(--nordic-raised); border-color: transparent; }
 #pageTools .v2-card :is(.nordic-update-actions, .model-library) .btn { border-radius: 22px; }
-#updateCard .hybrid-steps li:not([aria-current="step"]) { border-color: transparent; background: var(--nordic-raised); }
-#updateCard .hybrid-steps li[aria-current="step"] { border-color: transparent; }
 #miciFaceDemoCard .mici-face-demo__head { margin: 0; }
 
 :is(#pageHome, #pageTools) .fold-hardware { background: radial-gradient(ellipse at 79% 16%, #a8afb73d, transparent 50%), var(--nordic-surface); }
@@ -219,21 +200,6 @@
 #pageHome :is(.nordic-card .btn, #nordicLiveDrive) { border-color: transparent; border-radius: 22px; }
 #pageSetting :is(#foldCategories, #foldMore) button:not(.btn, [aria-pressed="true"]) { border-color: transparent; }
 #pageSetting :is(#foldCategories, #foldMore) button:not(.btn) { border-radius: 16px; }
-#nordicMaster [role="switch"] strong::after,
-#nordicMaster [aria-checked="true"] strong::after { background: #fff; }
-.nordic-setting-notes summary { border-color: transparent; border-radius: 16px; }
-.nordic-setting-notes summary, #nordicMaster summary, .fold-extra summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; }
-:is(.nordic-setting-notes, #nordicMaster, .fold-extra) summary::after {
-  content: "";
-  flex: none;
-  width: 16px;
-  height: 16px;
-  background: currentColor;
-  mask: var(--fold-chevron) center / contain no-repeat;
-  transform: rotate(90deg);
-}
-:is(.nordic-setting-notes, #nordicMaster) [open] > summary::after,
-:is(.nordic-setting-notes, .fold-extra)[open] > summary::after { transform: rotate(-90deg); }
 
 #pageLogs #dashcamRoutes > .dashcam-route-card:first-child { border-radius: var(--inset-radius) var(--inset-radius) 0 0; }
 #pageLogs #dashcamRoutes > .dashcam-route-card:last-child { border-bottom: 0; border-radius: 0 0 var(--inset-radius) var(--inset-radius); }
@@ -251,12 +217,9 @@
   background: var(--nordic-raised);
 }
 
-#nordicDeveloper, #miciFaceDemoCard { grid-column: 1 / -1; }
+#miciFaceDemoCard { grid-column: 1 / -1; }
 @media (max-width: 480px) {
   #homeUpdateDetail { right: -4px; }
-}
-@media (min-width: 850px) {
-  #pageTools .v2-device-grid { column-gap: 24px; }
 }
 @media (prefers-reduced-motion: reduce) {
   :is(.ui-chevron::before, .tool-switch, .tool-switch::after) { transition: none; }
@@ -294,35 +257,22 @@
 #pageSetting .setting-context__tab.setting-context__tab { border-right-color: transparent; border-radius: 10px; }
 
 /* Section titles */
-.nordic-quick h2.nordic-quick__title, #pageHome .nordic-quick h2, .v2-device-grid .ui-group__title {
+.nordic-quick h2.nordic-quick__title, #pageHome .nordic-quick h2 {
   color: var(--nordic-text);
   font-size: 17px;
   font-weight: 700;
   letter-spacing: -.025em;
 }
-.v2-device-grid .ui-group__title { padding: 4px 0 8px; }
 
 /* Row dividers start under the text and run to the card edge. */
 .fold-services { padding-inline: 0; }
 .fold-services button.fold-services__row, .fold-services button:not(.btn) { padding-inline: var(--row-inset, 20px); }
 .fold-services button + button:not(.btn) { border-image: linear-gradient(to right, transparent calc(var(--row-inset, 20px) + 29px), var(--nordic-line) 0) 1; }
-#pageSetting #nordicMaster :is(button[data-nordic-setting], .fold-switch-row, .fold-step-row) {
-  border-image: linear-gradient(to right, transparent var(--row-inset, 20px), var(--nordic-line) 0) 1;
-}
 #pageLogs #dashcamRoutes > .dashcam-route-card { border-image: linear-gradient(to right, transparent 16px, var(--nordic-line) 0) 1; }
-@media (max-width: 480px), (850px <= width < 960px) { .fold-services, #nordicMaster { --row-inset: 12px; } }
+@media (max-width: 480px), (850px <= width < 960px) { .fold-services { --row-inset: 12px; } }
 
 /* Actions are pills without outlines. */
 #pageSetting :is(#btnSettingFabProfileAdd, .setting-default-reset), #nordicDeviceUpdate.btn { border-color: transparent; border-radius: 22px; }
-#pageSetting .fold-adjust .btn { border-color: transparent; border-radius: 16px; }
-#pageTools .device-shortcuts > .device-console::before { color: inherit; }
-#updateCard .hybrid-steps li { border-radius: 10px; }
-#pageTools .nordic-theme-row select {
-  appearance: none;
-  padding-right: 36px;
-  border-radius: 14px;
-  background: var(--nordic-raised) url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="%23858b98" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M6 9 12 15 18 9"/></svg>') right 12px center / 16px no-repeat;
-}
 
 /* Drive logs */
 #pageLogs .dashcam-transfer-bar > .btn { font-size: 14px; }

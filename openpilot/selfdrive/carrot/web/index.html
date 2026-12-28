@@ -4,12 +4,12 @@
   <meta charset="utf-8" />
   <meta name="color-scheme" content="dark light">
   <meta name="supported-color-schemes" content="dark light">
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d0e10">
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F1F1F4">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#141413">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F1EFE9">
   <style>
     :root { color-scheme: dark light; }
-    html[data-theme="dark"] { color-scheme: dark; background-color: #0d0e10; }
-    html[data-theme="light"] { color-scheme: light; background-color: #F1F1F4; }
+    html[data-theme="dark"] { color-scheme: dark; background-color: #141413; }
+    html[data-theme="light"] { color-scheme: light; background-color: #F1EFE9; }
     html[data-theme-mode="light"] { color-scheme: only light; }
   </style>
   <script src="/js/shared/theme.js"></script>
@@ -26,8 +26,10 @@
        follows visualViewport for available height and keyboard-aware controls. -->
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-visual" />
   <title>Cavin Pilot</title>
-  <link rel="icon" type="image/png" sizes="192x192" href="/assets/favicon.png?v=2612-02" />
-  <link rel="icon" type="image/svg+xml" sizes="any" href="/assets/favicon.svg?v=2612-02" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16.png?v=2612-03" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png?v=2612-03" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/favicon.png?v=2612-03" />
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/assets/favicon.svg?v=2612-03" />
   <!-- iOS fills transparent touch icons with black, so this one keeps its own background. -->
   <link rel="apple-touch-icon" href="/assets/cavin_icon.png?v=2612-01" />
   <script>
@@ -156,12 +158,16 @@
 
 <body class="notranslate" translate="no">
   <svg width="0" height="0" aria-hidden="true" style="position:absolute">
-    <symbol id="foldCarrot" viewBox="0 0 28 28">
-      <path fill="var(--nordic-ok)" d="M14 8.5C13.2 4.8 9.8 2.8 6.5 3.6C6.9 6.8 10.1 8.9 14 8.5ZM14 8.5C14.4 3.9 18 1.5 22 2.2C21.6 6.1 18.3 8.9 14 8.5Z"/>
-      <path fill="var(--nordic-mark, var(--nordic-accent))" d="M10.5 8.5H17.5A8.5 8.5 0 0 1 26 17A8.5 8.5 0 0 1 17.5 25.5H10.5A8.5 8.5 0 0 1 2 17A8.5 8.5 0 0 1 10.5 8.5Z"/>
+    <symbol id="foldCarrot" viewBox="-.6 1.6 29.2 29.2">
+      <path fill="#62cf6b" d="M14 8.5C13.2 4.8 9.8 2.8 6.5 3.6C6.9 6.8 10.1 8.9 14 8.5Z"/>
+      <path fill="#43b552" d="M14 8.5C14.4 3.9 18 1.5 22 2.2C21.6 6.1 18.3 8.9 14 8.5Z"/>
+      <rect x="2" y="8.5" width="24" height="17" rx="8.5" fill="#f58534"/>
       <rect x="5" y="11" width="18" height="12" rx="5.5" fill="#14191c"/>
-      <path d="M8.80 17.00L8.84 15.62L8.94 14.95L9.12 14.48L9.36 14.15L9.64 13.95L9.97 13.84L10.33 13.80L11.07 13.80L11.43 13.84L11.76 13.95L12.04 14.15L12.28 14.48L12.46 14.95L12.56 15.62L12.60 17.00L12.56 18.38L12.46 19.05L12.28 19.52L12.04 19.85L11.76 20.05L11.43 20.16L11.07 20.20L10.33 20.20L9.97 20.16L9.64 20.05L9.36 19.85L9.12 19.52L8.94 19.05L8.84 18.38Z" fill="#86eed0"/>
-      <path d="M15.40 17.00L15.44 15.62L15.54 14.95L15.72 14.48L15.96 14.15L16.24 13.95L16.57 13.84L16.93 13.80L17.67 13.80L18.03 13.84L18.36 13.95L18.64 14.15L18.88 14.48L19.06 14.95L19.16 15.62L19.20 17.00L19.16 18.38L19.06 19.05L18.88 19.52L18.64 19.85L18.36 20.05L18.03 20.16L17.67 20.20L16.93 20.20L16.57 20.16L16.24 20.05L15.96 19.85L15.72 19.52L15.54 19.05L15.44 18.38Z" fill="#86eed0"/>
+      <path fill="#86eed0" d="M8.80 17.00L8.84 15.62L8.94 14.95L9.12 14.48L9.36 14.15L9.64 13.95L9.97 13.84L10.33 13.80L11.07 13.80L11.43 13.84L11.76 13.95L12.04 14.15L12.28 14.48L12.46 14.95L12.56 15.62L12.60 17.00L12.56 18.38L12.46 19.05L12.28 19.52L12.04 19.85L11.76 20.05L11.43 20.16L11.07 20.20L10.33 20.20L9.97 20.16L9.64 20.05L9.36 19.85L9.12 19.52L8.94 19.05L8.84 18.38Z"/>
+      <path fill="#86eed0" d="M15.40 17.00L15.44 15.62L15.54 14.95L15.72 14.48L15.96 14.15L16.24 13.95L16.57 13.84L16.93 13.80L17.67 13.80L18.03 13.84L18.36 13.95L18.64 14.15L18.88 14.48L19.06 14.95L19.16 15.62L19.20 17.00L19.16 18.38L19.06 19.05L18.88 19.52L18.64 19.85L18.36 20.05L18.03 20.16L17.67 20.20L16.93 20.20L16.57 20.16L16.24 20.05L15.96 19.85L15.72 19.52L15.54 19.05L15.44 18.38Z"/>
+      <path d="M5.6 28.35Q14 24.45 22.4 28.35" fill="none" stroke="#14191c" stroke-width="4.5" stroke-linecap="round"/>
+      <path d="M5.6 28.35Q14 24.45 22.4 28.35" fill="none" stroke="#fff" stroke-width="2.9" stroke-linecap="round"/>
+      <g fill="#f58534" stroke="#14191c" stroke-width="0.80"><circle cx="7.85" cy="27.1" r="2.9"/><circle cx="20.15" cy="27.1" r="2.9"/></g>
     </symbol>
   </svg>
   <div class="wrap swipe-container" id="swipeContainer">
@@ -501,35 +507,37 @@
             </div>
           </div>
         </div>
-        <div class="fold-device"></div>
-        <div class="device-shortcuts">
-          <button id="btnTerminal" type="button" class="btn device-console">
-            <span id="navTerminalStatusBadges" class="nav-status-badges" aria-hidden="true">
-              <span id="navRemoteStatusBadge" class="nav-status-badge nav-status-badge--remote" hidden>REMOTE</span>
-            </span>
-            <span>터미널</span>
-          </button>
-          <button id="btnToolsWebSettings" class="btn" type="button">Web Settings</button>
-          <button type="button" class="btn" id="nordicDeviceSettings" data-nordic-text="v2_device_settings">기기 설정</button>
-          <button id="btnDeviceInfo" class="btn" type="button">Info</button>
-          <button id="btnReboot" class="btn" type="button" data-nordic-text="reboot">재부팅</button>
-        </div>
-        <div class="v2-device-grid">
-          <div class="v2-device-column">
-          <section class="ui-group">
-            <h3 class="ui-group__title" data-nordic-text="v2_software">소프트웨어</h3>
-            <div class="v2-card hybrid-update" id="updateCard">
+        <div class="studio-bento">
+          <section class="v2-card bento-device">
+            <img class="bento-device__shot" src="/assets/mici-face.webp" alt="">
+            <div class="bento-device__id"><strong class="fold-name">—</strong><span class="fold-connection"></span></div>
+            <div class="bento-device__acts">
+              <button class="btn studio-key fold-demo" type="button" data-nordic-text="fold_demo">mici 얼굴 데모</button>
+              <button id="btnDeviceInfo" class="btn studio-key" type="button">Info</button>
+            </div>
+          </section>
+          <section class="v2-card bento-temp">
+            <h3 class="bento-title" data-nordic-text="studio_cpu_temp">CPU 온도</h3>
+            <div class="bento-gauge"><svg viewBox="0 0 160 124" aria-hidden="true"></svg><p><b class="fold-temp">—</b><span>°C</span></p></div>
+          </section>
+          <section class="v2-card bento-load">
+            <h3 class="bento-title"><span data-nordic-text="fold_load">코어 부하</span><b class="fold-load">—</b></h3>
+            <div class="bento-cores" aria-hidden="true"></div>
+          </section>
+          <section class="v2-card tool-list mici-face-demo" id="miciFaceDemoCard" aria-labelledby="miciFaceDemoTitle"></section>
+          <section class="v2-card hybrid-update bento-software" id="updateCard">
+            <h3 class="bento-title" data-nordic-text="v2_software">소프트웨어</h3>
             <button id="deviceUpdateDetail" type="button" class="update-detail" aria-haspopup="dialog">ⓘ</button>
+            <p id="deviceUpdateState" role="status">—</p>
             <div class="update-version">
               <strong id="deviceVersion">—</strong>
               <span id="hybridUpdateTarget" hidden></span>
             </div>
-            <p id="deviceUpdateState" role="status">—</p>
             <ol class="hybrid-steps" aria-label="Software update">
               <li id="updateStep1" data-nordic-text="hybrid_update_check">확인</li>
               <li id="updateStep2" data-nordic-text="hybrid_update_download">다운로드</li>
-              <li id="updateStep3" data-nordic-text="hybrid_update_ready">적용 준비 완료</li>
-              <li id="updateStep4" data-nordic-text="hybrid_update_confirm">재부팅 확인</li>
+              <li id="updateStep3" data-nordic-text="hybrid_update_ready">적용 준비</li>
+              <li id="updateStep4" data-nordic-text="hybrid_update_confirm">재부팅</li>
             </ol>
             <div class="nordic-update-actions">
               <button id="nordicDeviceUpdate" data-nordic-text="nordic_check_update" class="btn" type="button">업데이트 확인</button>
@@ -540,41 +548,44 @@
               <button id="btnGitForceSync" hidden class="btn" type="button" data-nordic-text="git_force_sync_title">강제 동기화</button>
               <button id="btnUpdateReboot" hidden class="btn nordic-apply" type="button" data-nordic-text="nordic_reboot_apply">재부팅해서 적용</button>
             </div>
+          </section>
+          <section class="v2-card bento-model">
+            <h3 class="bento-title" data-nordic-text="nordic_model">주행 모델</h3>
+            <div id="externalModelLibrary" class="model-library" hidden></div>
+            <button type="button" class="btn tool-row fold-egpu"><span class="tool-row__badge" aria-hidden="true"></span><span class="tool-row__label">USB eGPU</span><strong class="tool-row__value">—</strong><progress hidden max="100"></progress></button>
+          </section>
+          <section class="v2-card bento-links">
+            <h3 class="bento-title" data-nordic-text="tools_connect">연결</h3>
+            <div class="tool-row"><span class="tool-row__badge tool-row__badge--wifi" aria-hidden="true"></span><span class="tool-row__label" data-nordic-text="v2_network">네트워크</span><span class="tool-row__value" id="deviceNetwork">—</span></div>
+            <button id="nordicDeviceRoadViewer" class="btn tool-row tool-row--nav" type="button"><span class="tool-row__badge tool-row__badge--link" aria-hidden="true"></span><span class="tool-row__label">Road Viewer</span><span class="tool-row__value" id="toolsRvValue"></span></button>
+            <button type="button" class="btn tool-row tool-row--nav fold-vpn"><span class="tool-row__badge" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><g opacity="0.28"><circle cx="4" cy="4" r="3"/><circle cx="12" cy="4" r="3"/><circle cx="20" cy="4" r="3"/><circle cx="4" cy="20" r="3"/><circle cx="20" cy="20" r="3"/></g><g opacity="1"><circle cx="4" cy="12" r="3"/><circle cx="12" cy="12" r="3"/><circle cx="20" cy="12" r="3"/><circle cx="12" cy="20" r="3"/></g></svg></span><span class="tool-row__label">Tailscale</span><strong class="tool-row__value">—</strong></button>
+          </section>
+          <section class="v2-card bento-quick">
+            <h3 class="bento-title" data-nordic-text="studio_quick">바로 실행</h3>
+            <div class="bento-keys">
+              <button id="btnTerminal" type="button" class="btn studio-key device-console">
+                <span id="navTerminalStatusBadges" class="nav-status-badges" aria-hidden="true">
+                  <span id="navRemoteStatusBadge" class="nav-status-badge nav-status-badge--remote" hidden>REMOTE</span>
+                </span>
+                <span>터미널</span>
+              </button>
+              <button type="button" class="btn studio-key" id="nordicDeviceSettings" data-nordic-text="v2_device_settings">기기 설정</button>
+              <button id="btnToolsWebSettings" class="btn studio-key" type="button">Web Settings</button>
+              <button id="btnReboot" class="btn studio-key" type="button" data-nordic-text="reboot">재부팅</button>
             </div>
           </section>
-          <section class="ui-group">
-            <h3 class="ui-group__title" data-nordic-text="nordic_model">주행 모델</h3>
-            <div class="v2-card"><div id="externalModelLibrary" class="model-library" hidden></div></div>
-          </section>
-          <section class="ui-group">
-            <h3 class="ui-group__title" data-nordic-text="v2_device_state">기기 상태</h3>
-            <div class="v2-card">
-            <dl class="device-metrics">
-            <div><dt data-nordic-text="v2_network">네트워크</dt><dd id="deviceNetwork">—</dd></div>
-            <div><dt>Road Viewer</dt><dd id="deviceRvStatus">—</dd></div>
-          </dl>
-            <label class="nordic-theme-row">
-              <span data-nordic-text="nordic_theme">화면 테마</span>
-              <select id="nordicThemeMode">
-                <option value="auto" data-nordic-text="nordic_theme_auto">자동</option>
-                <option value="dark" data-nordic-text="nordic_theme_dark">다크</option>
-                <option value="light" data-nordic-text="nordic_theme_light">라이트</option>
-              </select>
-            </label>
+          <section class="v2-card bento-manage">
+            <h3 class="bento-title" data-nordic-text="v2_tools">도구 · 관리</h3>
+            <div class="bento-manage__grid">
+            <div class="tool-row nordic-theme-row">
+              <span class="tool-row__badge tool-row__badge--theme" aria-hidden="true"></span><span class="tool-row__label" data-nordic-text="nordic_theme">화면 테마</span>
+              <div id="nordicThemeMode" class="studio-seg" role="radiogroup">
+                <label><input type="radio" name="nordicTheme" value="auto"><span data-nordic-text="nordic_theme_auto">자동</span></label>
+                <label><input type="radio" name="nordicTheme" value="light"><span data-nordic-text="nordic_theme_light">라이트</span></label>
+                <label><input type="radio" name="nordicTheme" value="dark"><span data-nordic-text="nordic_theme_dark">다크</span></label>
+              </div>
             </div>
-          </section>
-          </div>
-          <div class="v2-device-column device-tools">
-          <section class="ui-group">
-            <h3 class="ui-group__title" data-nordic-text="tools_connect">연결 · 프로필</h3>
-            <div class="v2-card tool-list">
-              <button id="nordicDeviceRoadViewer" class="btn tool-row tool-row--nav" type="button"><span class="tool-row__badge tool-row__badge--link" aria-hidden="true"></span><span class="tool-row__label" data-nordic-text="rv_settings">Road Viewer 연결</span><span class="tool-row__value" id="toolsRvValue"></span></button>
-              <button id="nordicDeviceProfiles" class="btn tool-row tool-row--nav" type="button"><span class="tool-row__badge tool-row__badge--profile" aria-hidden="true"></span><span class="tool-row__label" data-nordic-text="v2_profile">프로필 관리</span></button>
-            </div>
-          </section>
-          <section class="ui-group">
-            <h3 class="ui-group__title" data-nordic-text="v2_tools">도구 · 관리</h3>
-            <div class="v2-card tool-list">
+            <button id="nordicDeviceProfiles" class="btn tool-row tool-row--nav" type="button"><span class="tool-row__badge tool-row__badge--profile" aria-hidden="true"></span><span class="tool-row__label" data-nordic-text="v2_profile">프로필 관리</span></button>
             <div class="tools-group" data-tools-group="options">
               <button class="tools-group__toggle tool-row" type="button" aria-expanded="false" aria-controls="toolsGroupBodyOptions">
                 <span class="tool-row__badge tool-row__badge--car" aria-hidden="true"></span><span id="toolsOptionsTitle" class="tool-row__label" data-nordic-text="v2_options">차량 · 언어 · 지도 · 연결 설정</span>
@@ -618,8 +629,27 @@
                 </div></div>
               </div>
             </div>
+            <div class="tools-group" data-tools-group="git">
+              <button class="tools-group__toggle tool-row" type="button" aria-expanded="false" aria-controls="toolsGroupBodyGit">
+                <span class="tool-row__badge tool-row__badge--terminal" aria-hidden="true"></span><span id="gitCommandsTitle" class="tool-row__label" data-nordic-text="v2_dev">고급 개발자 도구</span>
+                <span class="ui-chevron" aria-hidden="true"></span>
+              </button>
+              <div id="toolsGroupBodyGit" class="tools-group__body" inert>
+                <div class="tools-group__bodyInner"><div class="tool-sub">
+              <button id="btnGitBranch" class="btn tool-row tool-row--nav" type="button"><span class="tool-row__label" data-nordic-text="dev_branch">브랜치 변경</span></button>
+              <button id="btnGitLog" class="btn tool-row tool-row--nav" type="button"><span class="tool-row__label" data-nordic-text="dev_log">커밋 이력</span></button>
+              <div class="tool-row"><span class="tool-row__label" id="row_dev_sync" data-nordic-text="dev_sync">브랜치 동기화</span><span class="tool-row__actions"><button id="btnGitSync" class="btn tool-pill" type="button" aria-labelledby="row_dev_sync btnGitSync" data-nordic-text="tools_sync">동기화</button></span></div>
+              <div class="tool-row"><span class="tool-row__label" id="row_tools_terminal_log" data-nordic-text="tools_terminal_log">터미널 로그</span><span class="tool-row__actions"><button id="btnSendTmuxLog" class="btn tool-pill" type="button" aria-labelledby="row_tools_terminal_log btnSendTmuxLog" data-nordic-text="save">저장</button><button id="btnSendTmuxServerLog" class="btn tool-pill" type="button" aria-labelledby="row_tools_terminal_log btnSendTmuxServerLog" data-nordic-text="tools_send">전송</button></span></div>
+              <div class="tool-row"><span class="tool-row__label" id="row_dev_reset" data-nordic-text="dev_reset">변경 내용 초기화</span><span class="tool-row__actions"><button id="btnGitReset" class="btn tool-pill" type="button" aria-labelledby="row_dev_reset btnGitReset" data-nordic-text="reset">초기화</button></span></div>
+              <div class="tool-row tool-row--danger"><span class="tool-row__label" id="row_dev_repo" data-nordic-text="dev_repo">저장소 초기화</span><span class="tool-row__actions"><button id="btnGitResetRepo" class="btn tool-pill btn--danger" type="button" aria-labelledby="row_dev_repo btnGitResetRepo" data-nordic-text="reset">초기화</button></span></div>
+              <div class="tool-row tool-row--danger"><span class="tool-row__label" id="row_dev_calib" data-nordic-text="dev_calib">주행 보정 초기화</span><span class="tool-row__actions"><button id="btnResetCalib" class="btn tool-pill btn--danger" type="button" aria-labelledby="row_dev_calib btnResetCalib" data-nordic-text="reset">초기화</button></span></div>
+              <div class="tool-row tool-row--danger"><span class="tool-row__label" id="row_dev_build" data-nordic-text="dev_build">전체 다시 빌드</span><span class="tool-row__actions"><button id="btnRebuildAll" class="btn tool-pill btn--danger" type="button" aria-labelledby="row_dev_build btnRebuildAll" data-nordic-text="tools_build">빌드</button></span></div>
+                </div></div>
+              </div>
+            </div>
             </div>
           </section>
+        </div>
         <div id="modelLibraryBackdrop" class="model-library-backdrop" hidden></div>
         <div id="modelLibraryDialog" class="model-library-dialog" role="dialog" aria-modal="true" aria-labelledby="modelLibraryTitle" hidden>
           <div class="model-library-dialog__heading">
@@ -647,30 +677,6 @@
             </div>
           </section>
         </div>
-          </div>
-          <section class="v2-card tool-list mici-face-demo" id="miciFaceDemoCard" aria-labelledby="miciFaceDemoTitle"></section>
-          <section id="nordicDeveloper" class="v2-card tool-list">
-            <div class="tools-group" data-tools-group="git">
-              <button class="tools-group__toggle tool-row" type="button" aria-expanded="false" aria-controls="toolsGroupBodyGit">
-                <span class="tool-row__badge tool-row__badge--terminal" aria-hidden="true"></span><span id="gitCommandsTitle" class="tool-row__label" data-nordic-text="v2_dev">고급 개발자 도구</span>
-                <span class="ui-chevron" aria-hidden="true"></span>
-              </button>
-              <div id="toolsGroupBodyGit" class="tools-group__body" inert>
-                <div class="tools-group__bodyInner"><div class="tool-sub">
-              <button id="btnGitBranch" class="btn tool-row tool-row--nav" type="button"><span class="tool-row__label" data-nordic-text="dev_branch">브랜치 변경</span></button>
-              <button id="btnGitLog" class="btn tool-row tool-row--nav" type="button"><span class="tool-row__label" data-nordic-text="dev_log">커밋 이력</span></button>
-              <div class="tool-row"><span class="tool-row__label" id="row_dev_sync" data-nordic-text="dev_sync">브랜치 동기화</span><span class="tool-row__actions"><button id="btnGitSync" class="btn tool-pill" type="button" aria-labelledby="row_dev_sync btnGitSync" data-nordic-text="tools_sync">동기화</button></span></div>
-              <div class="tool-row"><span class="tool-row__label" id="row_tools_terminal_log" data-nordic-text="tools_terminal_log">터미널 로그</span><span class="tool-row__actions"><button id="btnSendTmuxLog" class="btn tool-pill" type="button" aria-labelledby="row_tools_terminal_log btnSendTmuxLog" data-nordic-text="save">저장</button><button id="btnSendTmuxServerLog" class="btn tool-pill" type="button" aria-labelledby="row_tools_terminal_log btnSendTmuxServerLog" data-nordic-text="tools_send">전송</button></span></div>
-              <div class="tool-row"><span class="tool-row__label" id="row_dev_reset" data-nordic-text="dev_reset">변경 내용 초기화</span><span class="tool-row__actions"><button id="btnGitReset" class="btn tool-pill" type="button" aria-labelledby="row_dev_reset btnGitReset" data-nordic-text="reset">초기화</button></span></div>
-              <div class="tool-row tool-row--danger"><span class="tool-row__label" id="row_dev_repo" data-nordic-text="dev_repo">저장소 초기화</span><span class="tool-row__actions"><button id="btnGitResetRepo" class="btn tool-pill btn--danger" type="button" aria-labelledby="row_dev_repo btnGitResetRepo" data-nordic-text="reset">초기화</button></span></div>
-              <div class="tool-row tool-row--danger"><span class="tool-row__label" id="row_dev_calib" data-nordic-text="dev_calib">주행 보정 초기화</span><span class="tool-row__actions"><button id="btnResetCalib" class="btn tool-pill btn--danger" type="button" aria-labelledby="row_dev_calib btnResetCalib" data-nordic-text="reset">초기화</button></span></div>
-              <div class="tool-row tool-row--danger"><span class="tool-row__label" id="row_dev_build" data-nordic-text="dev_build">전체 다시 빌드</span><span class="tool-row__actions"><button id="btnRebuildAll" class="btn tool-pill btn--danger" type="button" aria-labelledby="row_dev_build btnRebuildAll" data-nordic-text="tools_build">빌드</button></span></div>
-                </div></div>
-              </div>
-            </div>
-          </section>
-        </div>
-
 
       </div>
 

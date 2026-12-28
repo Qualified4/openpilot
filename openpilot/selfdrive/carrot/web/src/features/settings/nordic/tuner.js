@@ -5,6 +5,32 @@ function topCar(x, y, angle = 0, opacity = 1) {
     transform="translate(${x} ${y}) rotate(${angle})" opacity="${opacity}"/>`;
 }
 
+// Two cars in profile. Ranges up to 10 m draw the gap to the scale of the
+// 4.9 m car; longer ones only show how far along the range the value is.
+function gapSvg(model, value, fraction, amber, caption) {
+  const metre = 150 / 4.9;
+  const metres = value / model.scale;
+  const toScale = model.gapToScale;
+  const gap = toScale ? metres * metre : 44 + fraction * 260;
+  const left = 320 - gap / 2;
+  const right = 320 + gap / 2;
+  const ground = 130;
+  const car = (x, lead) => `<image href="/assets/sonata-side.webp" x="${x}" y="${ground - 47}" width="150" height="50"/>
+    <g opacity=".12"><image href="/assets/sonata-side.webp" x="${x}" y="${-ground - 47}" width="150" height="50" transform="scale(1 -1)"/></g>
+    ${lead ? `<circle cx="${x + 5}" cy="${ground - 31}" r="13" fill="#ff4a3a" opacity=".16"/><circle cx="${x + 5}" cy="${ground - 31}" r="6" fill="#ff4a3a" opacity=".4"/>` : ""}`;
+  const ticks = toScale ? Array.from({ length: Math.ceil(metres) - 1 }, (_, i) => `M${left + (i + 1) * metre} ${ground + 4}v8`).join("") : "";
+  const label = Math.max(64, caption.length * 10 + 20);
+  return `<svg viewBox="0 18 640 158" role="img" aria-label="${caption}">
+    <path d="M0 ${ground}H640" stroke="var(--nordic-groove)"/>
+    ${car(left - 150, false)}${car(right, true)}
+    <rect x="${left}" y="${ground - 62}" width="${gap}" height="62" fill="${amber}" opacity=".14"/>
+    <path d="M${left} ${ground - 62}V${ground + 12}M${right} ${ground - 62}V${ground + 12}" stroke="${amber}" stroke-width="1.5" stroke-dasharray="3 3"/>
+    <path d="M${left} ${ground + 12}H${right}${ticks}" stroke="${amber}" stroke-width="2" fill="none"/>
+    <rect x="${320 - label / 2}" y="${ground + 14}" width="${label}" height="26" rx="6" fill="var(--nordic-surface)" stroke="var(--nordic-key-line)"/>
+    <text x="320" y="${ground + 32}" text-anchor="middle" class="nordic-road__value">${caption}</text>
+  </svg>`;
+}
+
 // Each diagram is relative to the setting's range, independent of live sensors.
 function roadSvg(model, value, fraction, text, escape) {
   const amber = "var(--nordic-mark, var(--nordic-accent))";
@@ -12,19 +38,7 @@ function roadSvg(model, value, fraction, text, escape) {
   const line = "var(--nordic-road-line)";
   const caption = escape(model.label(value));
   let body;
-  if (model.viz === "gap") {
-    const gap = 36 + fraction * 116;
-    const left = 200 - gap / 2;
-    const right = left + gap;
-    return `<svg viewBox="0 0 400 88" role="img" aria-label="${caption}">
-      <path d="M0 3H400M0 85H400" stroke="${line}" stroke-width="1.5" stroke-dasharray="22 15"/>
-      <rect x="${left}" y="26" width="${gap}" height="36" fill="${amber}" opacity=".12"/>
-      <path d="M${left} 22v44M${right} 22v44M${left} 44H${right}" stroke="${amber}" stroke-width="1.5"/>
-      <path d="M${left} 44l8-4v8ZM${right} 44l-8-4v8Z" fill="${amber}"/>
-      <image href="/assets/sonata-aero-top.webp" x="${left - 121}" y="12" width="118" height="64"/>
-      <image href="/assets/sonata-top.webp" x="${right + 3}" y="12" width="118" height="64" class="fold-lead"/>
-    </svg>`;
-  }
+  if (model.viz === "gap") return gapSvg(model, value, fraction, amber, caption);
   if (model.viz === "camera") {
     const ahead = 125 + fraction * 138;
     const mark = `<path d="M${ahead} 22v44" stroke="${amber}" stroke-width="2" stroke-dasharray="4 4"/>`;
@@ -43,109 +57,79 @@ function roadSvg(model, value, fraction, text, escape) {
       ${topCar(48, y(48), -fraction * 27)}${topCar(282, y(282), 0, .35)}`;
   } else {
     const depth = model.viz === "early" ? (0.35 - fraction) * 30 : fraction * 19;
-    const track = "M8 92C140 92 216 80 307 16";
-    const path = `M8 92C140 92 216 ${80 + depth} 307 16`;
+    const track = "M-40 92C140 92 216 80 345 -8";
+    const path = `M-40 92C140 92 216 ${80 + depth} 345 -8`;
     body = `<path d="${track}" stroke="${line}" stroke-width="48" fill="none"/>
       <path d="${track}" stroke="${road}" stroke-width="44" fill="none"/>
       <path d="${track}" stroke="${line}" stroke-dasharray="3 9" fill="none"/>
       <path d="${path}" stroke="${amber}" stroke-width="3" ${model.viz === "speed" ? `stroke-dasharray="3 ${5 + fraction * 13}" stroke-linecap="round"` : ""} fill="none"/>
-      ${topCar(50, 90, -4)}
-      <text x="14" y="23">${caption}</text>`;
+      ${topCar(50, 91, -2)}`;
   }
-  return `<svg viewBox="0 0 320 118" role="img" aria-label="${escape(text("nordic_preview", "Illustrative setting preview"))}">${body}</svg>`;
+  return `<svg viewBox="0 0 320 118" preserveAspectRatio="xMidYMid slice" role="img" aria-label="${escape(text("nordic_preview", "Illustrative setting preview"))}">${body}</svg>`;
 }
 
 export function createNordicTuner({ document, def, model, title, text, escape, initial, commit, invalid }) {
   const { min, max, step } = rulerBounds(def);
   const trackSize = (max - min) / step;
-  const distance = def.name === "StopDistanceCarrot";
-  const tickWidth = distance && document.defaultView?.matchMedia?.("(min-width: 850px)").matches ? 5 : 10;
+  const tickWidth = 10;
   const tickCount = Math.min(1000, trackSize);
   const rulerScale = tickCount / trackSize;
   const rawDefault = Number(nordicDefault(def));
   const clampedDefault = Math.max(min, Math.min(max, rawDefault));
+  model = { ...model, gapToScale: max / model.scale <= 10 };
+  const step1 = direction => escape(text("nordic_ticks", "{steps} steps", { steps: direction + "1" }));
   const root = document.createElement("section");
-  root.className = distance ? "nordic-tuner fold-tuner" : "nordic-tuner";
+  root.className = "nordic-tuner";
   root.innerHTML = `
-    ${model.viz ? '<div class="nordic-road"></div>' : ""}
-    <div class="nordic-number"><strong></strong><small></small></div>
-    <p class="nordic-compare"></p>
-    <div class="nordic-ruler" role="slider" aria-label="${escape(title)}">
-      <div class="nordic-ticks" aria-hidden="true"><i>${escape(text("nordic_default_mark", "Default"))}</i></div><span class="nordic-needle" aria-hidden="true"></span>
+    ${model.viz ? `<div class="nordic-road nordic-road--${model.viz === "gap" ? "gap" : "top"}"></div>` : ""}
+    <div class="nordic-ruler" role="slider" tabindex="0" aria-label="${escape(title)}">
+      <div class="nordic-ticks" aria-hidden="true"><i></i></div><span class="nordic-needle" aria-hidden="true"></span>
     </div>
     <div class="nordic-ends">
       <span>${escape(model.lower || model.label(min))}</span>
-      <span>${escape(text("nordic_compare", "Default {value}", { value: model.label(clampedDefault) }))}</span>
       <span>${escape(model.upper || model.label(max))}</span>
     </div>
-    <div class="hybrid-tuner-entry">
-      <label><span>${escape(text("hybrid_direct", "Enter a number"))}</span>
-        <span class="hybrid-tuner-field">
-        <input class="input-text" inputmode="${min < 0 ? "text" : "decimal"}" autocomplete="off">
-        <small>${escape(model.suffix || "")}</small>
-        </span>
-      </label>
-      <button type="button" class="btn hybrid-primary" data-save>${escape(text("save", "Save"))}</button>
-      <p data-input-status role="status"></p>
+    <div class="nordic-adjust">
+      <button type="button" class="btn studio-key" data-ticks="-1" aria-label="${step1("−")}">−</button>
+      <div class="nordic-lcd">
+        <button type="button" class="nordic-number"><strong></strong><small></small></button>
+        <label class="nordic-entry-field" aria-label="${escape(text("hybrid_direct", "Enter a number"))}">
+          <input inputmode="${min < 0 ? "text" : "decimal"}" enterkeyhint="done" autocomplete="off"><small>${escape(model.suffix || "")}</small>
+        </label>
+      </div>
+      <button type="button" class="btn studio-key" data-ticks="1" aria-label="${step1("+")}">+</button>
     </div>
-    <div class="nordic-steps">${[-5, -1, 1, 5].map(ticks => `<button type="button" class="btn" data-ticks="${ticks}">${escape(text("nordic_ticks", "{steps} steps", { steps: (ticks > 0 ? "+" : "−") + Math.abs(ticks) }))}</button>`).join("")}</div>
+    <div class="nordic-tuner__foot">
+      <p class="nordic-compare"></p>
+      <p data-input-status role="status"></p>
+      <button type="button" class="btn studio-reset" data-reset>${escape(text("studio_reset", "Default"))}</button>
+      <button type="button" class="btn hybrid-primary" data-save>${escape(text("save", "Save"))}</button>
+    </div>
   `;
   const number = root.querySelector(".nordic-number");
   const valueText = number.querySelector("strong");
   const unitText = number.querySelector("small");
   const compare = root.querySelector(".nordic-compare");
-  const input = root.querySelector(".hybrid-tuner-entry input");
+  const input = root.querySelector(".nordic-entry-field input");
   const saveButton = root.querySelector("[data-save]");
+  const resetButton = root.querySelector("[data-reset]");
   const inputStatus = root.querySelector("[data-input-status]");
   const ruler = root.querySelector(".nordic-ruler");
   const strip = root.querySelector(".nordic-ticks");
   const visual = root.querySelector(".nordic-road");
   const buttons = [...root.querySelectorAll("[data-ticks]")];
-  if (distance) {
-    const controls = document.createElement("div");
-    controls.className = "fold-adjust";
-    number.before(controls);
-    controls.append(buttons[1], number, buttons[2]);
-    for (const button of [buttons[1], buttons[2]]) {
-      button.setAttribute("aria-label", button.textContent);
-      button.textContent = button === buttons[1] ? "−" : "+";
-    }
-    const extra = document.createElement("details");
-    extra.className = "fold-extra";
-    extra.innerHTML = `<summary>${escape(text("hybrid_direct", "Enter a number"))}</summary>`;
-    extra.append(root.querySelector(".hybrid-tuner-entry"), root.querySelector(".nordic-steps"), compare, root.querySelector(".nordic-ends"));
-    root.appendChild(extra);
-    number.setAttribute("role", "button");
-    number.tabIndex = 0;
-    number.onclick = () => { extra.open = true; input.focus(); input.select(); };
-    number.onkeydown = event => {
-      if (event.key !== "Enter" && event.key !== " ") return;
-      event.preventDefault();
-      number.click();
-    };
-    ruler.tabIndex = 0;
-    ruler.addEventListener("keydown", event => {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-      event.preventDefault();
-      void save(stepRulerValue(stored, event.key === "ArrowLeft" ? -1 : 1, def));
-    });
-  }
   const position = value => (Math.max(min, Math.min(max, value)) - min) / step * rulerScale * tickWidth;
-  if (distance) strip.style.setProperty("--tick-width", tickWidth + "px");
   strip.style.width = `${tickCount * tickWidth + 1}px`;
   strip.querySelector("i").style.left = `${position(clampedDefault)}px`;
-  const labels = [strip.querySelector("i")];
-  const labelEvery = distance || tickCount > 80 ? 10 : 5;
+  const labels = [];
+  const labelEvery = tickCount > 60 ? 10 : 5;
   for (let tick = 0; tick <= tickCount; tick += labelEvery) {
     const raw = min + tick * step / rulerScale;
     if (raw > 0 && raw < def.nonzero_min) continue;
     const label = document.createElement("span");
     label.style.left = `${tick * tickWidth}px`;
-    label.textContent = model.entryText(snapRulerValue(raw, def));
-    if (distance) {
-      label.textContent = String(Number(label.textContent));
-      label.dataset.value = String(min + tick * step);
-    }
+    const shown = model.entryText(snapRulerValue(raw, def));
+    label.textContent = Number.isFinite(Number(shown)) ? String(Number(shown)) : shown;
     strip.appendChild(label);
     labels.push(label);
   }
@@ -158,6 +142,7 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
   let saving = false;
   let dirty = false;
   let composing = false;
+  let editing = false;
   let labelFrame = null;
   function updateTickVisibility() {
     const { left, right } = ruler.getBoundingClientRect();
@@ -173,6 +158,13 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
     const parsed = Number(raw) * model.scale;
     if (!Number.isFinite(parsed) || parsed < min || parsed > max) return null;
     return { parsed, value: directRulerValue(parsed, def) };
+  }
+
+  function edit(on) {
+    editing = on;
+    if (!on) dirty = false;
+    root.classList.toggle("is-editing", on);
+    paintInput();
   }
 
   function paintInput() {
@@ -194,10 +186,8 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
     const showUnit = Boolean(model.suffix && label.startsWith(numericLabel) && label.endsWith(model.suffix));
     valueText.textContent = showUnit ? numericLabel : label;
     unitText.textContent = showUnit ? model.suffix : "";
-    if (distance) {
-      number.setAttribute("aria-label", label + " · " + text("hybrid_direct", "Enter a number"));
-      for (const tick of labels) tick.classList.toggle("fold-current", tick.dataset.value === String(value));
-    }
+    number.classList.toggle("is-text", !showUnit && !Number.isFinite(Number(label)));
+    number.setAttribute("aria-label", label + " · " + text("hybrid_direct", "Enter a number"));
     const direction = value < rawDefault ? model.lower : model.upper;
     const difference = model.number(Math.abs(value - rawDefault));
     compare.textContent = value === rawDefault
@@ -217,6 +207,7 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
       });
     }
     ruler.setAttribute("aria-disabled", String(saving));
+    resetButton.disabled = saving || stored === clampedDefault;
     paintInput();
     buttons.forEach(button => {
       button.disabled = saving || stepRulerValue(value, Number(button.dataset.ticks), def) === value;
@@ -232,7 +223,7 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
       const confirmed = await commit(value);
       if (confirmed != null) {
         stored = Number(displayRaw(def, confirmed));
-        dirty = false;
+        edit(false);
       }
     } finally {
       saving = false;
@@ -240,6 +231,11 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
     }
   }
 
+  ruler.addEventListener("keydown", event => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    void save(stepRulerValue(stored, event.key === "ArrowLeft" ? -1 : 1, def));
+  });
   ruler.addEventListener("pointerdown", event => {
     if (!event.isPrimary || event.button !== 0 || saving) return;
     event.stopPropagation();
@@ -266,6 +262,14 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
   for (const button of buttons) {
     button.addEventListener("click", () => void save(stepRulerValue(stored, Number(button.dataset.ticks), def)));
   }
+  resetButton.addEventListener("click", () => void save(clampedDefault));
+  number.addEventListener("click", () => {
+    if (saving) return;
+    edit(true);
+    input.focus();
+    input.select();
+  });
+  input.addEventListener("blur", () => { if (editing && !dirty) edit(false); });
   input.addEventListener("compositionstart", () => {
     composing = true;
     saveButton.disabled = true;
@@ -283,9 +287,15 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
     if (saving || composing) return;
     const direct = directValue();
     if (!direct) return invalid();
+    if (direct.value === stored) return edit(false);
     void save(direct.value);
   }
   input.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      edit(false);
+      return;
+    }
     if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || composing) return;
     event.preventDefault();
     saveInput();

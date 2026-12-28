@@ -8,15 +8,17 @@ export function mountDeviceSummary(onError) {
     target?.scrollIntoView({ block: "center" });
     return target;
   };
-  each(".fold-device", host => host.append(document.getElementById("foldDeviceTemplate").content.cloneNode(true)));
+  each(".fold-home .fold-device", host => host.append(document.getElementById("foldDeviceTemplate").content.cloneNode(true)));
   each(".fold-bell", button => button.onclick = () => {
     const wasTools = CURRENT_PAGE === "tools";
     const target = openTools("btnToolsNotifications");
     if (wasTools || target?.getAttribute("aria-expanded") !== "true") target?.click();
   });
   each(".fold-demo", button => button.onclick = () => {
-    const toggle = openTools("btnMiciFaceDemoToggle");
+    if (CURRENT_PAGE !== "tools") showPage("tools", true);
+    const toggle = document.getElementById("btnMiciFaceDemoToggle");
     if (toggle?.getAttribute("aria-expanded") !== "true") toggle?.click();
+    document.getElementById("miciFaceDemoCard").scrollIntoView({ block: "start" });
   });
   each(".fold-model, .fold-egpu", button => button.onclick = async () => {
     if (CURRENT_PAGE !== "tools") showPage("tools", true);
@@ -51,7 +53,7 @@ export function mountDeviceSummary(onError) {
     const percent = stage === "downloading" ? status.progress : stage === "recovering" ? status.egpu_progress : null;
     const progress = Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : null;
     put(".fold-model span", label && label + " · " + (status.active ? "eGPU" : getUIText("fold_internal")));
-    put(".fold-egpu span", status && model.modelDisplayName(status));
+    put(".fold-services .fold-egpu span", status && model.modelDisplayName(status));
     const state = !status ? "—" : !status.available ? getUIText("nordic_egpu_offline")
       : ["installed", "compiled"].includes(stage) && !status.active ? getUIText("fold_standby")
       : status.active && ["compiled", "installed"].includes(stage) ? getUIText("nordic_egpu_active")
@@ -68,10 +70,30 @@ export function mountDeviceSummary(onError) {
 
   let socket, retry, stale, vpnTimer, generation = 0;
   const wide = matchMedia("(min-width: 850px)");
+  // The arc covers 20-100 °C, clockwise from the lower left.
+  function paintGauge(temp) {
+    const count = 33;
+    const lit = temp === null ? 0 : Math.round(count * Math.max(0, Math.min(1, (temp - 20) / 80)));
+    const ticks = Array.from({ length: count }, (_, i) => {
+      const angle = (-210 + i * 240 / (count - 1)) * Math.PI / 180;
+      const [x, y] = [Math.cos(angle), Math.sin(angle)];
+      const at = radius => `${(80 + x * radius).toFixed(1)} ${(78 + y * radius).toFixed(1)}`;
+      return `<path ${i < lit ? 'class="lit" ' : ""}d="M${at(58)}L${at(72)}"/>`;
+    });
+    each(".bento-gauge svg", svg => { svg.innerHTML = ticks.join(""); });
+  }
   function paintMetrics(state) {
     const temps = state?.cpuTempC?.filter(Number.isFinite) || [];
     const loads = state?.cpuUsagePercent?.filter(n => n >= 0 && n <= 100) || [];
-    put(".fold-temp", temps.length && Math.round(Math.max(...temps)) + "°C");
+    const temp = temps.length ? Math.round(Math.max(...temps)) : null;
+    put(".fold-hardware .fold-temp", temp !== null && temp + "°C");
+    put(".bento-temp .fold-temp", temp !== null && String(temp));
+    paintGauge(temp);
+    each(".bento-cores", chart => chart.replaceChildren(...(loads.length ? loads : Array(8).fill(0)).map(load => {
+      const core = document.createElement("i");
+      core.style.setProperty("--load", Math.round(load / 10) * 10 + "%");
+      return core;
+    })));
     put(".fold-load", loads.length && Math.round(loads.reduce((a, b) => a + b, 0) / loads.length) + "%");
     each(".fold-hardware i[aria-hidden]", chart => chart.replaceChildren(...loads.map(load => {
       const bar = document.createElement("span");
@@ -81,8 +103,8 @@ export function mountDeviceSummary(onError) {
   }
   window.paintFoldIdentity = type => {
     put(".fold-name", type?.toLowerCase() === "mici" ? "comma 4" : type);
-    put(".fold-device .fold-connection", getUIText(type ? "fold_connected" : "nordic_offline"));
-    each(".fold-device .fold-connection", el => el.classList.toggle("online", !!type));
+    put(":is(.fold-device, .bento-device) .fold-connection", getUIText(type ? "fold_connected" : "nordic_offline"));
+    each(":is(.fold-device, .bento-device) .fold-connection", el => el.classList.toggle("online", !!type));
   };
   const image = document.querySelector(".fold-car img");
   const fallback = () => { image.parentElement.hidden = true; };
