@@ -28,14 +28,12 @@ export function mountDeviceSummary(onError) {
   });
   each(".fold-vpn", button => button.onclick = async () => {
     try {
-      showPage("setting", true);
-      await switchSettingTab("device");
+      await openDeviceSettings("Developer");
       if (CURRENT_PAGE !== "setting" || getCurrentSettingTab() !== "device") return;
-      await selectDeviceGroup("Developer", true);
       document.querySelector('[data-param="TailscaleEnabled"]')?.scrollIntoView({ block: "center" });
     } catch (error) { onError(error); }
   });
-  document.getElementById("foldSettings").onclick = () => showPage("setting", true);
+  document.getElementById("foldSettings").onclick = () => openDrivingSettings();
   document.getElementById("foldSync").onclick = () => {
     const button = openTools("btnGitForceSync");
     if (button && !button.hidden) button.click();

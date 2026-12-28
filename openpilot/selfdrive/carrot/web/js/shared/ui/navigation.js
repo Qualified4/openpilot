@@ -174,10 +174,12 @@ function syncPageDataset(page) {
 }
 
 function syncNavActivePage(page) {
+  // Device settings belong to the device tab that opens them.
+  const deviceSettings = page === "setting" && !isCarrotSettingTabActive();
   setElementClass(btnHome, "active", page === "home" || page === "carrot");
-  setElementClass(btnSetting, "active", page === "setting");
+  setElementClass(btnSetting, "active", page === "setting" && !deviceSettings);
   setElementClass(btnLogs, "active", page === "logs");
-  setElementClass(btnTools, "active", ["tools", "terminal", "car", "branch"].includes(page));
+  setElementClass(btnTools, "active", deviceSettings || ["tools", "terminal", "car", "branch"].includes(page));
   for (const button of [btnHome, btnSetting, btnLogs, btnTools]) {
     if (button.classList.contains("active")) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -679,6 +681,11 @@ function showSettingScreen(which, pushHistory = false) {
 }
 
 async function goToSettingParent() {
+  if (!isCarrotSettingTabActive()) {
+    if (isSettingSplitMode()) leaveDeviceSettings();
+    else resetSettingPageToRoot();
+    return;
+  }
   if (
     CURRENT_SETTING_DETAIL
     && typeof SETTING_INLINE_SEARCH_GROUP !== "undefined"
@@ -734,7 +741,21 @@ function resetSettingPageToRoot() {
     setSettingItemsScrollTop(0);
   }
   if (!fromNordicList) window.scrollTo(0, 0);
-  history.replaceState({ page: "setting", screen: "groups", group: null }, "");
+  history.replaceState(isCarrotSettingTabActive()
+    ? { page: "setting", screen: "groups", group: null }
+    : { page: "setting", tab: "device", screen: "groups" }, "");
+}
+
+/* The settings page also hosts device settings, so opening driving settings
+   always puts its own tab back first. */
+async function openDrivingSettings(transition = null) {
+  const wasDevice = !isCarrotSettingTabActive();
+  if (CURRENT_PAGE !== "setting") {
+    showPage("setting", true, transition);
+    if (!wasDevice) return;
+  }
+  if (wasDevice) await switchSettingTab("carrot");
+  resetSettingPageToRoot();
 }
 
 function showCarScreen(which, pushHistory = false) {
@@ -813,13 +834,7 @@ function cleanupSettingBackFrame() {
 btnTools.onclick = () => showPage("tools", true, getSwipeTransition(CURRENT_PAGE, "tools"));
 btnHome.onclick = () => showPage("home", true, getSwipeTransition(CURRENT_PAGE, "home"));
 btnRecordToggle.onclick = () => { if (typeof toggleRecord === "function") toggleRecord(); };
-btnSetting.onclick = () => {
-  if (CURRENT_PAGE === "setting") {
-    resetSettingPageToRoot();
-    return;
-  }
-  showPage("setting", true, getSwipeTransition(CURRENT_PAGE, "setting"));
-};
+btnSetting.onclick = () => openDrivingSettings(getSwipeTransition(CURRENT_PAGE, "setting"));
 const preloadSettingsSnapshot = () => window.CarrotSettingsStore?.preload?.();
 btnSetting.addEventListener("pointerenter", preloadSettingsSnapshot, { passive: true });
 btnSetting.addEventListener("pointerdown", preloadSettingsSnapshot, { passive: true });

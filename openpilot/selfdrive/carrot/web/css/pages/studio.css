@@ -150,6 +150,9 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 .nordic-row-icon[data-icon="road"] { --icon: var(--fold-road); }
 .nordic-row-icon[data-icon="clock"] { --icon: var(--fold-history); }
 .nordic-row-icon[data-icon="video"] { --icon: var(--fold-video); }
+.nordic-row-icon[data-icon="wifi"] { --icon: var(--fold-wifi); }
+.nordic-row-icon[data-icon="update"] { --icon: var(--fold-update); }
+.nordic-row-icon[data-icon="terminal"] { --icon: var(--fold-terminal); }
 #nordicMaster button[data-nordic-setting] > strong {
   flex: 0 1 auto;
   display: grid;
@@ -332,6 +335,79 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 #pageSetting #settingScreenItems .c-switch__track::after { background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 28%); }
 #pageSetting #settingScreenItems .c-switch__input:checked + .c-switch__track { background: var(--nordic-mark); }
 
+/* ── Device settings ────────────────────────────────────────── */
+#pageSetting #deviceTabContent > .nordic-page-header { display: flex; align-items: center; min-height: 72px; margin: 0; padding: 0; }
+#pageSetting #nordicSettingsBack,
+#pageSetting #deviceItems :is(.smallBtn, .val) {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--key-edge, var(--nordic-key-line));
+  border-radius: 12px;
+  background: var(--key-face, var(--nordic-key));
+  box-shadow: var(--key-lift, var(--nordic-key-shadow));
+  color: var(--nordic-text);
+  font: 600 14px/1.2 inherit;
+  font-family: inherit;
+}
+#pageSetting #deviceItems .btn--danger { color: var(--nordic-danger); }
+#pageSetting #deviceItems :is(.smallBtn:disabled, .is-device-disabled) { box-shadow: none; opacity: .5; filter: none; }
+#pageSetting #deviceItems .setting-section-block { margin: 0; }
+#pageSetting :is(#deviceGroupList, #deviceItems .setting-group-card) {
+  border: 1px solid var(--nordic-card-border);
+  border-radius: var(--inset-radius);
+  background: var(--nordic-surface);
+  box-shadow: var(--nordic-card-shadow);
+}
+#pageSetting #deviceGroupList { display: grid; gap: 2px; padding: 8px; }
+#pageSetting #deviceGroupList .groupBtn {
+  gap: 12px;
+  min-height: 56px;
+  padding: 6px 12px 6px 8px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  box-shadow: none;
+  color: var(--nordic-text);
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: -.015em;
+  text-align: start;
+}
+#pageSetting #deviceGroupList .groupBtn::after { content: ""; width: 16px; height: 16px; margin-inline-start: auto; background: var(--nordic-muted); mask: var(--fold-chevron) center / contain no-repeat; }
+#pageSetting #deviceItems .setting-group-card { padding: 4px 20px; }
+#pageSetting #deviceItems .setting { margin: 0; padding: 12px 0; border: 0; border-radius: 0; overflow: visible; }
+#pageSetting #deviceItems .setting + .setting { border-top: 1px solid var(--nordic-line); }
+#pageSetting #deviceItems .setting:not(.device-setting--ssh) .settingTop { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; min-height: 44px; }
+#pageSetting #deviceItems .settingTop:has(> .device-toggle:only-child) { grid-template-columns: minmax(0, 1fr); }
+#pageSetting #deviceItems .settingTop > .ctrl { justify-self: end; }
+#pageSetting #deviceItems .title { font-size: 15.5px; font-weight: 600; line-height: 1.35; letter-spacing: -.015em; }
+#pageSetting #deviceItems .descr { margin-top: 3px; color: var(--nordic-secondary); font-size: 13.5px; line-height: 1.45; word-break: keep-all; overflow-wrap: anywhere; }
+#pageSetting #deviceItems .device-value { color: var(--nordic-secondary); font-size: 14.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+#pageSetting #deviceItems .device-setting--disabled :is(.title, .descr, .device-value) { color: var(--nordic-muted); }
+#pageSetting #deviceItems .device-setting--ssh .settingTop { grid-template-columns: minmax(0, 1fr); gap: 10px; padding-block: 4px; }
+#pageSetting #deviceItems .device-setting--ssh .settingTop > .ctrl { grid-area: auto; justify-self: stretch; }
+#pageSetting #deviceItems :is(.device-select, .setting-form-control__surface) { min-height: 44px; border: 1px solid var(--nordic-key-line); border-radius: 12px; background: var(--nordic-raised); box-shadow: none; color: var(--nordic-text); font-size: 14.5px; font-weight: 600; }
+#pageSetting #deviceItems .device-select { min-width: 132px; }
+#pageSetting #deviceItems .wifi-view-status { min-width: 0; padding: 0; border: 0; color: var(--nordic-secondary); font-size: 14px; font-weight: 600; }
+#pageSetting #deviceItems .wifi-view-status.is-connected { color: var(--nordic-ok); }
+
+/* ── Web settings sheet ─────────────────────────────────────── */
+.app-dialog--web-settings .web-settings-nav { gap: 4px; }
+.app-dialog--web-settings .web-settings-nav__item { border: 0; border-radius: 12px; background: none; color: var(--nordic-secondary); font-size: 14px; font-weight: 600; }
+.app-dialog--web-settings .web-settings-nav__item.is-active { background: var(--nordic-selected); color: #fff; }
+.app-dialog--web-settings .web-settings-group__title { margin: 0 0 8px; padding: 0; border: 0; color: var(--nordic-secondary); font-size: 13px; font-weight: 600; }
+.app-dialog--web-settings .web-settings-group__body { flex: 0 1 auto; gap: 0; padding: 4px 16px; border: 1px solid var(--nordic-card-border); border-radius: var(--inset-radius); background: var(--nordic-surface); }
+.app-dialog--web-settings :is(.web-settings-row, .web-settings-empty) { padding: 12px 0; border: 0; border-radius: 0; background: none; }
+.app-dialog--web-settings .web-settings-group__body > * + * { border-top: 1px solid var(--nordic-line); }
+.app-dialog--web-settings .web-settings-row__title { font-size: 15px; font-weight: 600; letter-spacing: -.015em; }
+.app-dialog--web-settings .web-settings-row__desc { font-size: 13px; line-height: 1.45; word-break: keep-all; }
+.app-dialog--web-settings :is(.web-settings-select, .web-settings-text) { min-height: 44px; border: 1px solid var(--nordic-key-line); border-radius: 12px; background: var(--nordic-raised); color: var(--nordic-text); font-size: 14px; font-weight: 600; }
+.app-dialog--web-settings .c-switch__track { border-color: transparent; background: var(--nordic-groove); }
+.app-dialog--web-settings .c-switch__track::after { background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 28%); }
+.app-dialog--web-settings .c-switch__input:checked + .c-switch__track { background: var(--nordic-mark); }
+.app-dialog--web-settings .web-upload-settings__actions { padding-bottom: 12px; }
+.app-dialog--web-settings .web-upload-settings__test { min-height: 44px; border: 1px solid var(--key-edge, var(--nordic-key-line)); border-radius: 12px; background: var(--key-face, var(--nordic-key)); box-shadow: var(--key-lift, var(--nordic-key-shadow)); color: var(--nordic-text); font-size: 14px; font-weight: 600; }
+
 /* ── Device ─────────────────────────────────────────────────── */
 .studio-bento { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 #pageTools .studio-bento > .v2-card { position: relative; display: flex; flex-direction: column; padding: 16px; background: var(--nordic-surface); }
@@ -442,6 +518,10 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
   #nordicMaster :is([aria-current="true"], :has(> [aria-current="true"])) :is(strong, output, .setting-risk-badge, .fold-reboot) { color: #fff; }
   #nordicMaster [aria-current="true"] .nordic-row-icon { border-color: transparent; background: var(--nordic-fill); color: #fff; }
   #nordicMaster [aria-current="true"] strong { --nordic-groove: #5a564d; }
+  #pageSetting.setting-tab-device :is(#deviceTabContent, #settingScreenItems) > .nordic-page-header { min-height: 44px; margin: 0 0 12px; padding: 0; }
+  #pageSetting #deviceGroupList .groupBtn::after { content: none; }
+  #pageSetting #deviceGroupList .groupBtn.active { background: var(--nordic-selected); color: #fff; }
+  #pageSetting #deviceGroupList .groupBtn.active .nordic-row-icon { border-color: transparent; background: var(--nordic-fill); color: #fff; }
   #pageSetting .setting-screen-items--detail .setting { padding: 20px 24px 12px; }
   #pageSetting #settingScreenItems .setting-context__tabs.setting-context__tabs { width: fit-content; }
   #pageSetting #settingScreenItems .setting-context__tab.setting-context__tab { flex: none; min-width: 88px; }

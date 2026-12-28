@@ -4,11 +4,11 @@ const DEVICE_NETWORK_REFRESH_MS = 3000;
 const DEVICE_SSH_REFRESH_MS = 3000;
 
 const DEVICE_GROUPS = [
-  { id: "Device", labelKey: "device_group_info", defaultLabel: "Device Info" },
-  { id: "Network", labelKey: "device_group_network", defaultLabel: "Network" },
-  { id: "Toggles", labelKey: "device_group_toggles", defaultLabel: "Toggles" },
-  { id: "Software", labelKey: "device_group_software", defaultLabel: "Software" },
-  { id: "Developer", labelKey: "device_group_developer", defaultLabel: "Developer" },
+  { id: "Device", icon: "device", labelKey: "device_group_info", defaultLabel: "Device Info" },
+  { id: "Network", icon: "wifi", labelKey: "device_group_network", defaultLabel: "Network" },
+  { id: "Toggles", icon: "sliders", labelKey: "device_group_toggles", defaultLabel: "Toggles" },
+  { id: "Software", icon: "update", labelKey: "device_group_software", defaultLabel: "Software" },
+  { id: "Developer", icon: "terminal", labelKey: "device_group_developer", defaultLabel: "Developer" },
 ];
 
 const DEVICE_INFO_PARAMS = [

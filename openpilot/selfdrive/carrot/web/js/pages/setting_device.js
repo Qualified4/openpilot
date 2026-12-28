@@ -154,6 +154,10 @@ function syncSettingTabPanels(tab = CURRENT_SETTING_TAB) {
   setSettingDeviceHidden(deviceTabContent, !isDevice);
   setSettingDeviceHidden(items, isDevice);
   setSettingDeviceHidden(deviceItems, !isDevice);
+  // The shared items screen keeps the last driving setting's detail class, whose
+  // one-card-per-setting style must not reach the device rows.
+  if (isDevice) screenItems?.classList.remove("setting-screen-items--detail");
+  else if (CURRENT_SETTING_DETAIL) screenItems?.classList.add("setting-screen-items--detail");
 }
 
 function syncSettingTabState(tab = CURRENT_SETTING_TAB) {
@@ -162,6 +166,28 @@ function syncSettingTabState(tab = CURRENT_SETTING_TAB) {
   else globalThis.refreshNordicRecent?.().catch(() => {});
   syncSettingTabChrome(CURRENT_SETTING_TAB);
   syncSettingTabPanels(CURRENT_SETTING_TAB);
+  if (CURRENT_PAGE === "setting") syncNavActivePage("setting");
+}
+
+let deviceSettingsOrigin = "tools";
+
+async function openDeviceSettings(groupId = "") {
+  deviceSettingsOrigin = CURRENT_PAGE === "home" ? "home" : "tools";
+  const label = document.querySelector("#nordicSettingsBack span");
+  label.dataset.nordicText = deviceSettingsOrigin === "home" ? "nordic_home" : "nordic_device";
+  label.textContent = getUIText(label.dataset.nordicText);
+  syncSettingTabState("carrot");
+  // Rows left from the last visit would reopen that group instead of the menu.
+  document.getElementById("deviceItems").replaceChildren();
+  showPage("setting", true);
+  await switchSettingTab("device");
+  if (groupId && CURRENT_PAGE === "setting" && CURRENT_SETTING_TAB === "device") {
+    await selectDeviceGroup(groupId, true);
+  }
+}
+
+function leaveDeviceSettings() {
+  showPage(deviceSettingsOrigin, false);
 }
 
 async function loadDeviceParams(groupId, force = false) {
@@ -258,7 +284,7 @@ function renderDeviceGroups(options = {}) {
     if (animateGroups) button.style.setProperty("--i", String(index));
     if (group.id === CURRENT_DEVICE_GROUP) button.classList.add("active");
     button.dataset.deviceGroup = group.id;
-    button.innerHTML = `<span class="setting-group-label">${escapeHtml(label)}</span>`;
+    button.innerHTML = `<span class="nordic-row-icon" data-icon="${group.icon}" aria-hidden="true"></span><span class="setting-group-label">${escapeHtml(label)}</span>`;
     button.onclick = () => selectDeviceGroup(group.id);
     groupContainer.appendChild(button);
   });
@@ -622,10 +648,10 @@ async function switchSettingTab(tab) {
     await renderDeviceTab();
     if (!(typeof isSettingSplitMode === "function" && isSettingSplitMode()) && typeof showSettingScreen === "function") {
       showSettingScreen("groups", false);
-      // Mark the device-groups base entry so back from a device submenu returns
-      // here (not to the CarrotPilot groups). Mirrors the CarrotPilot flow.
-      history.replaceState({ page: "setting", tab: "device", screen: "groups" }, "");
     }
+    // Mark the device-groups base entry so back from a device submenu returns
+    // here (not to the CarrotPilot groups). Mirrors the CarrotPilot flow.
+    history.replaceState({ page: "setting", tab: "device", screen: "groups" }, "");
     syncDeviceGroupChrome(CURRENT_DEVICE_GROUP);
     syncDeviceSshRefresh();
     return;

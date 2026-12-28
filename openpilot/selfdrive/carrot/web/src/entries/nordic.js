@@ -647,14 +647,8 @@ document.getElementById("nordicLiveDrive").onclick = () => showPage("carrot", tr
 document.getElementById("nordicCheckUpdate").onclick = event => checkNordicUpdate(event).catch(reportNordicError);
 document.getElementById("nordicDeviceUpdate").onclick = event => checkNordicUpdate(event).catch(reportNordicError);
 document.getElementById("nordicDeviceRoadViewer").onclick = () => window.CarrotToolsRuntime.openRoadViewerSettings();
-document.getElementById("nordicDeviceSettings").onclick = async () => {
-  showPage("setting", true);
-  await switchSettingTab("device");
-};
-document.getElementById("nordicSettingsBack").onclick = async () => {
-  await switchSettingTab("carrot");
-  resetSettingPageToRoot();
-};
+document.getElementById("nordicDeviceSettings").onclick = () => openDeviceSettings();
+document.getElementById("nordicSettingsBack").onclick = () => leaveDeviceSettings();
 let profileReturnScroll = 0;
 const profilesHeader = document.getElementById("nordicProfilesHeader");
 document.getElementById("nordicProfilesBack").onclick = () => history.back();
