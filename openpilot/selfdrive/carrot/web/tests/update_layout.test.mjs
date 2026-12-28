@@ -259,7 +259,7 @@ for (const [width, height] of sizes.filter(([w]) => [390, 555, 1089].includes(w)
         assert.equal(await toast.count(), 1);
         assert.equal(await page.locator("#appToastHost").getAttribute("aria-live"), "polite");
         assert.equal(await page.locator("#appToastHost").getAttribute("aria-atomic"), "false");
-        const offset = tab === "terminal" ? 104 : width >= 850 ? 72 : 0;
+        const offset = (tab === "terminal" ? 104 : 0) + (width >= 850 ? 72 : 0);
         const replay = tab === "replay" ? (width <= 700 ? 48 : 52) : 0;
         assert.equal((await toast.boundingBox()).y, inset + offset + replay + 8, tab + " inset " + inset);
         assert.deepEqual(await page.evaluate(toastGeometry), before);

@@ -416,7 +416,8 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
     --page-shell-min-height: var(--page-shell-height);
   }
   #pageTools { --tools-page-height: var(--page-shell-height); }
-  #pageTerminal { max-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-top-height)); }
+  /* The terminal is fixed, so #swipeContainer's margin does not keep it below the top tab bar. */
+  #pageTerminal { top: calc(var(--app-vv-top, 0px) + var(--nordic-top-height)); max-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-top-height)); }
 }
 
 #swipeContainer > :is(#pageHome, #pageSetting.page--setting, #pageLogs) {

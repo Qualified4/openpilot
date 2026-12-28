@@ -4,7 +4,7 @@ body[data-page="terminal"] {
 
 /* The terminal has a second header row for connection controls. */
 body[data-page="terminal"] .app-toast-host {
-  --toast-chrome: 104px;
+  --toast-chrome: calc(var(--toast-tabs, 0px) + 104px);
 }
 
 .page--terminal {
@@ -788,7 +788,7 @@ body.support-terminal-dialog-open .app-toast-host {
   }
 
   .terminal-meta {
-    padding: 0 var(--terminal-inline) 8px;
+    padding: 8px var(--terminal-inline);
     font-size: 15px;
     font-weight: 600;
   }
