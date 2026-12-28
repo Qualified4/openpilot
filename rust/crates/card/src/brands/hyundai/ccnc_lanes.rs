@@ -152,11 +152,9 @@ impl Change {
         frame: LaneFrame,
         allow_crossing: bool,
         signed_crossing: bool,
-        observed: bool,
     ) -> [f64; 2] {
         let side = self.side;
-        // An inferred distance can reach zero solely because the lane widens.
-        if !self.crossed && allow_crossing && (observed || signed_crossing) {
+        if !self.crossed && allow_crossing {
             let raw = targets[side];
             let shifted =
                 signed_crossing || raw < 0.1 || (self.minimum < 0.5 && raw - self.minimum > 0.3);
@@ -375,8 +373,6 @@ const SPINE_SPEED_MIN_SPAN: f64 = 0.25;
 const CENTRE_DRIFT: f64 = 0.6;
 const SINGLE_LINE_DRIFT: f64 = 0.8;
 const DRIFT_DURATION: f64 = 0.3;
-// Exclude turn noise (0.00-0.03) while retaining the 0.10 automatic change case.
-const LANE_CHANGE_MIN_PROB: f64 = 0.05;
 
 /// The car crossed a lane line when the model renames its inner lines: both jump the same way by
 /// most of a lane within half a second, and the line on that side was under the car just before.
@@ -804,8 +800,7 @@ impl LanePanel {
             let g = geometry?;
             let &p = g.probs.get(i + 1)?;
             let y = g.lines.get(i + 1)?.1.first()?.abs();
-            (y.is_finite() && (p > 0.3 || (lane_change_bypass && p > LANE_CHANGE_MIN_PROB)))
-                .then_some(y)
+            (y.is_finite() && (p > 0.3 || lane_change_bypass)).then_some(y)
         });
         let was_crossed = self.spine.crossed;
         let spine = if model_lanes_present {
@@ -903,7 +898,6 @@ impl LanePanel {
                     frame,
                     allowed,
                     signed_crossing == Some(side),
-                    observed[side].is_some(),
                 );
                 if !crossed && change.crossed {
                     self.manual_crossing.accept(side);
@@ -1172,23 +1166,6 @@ mod tests {
             let step = (w[1] - w[0]).abs();
             step <= 0.5 || step >= 3.
         }));
-    }
-
-    #[test]
-    fn single_side_inference_never_triggers_a_change_or_sets_its_minimum() {
-        let mut panel = LanePanel::default();
-        let car = CarState {
-            speed: 10.,
-            blinkers: [true, false],
-            ..Default::default()
-        };
-        for i in 0..12 {
-            let now = 1_000_000_000 + i * 50_000_000;
-            let m = model(now, [-0.02, panel.width - 0.05], [0.02, 0.9], Some(0));
-            let output = panel.update(now, Some(&m), car, 0., None);
-            assert!(!output.crossed);
-            assert!(panel.change.as_ref().unwrap().minimum > 0.5);
-        }
     }
 
     #[test]
