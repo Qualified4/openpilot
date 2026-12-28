@@ -1,6 +1,12 @@
 /* Studio Modern: warm surfaces, one vermilion accent, keycap controls. Every
    color comes from the theme tokens, so light and dark share these rules. */
-:root { --inset-radius: 18px; }
+:root {
+  --inset-radius: 18px;
+  /* Segmented tabs: the chosen key shares its corner centre with the track (border 1px). */
+  --seg-radius: 13px;
+  --seg-pad: 3px;
+  --seg-key-radius: calc(var(--seg-radius) - var(--seg-pad) - 1px);
+}
 
 .studio-key.btn {
   border: 1px solid var(--nordic-key-line);
@@ -28,7 +34,7 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-update-actions > .btn:not(#btnGitForceSync), .btn--filled, .hybrid-primary.btn,
   .c-state-surface__action--primary, .setting-toolbar-action--primary):active:not(:disabled) {
   background: var(--nordic-fill-pressed);
-  box-shadow: inset 0 2px 4px rgb(80 20 0 / 34%);
+  box-shadow: inset 0 2px 4px rgb(84 40 0 / 32%);
   transform: translateY(1px);
 }
 .studio-key.btn:disabled { color: var(--nordic-muted); opacity: .5; }
@@ -38,13 +44,13 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 #pageSetting #settingScreenItems .setting-context__tabs.setting-context__tabs,
 #pageSetting #foldCategories {
   border: 1px solid var(--nordic-well-line);
-  border-radius: 13px;
+  border-radius: var(--seg-radius);
   background: var(--nordic-well);
 }
-.studio-seg { display: flex; flex: none; gap: 2px; padding: 3px; }
+.studio-seg { display: flex; flex: none; gap: 2px; padding: var(--seg-pad); }
 .studio-seg label { position: relative; cursor: pointer; }
 .studio-seg input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.studio-seg span { display: grid; place-items: center; min-width: 44px; min-height: 38px; padding: 0 8px; border-radius: 10px; color: var(--nordic-secondary); font-size: 14px; white-space: nowrap; }
+.studio-seg span { display: grid; place-items: center; min-width: 44px; min-height: 38px; padding: 0 8px; border-radius: var(--seg-key-radius); color: var(--nordic-secondary); font-size: 14px; white-space: nowrap; }
 .studio-seg input:checked + span,
 #logsTabs [aria-selected="true"],
 #pageSetting #settingScreenItems .setting-context__tab.setting-context__tab[aria-selected="true"],
@@ -170,8 +176,8 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 #nordicRecentRows button + button { display: grid; place-items: center; padding: 0; }
 #nordicRecentRows button + button::before { content: ""; width: 17px; height: 17px; background: currentColor; mask: var(--fold-undo) center / contain no-repeat; }
 
-#pageSetting #foldCategories { gap: 2px; padding: 3px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-#pageSetting #foldCategories button:not(.btn) { min-height: 44px; border: 0; border-radius: 10px; }
+#pageSetting #foldCategories { gap: 2px; padding: var(--seg-pad); grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#pageSetting #foldCategories button:not(.btn) { min-height: 44px; border: 0; border-radius: var(--seg-key-radius); }
 #pageSetting #foldCategories button[aria-pressed="false"] { background: none; color: var(--nordic-secondary); }
 #pageSetting #foldCategories button::before { content: none; }
 #pageSetting #foldMore button:not(.btn) { border-radius: 12px; }
@@ -256,16 +262,16 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 #pageSetting .setting-screen-items--detail .setting-title-row { flex-wrap: nowrap; justify-content: flex-start; }
 #pageSetting .setting-screen-items--detail .setting :is(.title, .title *) { flex: 0 1 auto; width: auto; min-width: 0; max-width: 100%; overflow: visible; white-space: normal; word-break: keep-all; animation: none; }
 #pageSetting .setting-screen-items--detail .setting-title-row .setting-risk-badge { flex: none; }
-#pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments.setting-segments { gap: 2px; padding: 3px; border: 1px solid var(--nordic-well-line); border-radius: 13px; background: var(--nordic-well); }
-#pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments .setting-segment { min-width: 56px; min-height: 44px; border: 0; border-radius: 10px; background: none; color: var(--nordic-secondary); }
+#pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments.setting-segments { gap: 2px; padding: var(--seg-pad); border: 1px solid var(--nordic-well-line); border-radius: var(--seg-radius); background: var(--nordic-well); }
+#pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments .setting-segment { min-width: 56px; min-height: 44px; border: 0; border-radius: var(--seg-key-radius); background: none; color: var(--nordic-secondary); }
 #pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments .setting-segment.is-active { background: var(--nordic-key); box-shadow: 0 0 0 1px var(--nordic-key-line), 0 1px 3px rgb(0 0 0 / 16%); color: var(--nordic-text); font-weight: 700; }
 .setting-place { margin: 2px 0 0; color: var(--nordic-secondary); font-size: 14px; line-height: 1.4; }
 #pageSetting .setting-screen-items--detail .setting .setting-protection-notice { margin: 8px 0 0; padding: 0; border: 0; background: none; color: var(--nordic-secondary); font-size: 13px; font-weight: 500; line-height: 1.5; }
 #pageSetting .setting-screen-items--detail .setting .nordic-tuner { padding-top: 14px; }
 #pageSetting .setting-screen-items--detail .setting-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
 #pageSetting #settingScreenItems .setting-context { margin: 12px 0; padding: 12px 16px 16px; background: var(--nordic-surface); }
-#pageSetting #settingScreenItems .setting-context__tabs.setting-context__tabs { display: flex; width: auto; padding: 3px; gap: 2px; }
-#pageSetting #settingScreenItems .setting-context__tab.setting-context__tab { min-height: 44px; border: 0; border-radius: 10px; font-size: 14px; }
+#pageSetting #settingScreenItems .setting-context__tabs.setting-context__tabs { display: flex; width: auto; padding: var(--seg-pad); gap: 2px; }
+#pageSetting #settingScreenItems .setting-context__tab.setting-context__tab { min-height: 44px; border: 0; border-radius: var(--seg-key-radius); font-size: 14px; }
 #pageSetting #settingScreenItems .setting-context__tab:not([aria-selected="true"]) { background: none; color: var(--nordic-secondary); }
 #pageSetting #settingScreenItems .setting-context__tab .setting-context__tab-count { min-width: 0; margin-left: 2px; padding: 0; background: none; color: var(--nordic-muted); font-size: 13px; font-weight: 600; }
 #pageSetting #settingScreenItems .setting-context__content { padding: 14px 0 0; }

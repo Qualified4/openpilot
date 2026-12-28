@@ -165,7 +165,7 @@
 
 .tools-storage {
   --storage-software: #338ced;
-  --storage-carrot: #e76624;
+  --storage-carrot: #eb8e3e;
   --storage-logs: #00a888;
   --storage-video: #d28e05;
   --storage-screen: #e24d8b;
@@ -179,7 +179,7 @@
 
 html[data-theme="light"] .tools-storage {
   --storage-software: #257de0;
-  --storage-carrot: #f47230;
+  --storage-carrot: #e07e2b;
   --storage-logs: #00b894;
   --storage-video: #f2a600;
   --storage-screen: #ee7fac;

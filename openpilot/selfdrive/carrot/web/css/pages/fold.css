@@ -142,8 +142,8 @@ body:has(#toolsUnreadCount:not([hidden])) :is(.fold-bell, #btnToolsNotifications
 .nordic-latest:not([open]) summary { font-size: 0; height: 100%; }
 .nordic-latest:not([open]) summary::marker { content: ""; }
 .nordic-latest:not([open]) summary::after { content: "⌄"; display: block; text-align: center; font-size: 14px; color: var(--nordic-accent); transform: translateY(14px); }
-.fold-home .fold-software[data-update-active="true"] { background: linear-gradient(120deg, var(--nordic-update-wash-1, #f27a4b14), var(--nordic-update-wash-2, #f27a4b09)), var(--nordic-surface); border-color: var(--nordic-update-border, #f27a4b35); }
-#nordicHomeUpdate[data-update-active="true"] button.btn, #pageTools #btnGitForceSync { color: var(--nordic-accent); border-color: var(--nordic-update-border, #f27a4b33); background: var(--nordic-tint); white-space: nowrap; }
+.fold-home .fold-software[data-update-active="true"] { background: linear-gradient(120deg, var(--nordic-update-wash-1, #f0974a14), var(--nordic-update-wash-2, #f0974a09)), var(--nordic-surface); border-color: var(--nordic-update-border, #f0974a35); }
+#nordicHomeUpdate[data-update-active="true"] button.btn, #pageTools #btnGitForceSync { color: var(--nordic-accent); border-color: var(--nordic-update-border, #f0974a33); background: var(--nordic-tint); white-space: nowrap; }
 #pageTools { --tools-content-end-gap: var(--fold-end-gap); --tools-page-gutter-block: 0px; --tools-page-gutter-inline: var(--fold-edge); }
 #pageTools .tools-scroll-stack { padding-inline: 0; }
 .fold-hardware, .fold-services { margin: 0; min-width: 0; }
@@ -234,7 +234,7 @@ body:has(#toolsUnreadCount:not([hidden])) :is(.fold-bell, #btnToolsNotifications
 }
 #foldCategories button:first-child::before { content: "★ "; }
 #foldCategories button:last-child::before { content: "☷ "; }
-:is(#foldCategories,#foldMore) button[aria-pressed="true"]:not(.btn) { color: var(--nordic-accent); background: var(--nordic-tint); border-color: var(--nordic-accent-border, #f27a4b66); }
+:is(#foldCategories,#foldMore) button[aria-pressed="true"]:not(.btn) { color: var(--nordic-accent); background: var(--nordic-tint); border-color: var(--nordic-accent-border, #f0974a66); }
 #pageSetting #foldHardware { width: 100%; display: flex; align-items: center; gap: 8px; padding: 12px 16px; margin: 12px 0; min-height: 56px; }
 #foldHardware span:last-child { margin-left: auto; font-size: 13px; }
 #foldDistance { padding: 8px 24px 12px; margin-bottom: 12px; }
@@ -373,7 +373,7 @@ body:has(#toolsUnreadCount:not([hidden])) :is(.fold-bell, #btnToolsNotifications
     height: 60px;
     min-height: 60px;
     max-height: 60px;
-    padding: 4px 6px;
+    padding: 4px;
     gap: 4px;
     border-radius: 999px;
     border: 1px solid var(--pill-line, color-mix(in srgb, var(--nordic-line) 82%, transparent));
@@ -414,6 +414,7 @@ body:has(#toolsUnreadCount:not([hidden])) :is(.fold-bell, #btnToolsNotifications
       background: var(--pill-active, var(--nordic-tint));
       font-weight: 700;
     }
+    & .nav-btn.active > span:last-child::before { background: var(--nordic-mark); }
     &.is-tucked { visibility: hidden; }
     @media (prefers-reduced-motion: reduce) {
       & .nav-btn { transition: none; }

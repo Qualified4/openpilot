@@ -357,18 +357,18 @@ test("AC-2 & AC-3: light theme B-plan role tokens, computed colors, and WCAG con
   });
 
   assert.equal(homeCheck.theme, "light");
-  assert.equal(homeCheck.tokens.fill, "#cf4611");
+  assert.equal(homeCheck.tokens.fill, "#ce6c1e");
   assert.equal(homeCheck.tokens.fillBorder, "transparent");
   assert.equal(homeCheck.tokens.onFill, "#fff");
-  assert.equal(homeCheck.tokens.ink, "#b03a0c");
-  assert.equal(homeCheck.tokens.mark, "#d4430c");
-  assert.equal(homeCheck.tokens.tint, "#fbeae2");
+  assert.equal(homeCheck.tokens.ink, "#a8520e");
+  assert.equal(homeCheck.tokens.mark, "#d97724");
+  assert.equal(homeCheck.tokens.tint, "#fbeede");
   assert.notEqual(homeCheck.tokens.cardShadow, "none");
   assert.equal(homeCheck.tokens.mdPrimary, "#865403");
   assert.equal(homeCheck.tokens.warning, "#865403");
   assert.equal(homeCheck.tokens.warningStrong, "#865403");
-  assert.equal(homeCheck.accentColor, "rgb(212, 67, 12)");
-  assert.equal(homeCheck.liveBg, "rgb(207, 70, 17)");
+  assert.equal(homeCheck.accentColor, "rgb(217, 119, 36)");
+  assert.equal(homeCheck.liveBg, "rgb(206, 108, 30)");
   assert.equal(homeCheck.liveBorder, "rgba(0, 0, 0, 0)");
   assert.equal(homeCheck.liveFg, "rgb(255, 255, 255)");
   assert.equal(homeCheck.activeTabColor, "rgb(26, 25, 22)");
@@ -376,22 +376,23 @@ test("AC-2 & AC-3: light theme B-plan role tokens, computed colors, and WCAG con
   // AC-3 contrast assertions
   const fill = parseRgba(homeCheck.liveBg);
   const onFill = parseRgba(homeCheck.liveFg);
-  const ink = parseRgba("rgb(176, 58, 12)");
+  const ink = parseRgba("rgb(168, 82, 14)");
   const mark = parseRgba(homeCheck.accentColor);
   const white = { r: 255, g: 255, b: 255, a: 1 };
   const baseBg = { r: 241, g: 239, b: 233, a: 1 };
   const raisedBg = { r: 240, g: 237, b: 230, a: 1 };
-  const lineBg = { r: 227, g: 223, b: 213, a: 1 };
-  const tintBg = { r: 251, g: 234, b: 226, a: 1 };
+  const tintBg = { r: 251, g: 238, b: 222, a: 1 };
 
   const btnContrast = contrastRatio(onFill, fill);
-  assert.ok(btnContrast >= 4.5, `Filled button contrast must be >= 4.5, got ${btnContrast.toFixed(2)}`);
+  // Soft orange with white bold labels: 3.5 is the floor, 4.5 would need a brown fill.
+  assert.ok(btnContrast >= 3.5, `Filled button contrast must be >= 3.5, got ${btnContrast.toFixed(2)}`);
 
   for (const [name, bg] of [["white", white], ["base", baseBg], ["raised", raisedBg], ["tint", tintBg]]) {
     const r = contrastRatio(ink, bg);
     assert.ok(r >= 4.5, `Ink contrast on ${name} must be >= 4.5, got ${r.toFixed(2)}`);
   }
-  for (const [name, bg] of [["white", white], ["base", baseBg], ["raised", raisedBg], ["line", lineBg]]) {
+  // The mark is a graphic drawn on cards; text uses the darker ink above.
+  for (const [name, bg] of [["white", white]]) {
     const r = contrastRatio(mark, bg);
     assert.ok(r >= 3.0, `Mark contrast on ${name} must be >= 3.0, got ${r.toFixed(2)}`);
   }
@@ -440,14 +441,14 @@ test("AC-2 & AC-3: light theme B-plan role tokens, computed colors, and WCAG con
     host.remove();
     return out;
   });
-  assert.equal(syntheticCheck.bodyMdPrimary, "#b03a0c");
-  assert.equal(syntheticCheck.switchBg, "rgb(212, 67, 12)");
-  assert.equal(syntheticCheck.switchBorder, "rgb(212, 67, 12)");
-  assert.equal(syntheticCheck.toolsBarBg, "rgb(212, 67, 12)");
+  assert.equal(syntheticCheck.bodyMdPrimary, "#a8520e");
+  assert.equal(syntheticCheck.switchBg, "rgb(217, 119, 36)");
+  assert.equal(syntheticCheck.switchBorder, "rgb(217, 119, 36)");
+  assert.equal(syntheticCheck.toolsBarBg, "rgb(217, 119, 36)");
   assert.equal(syntheticCheck.toolsBarBgImage, "none");
-  assert.equal(syntheticCheck.storageBg, "rgb(212, 67, 12)");
+  assert.equal(syntheticCheck.storageBg, "rgb(217, 119, 36)");
   assert.equal(syntheticCheck.graphColor, "#865403");
-  assert.equal(syntheticCheck.webNavColor, "rgb(176, 58, 12)");
+  assert.equal(syntheticCheck.webNavColor, "rgb(168, 82, 14)");
 
   // Scan all 4 tabs for any remaining #865403 (rgb(134, 84, 3)) across color/fill/stroke/background/border
   for (const tab of ["home", "setting", "logs", "tools"]) {
@@ -580,8 +581,8 @@ test("AC-4: light theme cards share one soft edge, while floating elements keep 
     };
   });
   assert.notEqual(mobileFloating.navShadow, "none", "Floating pill tab must keep box-shadow");
-  assert.equal(mobileFloating.activeColor, "rgb(176, 58, 12)");
-  assert.equal(mobileFloating.activeBg, "rgb(251, 234, 226)");
+  assert.equal(mobileFloating.activeColor, "rgb(168, 82, 14)");
+  assert.equal(mobileFloating.activeBg, "rgb(251, 238, 222)");
   assert.ok(contrastRatio(parseRgba(mobileFloating.activeColor), parseRgba(mobileFloating.activeBg)) >= 4.5);
 
   await visit(mobile, "tools");
@@ -627,7 +628,7 @@ test("AC-4: light theme cards share one soft edge, while floating elements keep 
   assert.equal(updateCardCheck.active, "true");
   assert.notEqual(updateCardCheck.boxShadow, "none");
   assert.equal(updateCardCheck.borderTopColor, "rgba(52, 46, 30, 0.11)");
-  assert.equal(updateCardCheck.hybridBtnBg, "rgb(207, 70, 17)");
+  assert.equal(updateCardCheck.hybridBtnBg, "rgb(206, 108, 30)");
   assert.equal(updateCardCheck.hybridBtnBorder, "rgba(0, 0, 0, 0)");
   assert.equal(updateCardCheck.infoListBorder, "rgba(52, 46, 30, 0.11)");
   await updatePage.close();

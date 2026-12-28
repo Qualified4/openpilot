@@ -243,18 +243,19 @@
 
 /* Selected segments look the same in every tab. */
 #logsTabs {
-  --segmented-control-item-radius: 10px;
+  --segmented-control-padding: var(--seg-pad);
+  --segmented-control-item-radius: var(--seg-key-radius);
   --segmented-control-selected-bg: var(--nordic-tint);
   --segmented-control-selected-fg: var(--nordic-accent);
   border-color: var(--nordic-card-border);
 }
 #pageSetting .setting-context__tabs.setting-context__tabs {
-  --segmented-control-item-radius: 10px;
+  --segmented-control-item-radius: var(--seg-key-radius);
   --segmented-control-selected-bg: var(--nordic-tint);
   border-bottom-color: var(--nordic-line);
   background: none;
 }
-#pageSetting .setting-context__tab.setting-context__tab { border-right-color: transparent; border-radius: 10px; }
+#pageSetting .setting-context__tab.setting-context__tab { border-right-color: transparent; border-radius: var(--seg-key-radius); }
 
 /* Section titles */
 .nordic-quick h2.nordic-quick__title, #pageHome .nordic-quick h2 {
