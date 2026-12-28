@@ -21,22 +21,26 @@ html[data-theme="light"] #pageLogs {
   --nordic-text: #f2efe8;
   --nordic-secondary: #b5b0a5;
   --nordic-muted: #9a958a;
-  --nordic-accent: #f0974a;
-  --nordic-tint: #f0974a24;
+  --nordic-accent: #f27a4b;
+  --nordic-tint: #f27a4b24;
+  /* Soft orange, used only by the active tab of the floating tab bar. */
+  --nordic-tab-ink: #f0974a;
+  --nordic-tab-mark: #eb8e3e;
+  --nordic-tab-tint: #f0974a2e;
   --nordic-card-border: #ffffff0f;
   --nordic-danger: #ff9aa5;
   --nordic-danger-tint: #43222a;
   --nordic-road-line: #f2efe855;
   --nordic-ok: #8fc7a0;
-  --nordic-fill: #ce6c1e;
-  --nordic-fill-pressed: #b35a14;
+  --nordic-fill: #cf4611;
+  --nordic-fill-pressed: #b33a0b;
   --nordic-fill-border: transparent;
-  --nordic-fill-face: linear-gradient(180deg, #ee9142, #d97a2a 30%, #d37425);
-  --nordic-fill-face-hover: linear-gradient(180deg, #e4873a, #cf7023 30%, #c8691f);
-  --nordic-fill-bevel: inset 0 1px 0 rgb(255 206 150 / 26%), inset 0 -1px 0 rgb(104 48 0 / 24%);
-  --nordic-fill-lift: 0 1px 2px rgb(0 0 0 / 45%), 0 6px 16px -5px rgb(235 142 62 / 36%);
+  --nordic-fill-face: linear-gradient(180deg, #da541d, #cf4611 32%, #c9420f 68%, #bb3a0a);
+  --nordic-fill-face-hover: linear-gradient(180deg, #d44d17, #ca430f 32%, #c03d0c 68%, #b03507);
+  --nordic-fill-bevel: inset 0 1px 0 rgb(255 158 112 / 24%), inset 0 -1px 0 rgb(96 24 0 / 26%);
+  --nordic-fill-lift: 0 1px 2px rgb(0 0 0 / 45%), 0 6px 16px -5px rgb(226 84 28 / 42%);
   --nordic-on-fill: #fff;
-  --nordic-mark: #eb8e3e;
+  --nordic-mark: #ea6231;
   --nordic-groove: #403d37;
   --nordic-card-shadow: 0 1px 2px #0006, 0 14px 28px -20px #000;
   --nordic-key: linear-gradient(#34322e, #272623);
@@ -144,7 +148,7 @@ nav.topbar .nav-btn.active::before {
 nav.topbar .nordic-wordmark { display: none; }
 
 /* Sliding indicator: one pill that glides to the active tab instead of each
-   tab painting its own highlight. Only its transform is animated. */
+   tab painting its own highlight. It is out of flow, so nothing else moves. */
 .tab-indicator {
   position: absolute;
   top: 0;
@@ -153,7 +157,7 @@ nav.topbar .nordic-wordmark { display: none; }
   border-radius: 10px;
   background: var(--nordic-tint);
   pointer-events: none;
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
 .tab-indicator[hidden] { display: none; }

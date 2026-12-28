@@ -23,15 +23,15 @@ function gapSvg(model, value, fraction, amber, caption) {
   const lamp = `cx="${right + 5}" cy="${ground - 26}" fill="#ff4a3a"`;
   const ticks = toScale ? Array.from({ length: Math.ceil(metres) - 1 }, (_, i) => `M${left + (i + 1) * metre} ${ground + 4}v8`).join("") : "";
   const label = Math.max(64, caption.length * 10 + 20);
-  return `<svg viewBox="0 18 640 158" role="img" aria-label="${caption}">
-    <path d="M0 ${ground}H640" stroke="var(--nordic-groove)"/>
+  return `<svg viewBox="0 18 640 164" role="img" aria-label="${caption}">
+    <path d="M-400 ${ground}H1040" stroke="var(--nordic-groove)"/>
     ${car("sonata-side", left - 150, 150, 50)}${car("lead-suv-side", right, 142.4, 52.2)}
     <circle ${lamp} r="13" opacity=".16"/><circle ${lamp} r="6" opacity=".4"/>
     <rect x="${left}" y="${ground - 62}" width="${gap}" height="62" fill="${amber}" opacity=".14"/>
     <path d="M${left} ${ground - 62}V${ground + 12}M${right} ${ground - 62}V${ground + 12}" stroke="${amber}" stroke-width="1.5" stroke-dasharray="3 3"/>
     <path d="M${left} ${ground + 12}H${right}${ticks}" stroke="${amber}" stroke-width="2" fill="none"/>
-    <rect x="${320 - label / 2}" y="${ground + 14}" width="${label}" height="26" rx="6" fill="var(--nordic-surface)" stroke="var(--nordic-key-line)"/>
-    <text x="320" y="${ground + 32}" text-anchor="middle" class="nordic-road__value">${caption}</text>
+    <g class="nordic-road__label"><rect x="${320 - label / 2}" y="${ground + 14}" width="${label}" height="26" rx="6" fill="var(--nordic-surface)" stroke="var(--nordic-key-line)"/>
+    <text x="320" y="${ground + 32}" text-anchor="middle" class="nordic-road__value">${caption}</text></g>
   </svg>`;
 }
 
@@ -43,33 +43,44 @@ function roadSvg(model, value, fraction, text, escape) {
   const caption = escape(model.label(value));
   let body;
   if (model.viz === "gap") return gapSvg(model, value, fraction, amber, caption);
+  // Cars, path and labels stay inside the 320 x 100 view box. Only the road runs
+  // past its sides, so a wider card shows more road and never crops a car.
   if (model.viz === "camera") {
-    const ahead = 125 + fraction * 138;
-    const mark = `<path d="M${ahead} 22v44" stroke="${amber}" stroke-width="2" stroke-dasharray="4 4"/>`;
-    body = `<rect y="8" width="320" height="72" rx="8" fill="${road}"/>
-      <path d="M14 20H306M14 68H306" stroke="${line}" stroke-width="2" stroke-dasharray="14 12"/>
-      ${topCar(46, 44)}${mark}
-      <path d="M74 94H${ahead - 28}M74 89v10M${ahead - 28} 89v10" stroke="${line}"/>
-      <text x="${(ahead + 46) / 2}" y="113" text-anchor="middle">${caption}</text>`;
+    // The camera stands still. The line where slowing ends moves away from it,
+    // so the band between them is the margin this setting controls.
+    const camera = 276;
+    const done = camera - 24 - fraction * 166;
+    body = `<rect x="-400" width="1120" height="64" fill="${road}"/>
+      <path d="M-400 8H720M-400 56H720" stroke="${line}" stroke-width="2" stroke-dasharray="14 12"/>
+      ${topCar(46, 32)}
+      <rect x="${done}" y="9" width="${camera - done}" height="46" fill="${amber}" opacity=".16"/>
+      <path d="M${done} 9V75" stroke="${amber}" stroke-width="2" stroke-dasharray="4 4"/>
+      <path d="M${camera} 3V75" stroke="var(--nordic-text)" stroke-width="2.5"/>
+      <circle cx="297" cy="32" r="14" fill="var(--nordic-surface)" stroke="var(--nordic-text)" stroke-width="2"/>
+      <path d="M289 28.5h3l1.8-2.5h6.4l1.8 2.5h3v10h-16z" fill="var(--nordic-text)"/>
+      <circle cx="297" cy="33" r="3.2" fill="${amber}" stroke="var(--nordic-surface)" stroke-width="1.4"/>
+      <path d="M${done + 2} 75H${camera - 2}M${done + 6} 71l-4 4 4 4M${camera - 6} 71l4 4-4 4" stroke="${amber}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="${(done + camera) / 2}" y="95" text-anchor="middle" class="nordic-road__value">${caption}</text>`;
   } else if (model.viz === "lane") {
-    const y = x => 58 + 21 * Math.exp(-fraction * 9 * (x - 42) / 260);
-    const path = Array.from({ length: 27 }, (_, i) => `${i ? "L" : "M"}${42 + 10 * i} ${y(42 + 10 * i).toFixed(1)}`).join("");
-    body = `<rect y="6" width="320" height="106" rx="8" fill="${road}"/>
-      <path d="M14 22H306M14 96H306" stroke="${line}" stroke-width="2"/>
-      <path d="M14 58H306" stroke="${line}" stroke-dasharray="3 9"/>
-      <path d="${path}" fill="none" stroke="${amber}" stroke-width="3"/>
-      ${topCar(48, y(48), -fraction * 27)}${topCar(282, y(282), 0, .35)}`;
+    const y = x => 50 + 16 * Math.exp(-fraction * 9 * (x - 42) / 260);
+    const path = Array.from({ length: 25 }, (_, i) => `${i ? "L" : "M"}${42 + 10 * i} ${y(42 + 10 * i).toFixed(1)}`).join("");
+    body = `<rect x="-400" width="1120" height="100" fill="${road}"/>
+      <path d="M-400 9H720M-400 91H720" stroke="${line}" stroke-width="2"/>
+      <path d="M-400 50H720" stroke="${line}" stroke-dasharray="3 9"/>
+      <path d="${path}" fill="none" stroke="${amber}" stroke-width="3" stroke-linecap="round"/>
+      ${topCar(48, y(48), -fraction * 21)}${topCar(282, y(282), 0, .35)}`;
   } else {
     const depth = model.viz === "early" ? (0.35 - fraction) * 30 : fraction * 19;
-    const track = "M-40 92C140 92 216 80 345 -8";
-    const path = `M-40 92C140 92 216 ${80 + depth} 345 -8`;
-    body = `<path d="${track}" stroke="${line}" stroke-width="48" fill="none"/>
-      <path d="${track}" stroke="${road}" stroke-width="44" fill="none"/>
+    const track = "M-400 72H70C160 72 232 64 300 36L980 -244";
+    const path = `M50 72H70C160 72 232 ${64 + depth} 300 36`;
+    body = `<path d="${track}" stroke="${line}" stroke-width="42" fill="none"/>
+      <path d="${track}" stroke="${road}" stroke-width="38" fill="none"/>
       <path d="${track}" stroke="${line}" stroke-dasharray="3 9" fill="none"/>
-      <path d="${path}" stroke="${amber}" stroke-width="3" ${model.viz === "speed" ? `stroke-dasharray="3 ${5 + fraction * 13}" stroke-linecap="round"` : ""} fill="none"/>
-      ${topCar(50, 91, -2)}`;
+      <path d="${path}" stroke="${amber}" stroke-width="3" stroke-linecap="round" ${model.viz === "speed" ? `stroke-dasharray="3 ${5 + fraction * 13}"` : ""} fill="none"/>
+      <circle cx="300" cy="36" r="4" fill="${amber}"/>
+      ${topCar(50, 72)}`;
   }
-  return `<svg viewBox="0 0 320 118" preserveAspectRatio="xMidYMid slice" role="img" aria-label="${escape(text("nordic_preview", "Illustrative setting preview"))}">${body}</svg>`;
+  return `<svg viewBox="0 0 320 100" role="img" aria-label="${escape(text("nordic_preview", "Illustrative setting preview"))}">${body}</svg>`;
 }
 
 export function createNordicTuner({ document, def, model, title, text, escape, initial, commit, invalid }) {

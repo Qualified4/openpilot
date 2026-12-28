@@ -107,7 +107,7 @@ test("tab motion is short, eased and limited to transform and opacity", () => {
   const keyframes = css.slice(css.indexOf("@keyframes nordicTabEnter {") + 27, css.indexOf("#pageLogs .logs-panel { overflow-x: clip; }"));
   assert.deepEqual([...new Set(keyframes.match(/[a-z-]+(?=: )/g))].sort(), ["opacity", "transform"]);
   const indicator = css.slice(css.indexOf(".tab-indicator {"), css.indexOf(".tab-indicator[hidden]"));
-  assert.match(indicator, /transition: transform 180ms cubic-bezier\(0\.22, 1, 0\.36, 1\);/);
+  assert.match(indicator, /transition: transform 220ms cubic-bezier\(0\.22, 1, 0\.36, 1\), width 220ms cubic-bezier\(0\.22, 1, 0\.36, 1\);/);
 
   // Page tabs and the settings list ↔ detail slide both stay within 180 ms.
   assert.match(navigation, /window\.CarrotTabMotion\?\.enter\(PAGE_ELEMENTS\[page\], transition\);/);

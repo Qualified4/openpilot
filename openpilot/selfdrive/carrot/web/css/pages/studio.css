@@ -34,7 +34,7 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-update-actions > .btn:not(#btnGitForceSync), .btn--filled, .hybrid-primary.btn,
   .c-state-surface__action--primary, .setting-toolbar-action--primary):active:not(:disabled) {
   background: var(--nordic-fill-pressed);
-  box-shadow: inset 0 2px 4px rgb(84 40 0 / 32%);
+  box-shadow: inset 0 2px 4px rgb(80 20 0 / 34%);
   transform: translateY(1px);
 }
 .studio-key.btn:disabled { color: var(--nordic-muted); opacity: .5; }
@@ -55,10 +55,32 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 #logsTabs [aria-selected="true"],
 #pageSetting #settingScreenItems .setting-context__tab.setting-context__tab[aria-selected="true"],
 #pageSetting #foldCategories button[aria-pressed="true"] {
-  background: var(--nordic-key);
-  box-shadow: 0 0 0 1px var(--nordic-key-line), 0 1px 3px rgb(0 0 0 / 16%);
+  background: var(--seg-face, var(--nordic-key));
+  box-shadow: var(--seg-lift, 0 0 0 1px var(--nordic-key-line), 0 1px 3px rgb(0 0 0 / 16%));
   color: var(--nordic-text);
   font-weight: 700;
+}
+/* One key per track that glides to the chosen segment. tab_motion.js measures
+   it; until then the segment paints the same key itself. */
+.has-seg-thumb { --seg-face: none; --seg-lift: none; position: relative; isolation: isolate; }
+.has-seg-thumb::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: 0;
+  width: var(--seg-thumb-w);
+  height: var(--seg-thumb-h);
+  border-radius: var(--seg-key-radius);
+  background: var(--nordic-key);
+  box-shadow: 0 0 0 1px var(--nordic-key-line), 0 1px 3px rgb(0 0 0 / 16%);
+  transform: translate3d(var(--seg-thumb-x), var(--seg-thumb-y), 0);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+.has-seg-thumb.is-seg-still::before { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .has-seg-thumb::before { transition: none; }
 }
 
 /* The four main screens draw cards with one soft edge. */
@@ -195,8 +217,8 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 #foldDistance .nordic-tuner { padding-top: 4px; }
 .nordic-road { overflow: hidden; border: 1px solid var(--nordic-card-border); border-radius: 12px; background: var(--nordic-well); }
 .nordic-road--gap { background: var(--nordic-stage); }
-.nordic-road.nordic-road--top svg { height: clamp(116px, 27vw, 184px); }
-.nordic-road svg { display: block; width: 100%; height: auto; max-height: 216px; }
+/* The whole drawing always fits; only the road spills to the sides of the card. */
+.nordic-road svg { display: block; overflow: visible; width: 100%; height: auto; max-height: 216px; }
 .nordic-road text { fill: var(--nordic-secondary); font: 600 12px Pretendard, system-ui, sans-serif; }
 .nordic-road .nordic-road__value { fill: var(--nordic-text); font-size: 15px; font-weight: 700; }
 .nordic-ruler {
@@ -264,7 +286,7 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 #pageSetting .setting-screen-items--detail .setting-title-row .setting-risk-badge { flex: none; }
 #pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments.setting-segments { gap: 2px; padding: var(--seg-pad); border: 1px solid var(--nordic-well-line); border-radius: var(--seg-radius); background: var(--nordic-well); }
 #pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments .setting-segment { min-width: 56px; min-height: 44px; border: 0; border-radius: var(--seg-key-radius); background: none; color: var(--nordic-secondary); }
-#pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments .setting-segment.is-active { background: var(--nordic-key); box-shadow: 0 0 0 1px var(--nordic-key-line), 0 1px 3px rgb(0 0 0 / 16%); color: var(--nordic-text); font-weight: 700; }
+#pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments .setting-segment.is-active { background: var(--seg-face, var(--nordic-key)); box-shadow: var(--seg-lift, 0 0 0 1px var(--nordic-key-line), 0 1px 3px rgb(0 0 0 / 16%)); color: var(--nordic-text); font-weight: 700; }
 .setting-place { margin: 2px 0 0; color: var(--nordic-secondary); font-size: 14px; line-height: 1.4; }
 #pageSetting .setting-screen-items--detail .setting .setting-protection-notice { margin: 8px 0 0; padding: 0; border: 0; background: none; color: var(--nordic-secondary); font-size: 13px; font-weight: 500; line-height: 1.5; }
 #pageSetting .setting-screen-items--detail .setting .nordic-tuner { padding-top: 14px; }
@@ -401,7 +423,8 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
   .nordic-lcd > * { height: 68px; padding-block: 4px; }
   .nordic-lcd strong, .nordic-lcd input { font-size: 44px; }
   .nordic-adjust .studio-key { width: 60px; height: 60px; }
-  .nordic-road--gap svg { min-width: 420px; margin-left: 50%; transform: translateX(-50%); }
+  .nordic-road--gap { padding-block: 4px 10px; }
+  .nordic-road__label { transform: scale(1.6); transform-box: fill-box; transform-origin: top; }
   .studio-seg span { min-width: 40px; padding: 0 7px; }
 }
 @media (min-width: 850px) {

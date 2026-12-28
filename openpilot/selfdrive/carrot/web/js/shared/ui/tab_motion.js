@@ -135,7 +135,75 @@
     sync();
   }
 
+  const SEGMENT_TRACKS = ".studio-seg, #logsTabs, .setting-segments, #foldCategories, #settingScreenItems .setting-context__tabs";
+  const SEGMENT_CHOSEN = '[aria-selected="true"], [aria-pressed="true"], input:checked + span';
+
+  // Puts the track's key under the chosen segment. It slides only when the
+  // choice changed; a resize or a first layout places it at once.
+  function syncSegmentThumb(track, slide) {
+    const chosen = track.querySelector(SEGMENT_CHOSEN);
+    const rect = chosen?.getBoundingClientRect();
+    if (!rect?.width) {
+      track.classList.remove("has-seg-thumb");
+      return;
+    }
+    const origin = track.getBoundingClientRect();
+    const next = {
+      x: rect.left - origin.left - track.clientLeft + track.scrollLeft,
+      y: rect.top - origin.top - track.clientTop + track.scrollTop,
+      w: rect.width,
+      h: rect.height,
+    };
+    const shown = track.classList.contains("has-seg-thumb");
+    const moved = Object.entries(next).filter(([key, value]) => track.style.getPropertyValue(`--seg-thumb-${key}`) !== `${value}px`);
+    if (shown && !moved.length) return;
+    const still = !shown || !slide;
+    if (still) track.classList.add("is-seg-still");
+    for (const [key, value] of moved) track.style.setProperty(`--seg-thumb-${key}`, `${value}px`);
+    track.classList.add("has-seg-thumb");
+    if (still) {
+      void track.offsetWidth;
+      track.classList.remove("is-seg-still");
+    }
+  }
+
+  function installSegmentThumbs(doc) {
+    if (!doc?.body || !root.ResizeObserver) return;
+    const resize = new root.ResizeObserver(entries => {
+      for (const track of new Set(entries.map(({ target }) => target.closest(SEGMENT_TRACKS)))) {
+        if (track) syncSegmentThumb(track, false);
+      }
+    });
+    function follow(track, slide) {
+      syncSegmentThumb(track, slide);
+      resize.observe(track);
+      for (const child of track.children) resize.observe(child);
+    }
+    const changes = new MutationObserver(records => {
+      const tracks = new Set();
+      for (const { target, type, addedNodes } of records) {
+        const track = target.closest(SEGMENT_TRACKS);
+        if (track) tracks.add(track);
+        else if (type === "childList") for (const node of addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (node.matches(SEGMENT_TRACKS)) tracks.add(node);
+          for (const inner of node.querySelectorAll(SEGMENT_TRACKS)) tracks.add(inner);
+        }
+      }
+      for (const track of tracks) follow(track, true);
+    });
+    for (const page of doc.querySelectorAll("#pageSetting, #pageLogs, #pageTools")) {
+      changes.observe(page, { subtree: true, childList: true, attributeFilter: ["aria-selected", "aria-pressed"] });
+    }
+    // Radios change without touching an attribute.
+    const radios = () => { for (const track of doc.querySelectorAll(".studio-seg")) follow(track, true); };
+    doc.addEventListener("change", ({ target }) => { if (target.closest?.(".studio-seg")) radios(); });
+    new MutationObserver(radios).observe(doc.documentElement, { attributeFilter: ["data-theme-mode"] });
+    for (const track of doc.querySelectorAll(SEGMENT_TRACKS)) follow(track, false);
+  }
+
   installFloatingTabs(root.document);
+  installSegmentThumbs(root.document);
 
   root.CarrotTabMotion = Object.freeze({
     DURATION_MS, OFFSET_PX, EASING, direction, enter, cancel, syncIndicator, prefersReducedMotion,
