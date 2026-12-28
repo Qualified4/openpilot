@@ -249,20 +249,6 @@ function notifyToast(message, tone = "info", duration = 1800) {
   }
 }
 
-export function isToolsPageActive(doc = globalThis.document) {
-  const pageTools = doc?.getElementById?.("pageTools");
-  if (pageTools) {
-    return !pageTools.hidden && pageTools.style?.display !== "none";
-  }
-  try {
-    // eslint-disable-next-line no-undef
-    if (typeof CURRENT_PAGE !== "undefined") return CURRENT_PAGE === "tools";
-  } catch {
-    // ignore
-  }
-  return false;
-}
-
 export async function sendFaceDemoAction(action, { fetchImpl = globalThis.fetch } = {}) {
   if (typeof fetchImpl !== "function") {
     throw new Error("fetch unavailable");
@@ -301,7 +287,7 @@ function escapeHtml(text) {
     .replaceAll('"', "&quot;");
 }
 
-function renderCardMarkup() {
+function renderPanelMarkup() {
   const groupsHtml = FACE_DEMO_CATEGORIES.map(
     (category) => `
       <div class="mici-face-demo__group" data-demo-group="${escapeHtml(category.id)}">
@@ -318,14 +304,6 @@ function renderCardMarkup() {
   ).join("");
 
   return `
-    <h3 class="mici-face-demo__head">
-      <button id="btnMiciFaceDemoToggle" type="button" class="mici-face-demo__toggle tool-row" aria-expanded="false" aria-controls="miciFaceDemoBody">
-        <span class="tool-row__badge tool-row__badge--face" aria-hidden="true"></span>
-        <span id="miciFaceDemoTitle" class="tool-row__label">캐빈 시연</span>
-        <span class="ui-chevron" aria-hidden="true"></span>
-      </button>
-    </h3>
-    <div id="miciFaceDemoBody" class="mici-face-demo__body" hidden>
     <div class="mici-face-demo__intro">
       <p class="mici-face-demo__subtitle">오프로드 상태에서 기기(mici) 화면에 표정을 즉시 재생합니다</p>
       <button id="btnMiciFaceDemoStop" type="button" class="mici-face-demo__stop" data-face-demo-action="stop">시연 종료</button>
@@ -333,31 +311,28 @@ function renderCardMarkup() {
     <p id="miciFaceDemoOnroadNotice" class="mici-face-demo__notice" role="status" hidden>주행 중(온로드)에는 안전을 위해 시연 모드가 비활성화됩니다.</p>
     <div class="mici-face-demo__groups">${groupsHtml}</div>
     <output id="miciFaceDemoStatus" class="mici-face-demo__status" role="status" aria-live="polite">대기 중</output>
-    </div>
   `;
 }
 
-/** While the card is locked by driving, how often it looks whether the car is offroad again. */
+/** While the panel is locked by driving, how often it looks whether the car is offroad again. */
 const ONROAD_RECHECK_MS = 3000;
 
 export function mountFaceDemo(root, options = {}) {
   if (!root) return null;
   const doc = options.document || root.ownerDocument || globalThis.document;
-  const win = options.window || doc?.defaultView || globalThis.window;
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const bulkGetImpl = options.bulkGetImpl || (() => globalThis.bulkGet?.(["IsOnroad"]));
   const setTimer = options.setTimeoutImpl || globalThis.setTimeout.bind(globalThis);
   const clearTimer = options.clearTimeoutImpl || globalThis.clearTimeout.bind(globalThis);
 
-  root.innerHTML = renderCardMarkup();
+  root.innerHTML = renderPanelMarkup();
 
   const noticeEl = root.querySelector("#miciFaceDemoOnroadNotice");
   const statusEl = root.querySelector("#miciFaceDemoStatus");
-  const toggleBtn = root.querySelector("#btnMiciFaceDemoToggle");
-  const bodyEl = root.querySelector("#miciFaceDemoBody");
   const stopBtn = root.querySelector("#btnMiciFaceDemoStop");
   const chips = Array.from(root.querySelectorAll(".mici-face-demo__chip"));
 
+  let open = false;
   let onroad = false;
   let activeAction = "";
   let inFlight = false;
@@ -384,13 +359,13 @@ export function mountFaceDemo(root, options = {}) {
     }
   }
 
-  /** One pending look at a time, only while the locked card is open in front of the user. */
+  /** One pending look at a time, only while the locked panel is open in front of the user. */
   function scheduleRecheck() {
     if (recheckTimer !== null) {
       clearTimer(recheckTimer);
       recheckTimer = null;
     }
-    if (!onroad || bodyEl.hidden || doc?.hidden || !isToolsPageActive(doc)) return;
+    if (!onroad || !open || doc?.hidden) return;
     recheckTimer = setTimer(() => {
       recheckTimer = null;
       // An unreadable state unlocks: the server still refuses every command while driving.
@@ -414,12 +389,6 @@ export function mountFaceDemo(root, options = {}) {
       setStatus("오프로드 대기 중");
     }
     scheduleRecheck();
-  }
-
-  function setExpanded(expanded) {
-    root.classList.toggle("is-open", expanded);
-    bodyEl.hidden = !expanded;
-    toggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
   }
 
   async function readOnroad() {
@@ -493,11 +462,11 @@ export function mountFaceDemo(root, options = {}) {
     }
   }
 
-  toggleBtn.addEventListener("click", () => {
-    setExpanded(bodyEl.hidden);
-    if (bodyEl.hidden) scheduleRecheck();
-    else refreshOnroad();
-  });
+  function setOpen(next) {
+    open = next;
+    if (open) refreshOnroad();
+    else scheduleRecheck();
+  }
 
   root.addEventListener("click", (event) => {
     const button = event.target?.closest?.("[data-face-demo-action]");
@@ -505,24 +474,14 @@ export function mountFaceDemo(root, options = {}) {
     trigger(button.dataset.faceDemoAction);
   });
 
-  const handlePageOrVisibility = () => {
-    if (isToolsPageActive(doc) || onroad) {
-      refreshOnroad();
-    }
-  };
-
-  if (win && typeof win.addEventListener === "function") {
-    win.addEventListener("carrot:pagechange", handlePageOrVisibility);
-  }
   if (doc && typeof doc.addEventListener === "function") {
     doc.addEventListener("visibilitychange", () => {
-      if (!doc.hidden) handlePageOrVisibility();
+      if (open && !doc.hidden) refreshOnroad();
     });
   }
 
-  refreshOnroad();
-
   return {
+    setOpen,
     refreshOnroad,
     setOnroadState,
     trigger,
@@ -531,17 +490,29 @@ export function mountFaceDemo(root, options = {}) {
   };
 }
 
-function autoMount() {
-  const root = document.getElementById("miciFaceDemoCard");
-  if (!root || root.dataset.faceDemoMounted === "1") return;
-  root.dataset.faceDemoMounted = "1";
-  mountFaceDemo(root);
+let panel = null;
+
+/** Opens the demo in the shared dialog. The panel outlives it, so a playing chip is still lit on reopening. */
+export function openFaceDemoDialog() {
+  if (!panel) {
+    const root = document.createElement("section");
+    root.className = "mici-face-demo";
+    panel = { root, demo: mountFaceDemo(root) };
+  }
+  const { root, demo } = panel;
+  const closed = globalThis.openAppDialog({
+    mode: "choice",
+    title: globalThis.getUIText?.("fold_demo", "Cavin demo") ?? "Cavin demo",
+    showCancel: false,
+    dismissToBackground: true,
+    variant: "face-demo",
+  });
+  document.getElementById("appDialogBody").replaceChildren(root);
+  demo.setOpen(true);
+  return closed.finally(() => {
+    // A quick reopen moves the panel into the next dialog before this one settles.
+    if (!root.isConnected || document.getElementById("appDialog").hidden) demo.setOpen(false);
+  });
 }
 
-if (typeof document !== "undefined") {
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", autoMount, { once: true });
-  } else {
-    autoMount();
-  }
-}
+globalThis.openFaceDemoDialog = openFaceDemoDialog;

@@ -342,10 +342,6 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
   background: linear-gradient(to top, var(--nordic-mark) var(--load), var(--nordic-groove) 0);
   mask: repeating-linear-gradient(to top, #000 0 calc(10% - 3px), transparent 0 10%);
 }
-#pageTools #miciFaceDemoCard { grid-column: 1 / -1; padding: 0; }
-#miciFaceDemoCard { scroll-margin-top: 84px; }
-#miciFaceDemoCard button { font-family: inherit; }
-#pageTools #miciFaceDemoCard:not(.is-open) { display: none; }
 
 #deviceUpdateState { order: -1; min-height: 1lh; margin: 0; overflow: hidden; color: var(--nordic-text); font-size: 19px; font-weight: 700; letter-spacing: -.025em; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
 #updateCard > .bento-title { order: -2; margin-bottom: 6px; }
@@ -375,7 +371,6 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 #pageTools .model-library__summary p { color: var(--nordic-secondary); font-size: 13px; line-height: 1.45; }
 #pageTools #externalModelLibrary > .btn { min-height: 44px; border: 1px solid var(--nordic-key-line); border-radius: 12px; background: var(--nordic-key); box-shadow: var(--nordic-key-shadow); white-space: nowrap; }
 #pageTools .studio-bento .tool-row.tool-row { padding-inline: 0; }
-#pageTools .studio-bento #miciFaceDemoCard .tool-row { padding-inline: 16px; }
 #pageTools .bento-links .tool-row.tool-row, #pageTools .bento-model .tool-row.tool-row { flex: 1 0 auto; min-height: 56px; }
 #pageTools :is(.bento-links, .bento-model, .bento-manage__grid) > :is(.tool-row, .tools-group.tools-group)::before { content: none; }
 #pageTools .bento-links > .tool-row + .tool-row, #pageTools .bento-model > .model-library:not([hidden]) + .tool-row { border-top: 1px solid var(--nordic-line); }

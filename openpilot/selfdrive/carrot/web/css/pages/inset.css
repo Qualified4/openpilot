@@ -90,7 +90,6 @@
 .tool-row__badge--video { --icon: var(--fold-video); }
 .tool-row__badge--save { --icon: var(--fold-update); }
 .tool-row__badge--terminal { --icon: var(--fold-terminal); }
-.tool-row__badge--face { --icon: var(--fold-face); }
 [aria-expanded="true"] > .tool-row__badge { background: var(--nordic-tint); color: var(--nordic-accent); }
 
 .ui-chevron {
@@ -191,7 +190,6 @@
 [aria-checked="true"] > .tool-switch { background: var(--nordic-mark, var(--nordic-accent)); }
 [aria-checked="true"] > .tool-switch::after { transform: translateX(22px); }
 #pageTools .v2-card :is(.nordic-update-actions, .model-library) .btn { border-radius: 22px; }
-#miciFaceDemoCard .mici-face-demo__head { margin: 0; }
 
 :is(#pageHome, #pageTools) .fold-hardware { background: radial-gradient(ellipse at 79% 16%, #a8afb73d, transparent 50%), var(--nordic-surface); }
 #pageTools .fold-demo.btn, #pageHome .fold-demo.btn { background: var(--nordic-raised); border-color: transparent; border-radius: 22px; }
@@ -217,7 +215,6 @@
   background: var(--nordic-raised);
 }
 
-#miciFaceDemoCard { grid-column: 1 / -1; }
 @media (max-width: 480px) {
   #homeUpdateDetail { right: -4px; }
 }

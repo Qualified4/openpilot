@@ -18,10 +18,12 @@ export const APP_DIALOG_VARIANT_CLASSES = Object.freeze([
   "app-dialog--progress",
   "app-dialog--titleless",
   "app-dialog--tools-device-info",
+  "app-dialog--face-demo",
 ]);
 
 const APP_DIALOG_VARIANT_BY_NAME = Object.freeze({
   "tools-device-info": "app-dialog--tools-device-info",
+  "face-demo": "app-dialog--face-demo",
 });
 
 const MODAL_SURFACE_IDS = Object.freeze([

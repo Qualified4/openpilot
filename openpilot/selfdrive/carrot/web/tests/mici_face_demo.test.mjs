@@ -5,7 +5,6 @@ import {
   FACE_DEMO_ACTIONS,
   FACE_DEMO_CATEGORIES,
   FACE_DEMO_ENDPOINT,
-  isToolsPageActive,
   mountFaceDemo,
   sendFaceDemoAction,
 } from "../src/features/tools/mici_face_demo.js";
@@ -41,8 +40,8 @@ test("the device plays exactly the actions that have buttons, and the server let
   for (const action of ["stop", ...FACE_DEMO_ACTIONS]) assert.match(action, /^[a-z0-9_]{1,32}$/);
 });
 
-/** Just enough DOM for the card: ids, attributes, classes and click handlers. */
-function fakeCard() {
+/** Just enough DOM for the panel: ids, attributes, classes and click handlers. */
+function fakePanel() {
   const element = (extra = {}) => {
     const attributes = {};
     const classes = new Set();
@@ -62,8 +61,6 @@ function fakeCard() {
     };
   };
   const nodes = {
-    "#btnMiciFaceDemoToggle": element(),
-    "#miciFaceDemoBody": element({ hidden: true }),
     "#btnMiciFaceDemoStop": element(),
     "#miciFaceDemoOnroadNotice": element(),
     "#miciFaceDemoStatus": element(),
@@ -73,25 +70,8 @@ function fakeCard() {
     querySelector: (selector) => nodes[selector],
     querySelectorAll: () => chips,
   });
-  return { root, chips, notice: nodes["#miciFaceDemoOnroadNotice"], toggle: nodes["#btnMiciFaceDemoToggle"], body: nodes["#miciFaceDemoBody"] };
+  return { root, chips, notice: nodes["#miciFaceDemoOnroadNotice"] };
 }
-
-test("the card starts folded and one tap on its header opens and closes it", () => {
-  const { root, toggle, body } = fakeCard();
-  mountFaceDemo(root, { document: {}, window: {}, bulkGetImpl: async () => ({ IsOnroad: "0" }) });
-  assert.match(root.innerHTML, /id="btnMiciFaceDemoToggle"[^>]*aria-expanded="false" aria-controls="miciFaceDemoBody"/);
-  assert.match(root.innerHTML, /id="miciFaceDemoBody"[^>]*hidden/);
-
-  toggle.click();
-  assert.equal(body.hidden, false);
-  assert.equal(toggle.getAttribute("aria-expanded"), "true");
-  assert.equal(root.classList.contains("is-open"), true);
-
-  toggle.click();
-  assert.equal(body.hidden, true);
-  assert.equal(toggle.getAttribute("aria-expanded"), "false");
-  assert.equal(root.classList.contains("is-open"), false);
-});
 
 /** Timers that run only when the test says so. */
 function fakeTimers() {
@@ -109,89 +89,74 @@ function fakeTimers() {
   };
 }
 
-const toolsPage = () => {
-  const page = { hidden: false, style: {} };
-  return { page, hidden: false, getElementById: (id) => (id === "pageTools" ? page : null) };
-};
 const refuse = async () => ({ ok: false, status: 409, json: async () => ({ ok: false, error: "onroad" }) });
 
-test("an open card unlocks by itself once the car is offroad after a 409", async () => {
-  const { root, chips, notice, toggle } = fakeCard();
+test("an open panel unlocks by itself once the car is offroad after a 409", async () => {
+  const { root, chips, notice } = fakePanel();
   const timers = fakeTimers();
   let isOnroad = "0";
-  const card = mountFaceDemo(root, {
-    ...timers, document: toolsPage(), window: {}, fetchImpl: refuse,
+  const panel = mountFaceDemo(root, {
+    ...timers, document: { hidden: false }, fetchImpl: refuse,
     bulkGetImpl: async () => ({ IsOnroad: isOnroad }),
   });
-  toggle.click();
-  await card.refreshOnroad();
+  panel.setOpen(true);
+  await panel.refreshOnroad();
   assert.equal(timers.pending.size, 0, "nothing to look for while offroad");
 
   isOnroad = "1";
-  await card.trigger("tap_wink");
-  assert.equal(card.isOnroad(), true);
+  await panel.trigger("tap_wink");
+  assert.equal(panel.isOnroad(), true);
   assert.ok(chips.every((chip) => chip.disabled));
   assert.deepEqual([...timers.pending.values()].map(({ ms }) => ms), [3000]);
 
   await timers.fire();
-  assert.equal(card.isOnroad(), true, "still driving");
+  assert.equal(panel.isOnroad(), true, "still driving");
   assert.equal(timers.pending.size, 1, "exactly one look pending");
 
   isOnroad = "0";
   await timers.fire();
-  assert.equal(card.isOnroad(), false);
+  assert.equal(panel.isOnroad(), false);
   assert.equal(notice.hidden, true);
   assert.ok(chips.every((chip) => !chip.disabled));
   assert.equal(timers.pending.size, 0);
 });
 
-test("a card that cannot read the drive state unlocks after the cooldown and the server decides again", async () => {
-  const { root, chips, toggle } = fakeCard();
+test("a panel that cannot read the drive state unlocks after the cooldown and the server decides again", async () => {
+  const { root, chips } = fakePanel();
   const timers = fakeTimers();
-  const card = mountFaceDemo(root, {
-    ...timers, document: toolsPage(), window: {}, fetchImpl: refuse,
+  const panel = mountFaceDemo(root, {
+    ...timers, document: { hidden: false }, fetchImpl: refuse,
     bulkGetImpl: async () => { throw new Error("offline"); },
   });
-  toggle.click();
-  await card.trigger("tap_wink");
-  await card.refreshOnroad();
-  assert.equal(card.isOnroad(), true, "an ordinary refresh keeps the lock");
+  panel.setOpen(true);
+  await panel.trigger("tap_wink");
+  await panel.refreshOnroad();
+  assert.equal(panel.isOnroad(), true, "an ordinary refresh keeps the lock");
   await timers.fire();
   assert.ok(chips.every((chip) => !chip.disabled));
-  await card.trigger("tap_wink");
-  assert.equal(card.isOnroad(), true, "refused again while driving");
+  await panel.trigger("tap_wink");
+  assert.equal(panel.isOnroad(), true, "refused again while driving");
 });
 
-test("a folded or hidden card does not keep polling", async () => {
-  const { root, toggle } = fakeCard();
+test("a closed panel or a hidden page does not keep polling", async () => {
+  const { root } = fakePanel();
   const timers = fakeTimers();
-  const doc = toolsPage();
-  const card = mountFaceDemo(root, {
-    ...timers, document: doc, window: {}, fetchImpl: refuse, bulkGetImpl: async () => ({ IsOnroad: "1" }),
+  const doc = { hidden: false };
+  const panel = mountFaceDemo(root, {
+    ...timers, document: doc, fetchImpl: refuse, bulkGetImpl: async () => ({ IsOnroad: "1" }),
   });
-  await card.refreshOnroad();
-  assert.equal(timers.pending.size, 0, "folded");
-  toggle.click();
-  await card.refreshOnroad();
+  await panel.refreshOnroad();
+  assert.equal(timers.pending.size, 0, "closed");
+  panel.setOpen(true);
+  await panel.refreshOnroad();
   assert.equal(timers.pending.size, 1);
-  toggle.click();
-  assert.equal(timers.pending.size, 0, "folded again");
-  toggle.click();
-  await card.refreshOnroad();
-  doc.page.hidden = true;
+  panel.setOpen(false);
+  assert.equal(timers.pending.size, 0, "closed again");
+  panel.setOpen(true);
+  await panel.refreshOnroad();
+  doc.hidden = true;
   await timers.fire();
-  assert.equal(timers.pending.size, 0, "another page");
-});
-
-test("isToolsPageActive inspects #pageTools visibility without relying on globalThis.CURRENT_PAGE", () => {
-  const hiddenDoc = {
-    getElementById: (id) => (id === "pageTools" ? { hidden: true, style: { display: "none" } } : null),
-  };
-  const visibleDoc = {
-    getElementById: (id) => (id === "pageTools" ? { hidden: false, style: { display: "block" } } : null),
-  };
-  assert.equal(isToolsPageActive(hiddenDoc), false);
-  assert.equal(isToolsPageActive(visibleDoc), true);
+  assert.equal(timers.pending.size, 0, "hidden");
 });
 
 test("sendFaceDemoAction posts JSON to /api/mici_face_demo and returns ok", async () => {

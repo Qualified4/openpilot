@@ -1,21 +1,29 @@
-/* Robot Face Demo card inside #pageTools (.studio-bento).
-   Strictly uses the shared theme tokens and suppresses focus outlines. */
-#miciFaceDemoCard {
-  grid-column: 1 / -1;
-  min-width: 0;
+/* Robot face demo inside the shared dialog. The intro and the status stay in
+   place while the chip groups scroll. Shared theme tokens only, no focus rings. */
+.app-dialog--face-demo {
+  --dialog-sheet-width: 760px;
 }
 
-.mici-face-demo__head {
-  margin: 0;
+.app-dialog--face-demo .app-dialog__body {
+  display: flex;
+  overflow: hidden;
+  white-space: normal;
 }
 
-.mici-face-demo__body {
-  min-width: 0;
-  padding: 4px 16px 16px;
-}
-
-.mici-face-demo__body[hidden] {
+.app-dialog--face-demo .app-dialog__actions {
   display: none;
+}
+
+.mici-face-demo {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.mici-face-demo button {
+  font-family: inherit;
 }
 
 .mici-face-demo__intro {
@@ -82,10 +90,15 @@
 
 .mici-face-demo__groups {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  flex: 0 1 auto;
   gap: 12px;
-  margin-top: 16px;
+  margin-top: 12px;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 14px;
 }
 
 .mici-face-demo__group {
@@ -162,12 +175,29 @@
 
 .mici-face-demo__status {
   display: block;
-  margin-top: 16px;
+  margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid var(--nordic-line);
   color: var(--nordic-secondary);
   font-size: 13px;
   line-height: 1.4;
+}
+
+/* Narrow phones: a sheet that rises from the bottom edge. */
+@media (max-width: 640px) and (aspect-ratio < 13/10) {
+  html:not([data-kb-open="1"]) body[data-page] .app-dialog.app-dialog--face-demo {
+    align-items: flex-end;
+    padding-inline: 0;
+    padding-bottom: 0;
+  }
+
+  .app-dialog--face-demo .app-dialog__sheet {
+    width: 100%;
+    padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+    border-width: 1px 0 0;
+    border-radius: var(--inset-radius) var(--inset-radius) 0 0;
+    transform: translateY(24px);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

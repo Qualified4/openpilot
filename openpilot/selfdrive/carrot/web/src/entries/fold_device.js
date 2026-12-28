@@ -14,12 +14,7 @@ export function mountDeviceSummary(onError) {
     const target = openTools("btnToolsNotifications");
     if (wasTools || target?.getAttribute("aria-expanded") !== "true") target?.click();
   });
-  each(".fold-demo", button => button.onclick = () => {
-    if (CURRENT_PAGE !== "tools") showPage("tools", true);
-    const toggle = document.getElementById("btnMiciFaceDemoToggle");
-    if (toggle?.getAttribute("aria-expanded") !== "true") toggle?.click();
-    document.getElementById("miciFaceDemoCard").scrollIntoView({ block: "start" });
-  });
+  each(".fold-demo", button => button.onclick = () => window.openFaceDemoDialog());
   each(".fold-model, .fold-egpu", button => button.onclick = async () => {
     if (CURRENT_PAGE !== "tools") showPage("tools", true);
     if (!document.getElementById("btnChangeModel")) await window.CarrotEgpuModel.refresh();

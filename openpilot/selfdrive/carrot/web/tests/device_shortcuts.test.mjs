@@ -11,7 +11,7 @@ test("the device page shows every section and control exactly once", () => {
   assert.deepEqual([...keys.matchAll(/<button [^>]*id="([^"]+)"/g)].map(m => m[1]),
     ["btnTerminal", "nordicDeviceSettings", "btnToolsWebSettings", "btnReboot"]);
   for (const id of ["btnTerminal", "nordicDeviceSettings", "btnToolsWebSettings", "btnReboot", "btnDeviceInfo", "externalModelLibrary",
-    "nordicDeviceRoadViewer", "miciFaceDemoCard", "nordicDeviceProfiles", "nordicThemeMode", "deviceNetwork", "updateCard",
+    "nordicDeviceRoadViewer", "nordicDeviceProfiles", "nordicThemeMode", "deviceNetwork", "updateCard",
     "btnUpdateReboot", "nordicPowerOff", "btnDeleteLogs", "btnDeleteVideos"]) {
     assert.equal(count(`id="${id}"`), 1, id);
     assert.ok(tools.includes(`id="${id}"`), id);
