@@ -145,7 +145,6 @@ Use **Notifications** next to the Device heading to see job results. The **Conne
 
 - `Reset Calib`: clear camera calibration and start calibration again.
 - `capture tmux`: capture the current tmux log and download it through the browser.
-- `send tmux`: request a server-log upload.
 
 CAN diagnostics are uploaded automatically only when a currently received `carState` or `radarState` from the present onroad session reports a real CAN error. A timeout left over from the previous drive is not used, and capture is delayed for five seconds after detection so the log includes the immediate aftermath. In an automatic diagnostic log, `CarrotException can_error queued` means the upload was queued; the preceding `current onroad CAN error detected from ...` line identifies the source used for the decision.
 - `install required`: check and install packages used by optional Carrot Web features.
@@ -176,10 +175,10 @@ The command field at the bottom of the Device tab accepts only server-allowliste
 - The **Sent** badge covers rlog and qcamera. Adding front or wide originals updates the file count. The default skips previously sent files. Choose **Resend all files, including sent files** for a full transfer.
 - Expand a card to see segments of about one minute each.
 - Select a segment to play its road video.
-- The segment menu offers recorded-drive replay, log upload, and `qcamera`, `rlog`, or `qlog` download.
+- The segment menu offers recorded-drive replay, sending to Road Viewer, and `qcamera`, `rlog`, or `qlog` download.
 - `Drive Report` summarizes assisted/manual driving time, distance, speed, hard acceleration/deceleration, interventions, and warnings.
-- Check segments and use `Upload selected`, Select all, or range selection for a multi-segment upload.
-- The top-right Logs menu provides sorting and quick upload of the newest 2, 5, or 10 completed logs.
+- Check segments and use `Send selection`, Select all, or range selection for a multi-segment upload.
+- The top-right Logs menu provides sorting and quick sending of the newest 2, 5, or 10 completed logs to Road Viewer.
 
 See [Sending Dashcam Logs for Analysis](dashcam-log-sharing.md) for the complete problem-selection and upload procedure.
 

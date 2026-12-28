@@ -38,7 +38,6 @@ import {
   startDashcamAutoRefresh,
   toggleDashcamRouteSelectAll,
   updateDashcamRouteSelectionUi,
-  uploadDashcamSegments,
   uploadRecentDashcamSegments,
 } from "./dashcam.js";
 import {
@@ -58,7 +57,6 @@ import {
 
 const LOGS_TAB_SELECTOR = "[data-logs-tab]";
 const LOGS_MENU_SORT = "sort";
-const LOGS_MENU_UPLOAD = "upload_recent";
 const LOGS_RECENT_UPLOAD_LIMITS = Object.freeze([2, 5, 10]);
 
 let logsActiveTab = "dashcam";
@@ -141,11 +139,6 @@ function logsMenuChoices() {
       value: `${LOGS_MENU_SORT}:desc`,
       selected: sort === "desc",
     },
-    { heading: getUIText("recent_log_upload", "Upload recent logs") },
-    ...LOGS_RECENT_UPLOAD_LIMITS.map((count) => ({
-      label: getUIText("upload_recent_logs", "Upload recent {count}", { count }),
-      value: `${LOGS_MENU_UPLOAD}:${count}`,
-    })),
     { heading: getUIText("rv_send", "Send to Road Viewer") },
     ...(dashcamState.selected.size ? [{
       label: getUIText("rv_send_selected", "Send {count} selected segments to Road Viewer", { count: dashcamState.selected.size }),
@@ -165,8 +158,7 @@ async function runLogsMenuAction(selected) {
     startRoadViewerTransfer(Array.from(dashcamState.selected), { onlyUnuploaded: false, title: getUIText("rv_send_selection", "Send selection") });
   }
   else if (action === LOGS_MENU_SORT) await setDashcamSort(argument === "desc" ? "desc" : "asc");
-  else if (action === LOGS_MENU_UPLOAD) await uploadRecentDashcamSegments(Number(argument) || 0);
-  else if (action === "upload_recent_road_viewer") await uploadRecentDashcamSegments(Number(argument) || 0, "road_viewer");
+  else if (action === "upload_recent_road_viewer") await uploadRecentDashcamSegments(Number(argument) || 0);
 }
 
 async function openLogsMenu() {
@@ -335,13 +327,7 @@ function openLogsVideoPlayer(title, src, options = {}) {
         previousSegment: options.previousSegment,
       })
     : null;
-  const hasSendAction = typeof options.onSegmentSend === "function" || typeof options.onSend === "function";
   const hasMenuAction = typeof options.onSegmentMenu === "function" || typeof options.onMenu === "function";
-  const sendButton = hasSendAction
-    ? `<button class="dashcam-menu-btn dashcam-player-action dashcam-player-send" type="button" aria-label="${escapeHtml(getUIText("log_upload", "Upload Logs"))}" title="${escapeHtml(getUIText("log_upload", "Upload Logs"))}">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z"/></svg>
-      </button>`
-    : "";
   const roadViewerButton = typeof options.onSegmentRoadViewerSend === "function"
     ? `<button class="dashcam-menu-btn dashcam-player-action dashcam-player-road-viewer" type="button" aria-label="${escapeHtml(getUIText("rv_send", "Send to Road Viewer"))}" title="${escapeHtml(getUIText("rv_send", "Send to Road Viewer"))}">Road Viewer</button>`
     : "";
@@ -381,7 +367,6 @@ function openLogsVideoPlayer(title, src, options = {}) {
         <div class="dashcam-player-title">${escapeHtml(currentMedia.title)}</div>
         <div class="dashcam-player-subtitle"${currentMedia.subtitle ? "" : " hidden"}>${escapeHtml(currentMedia.subtitle)}</div>
       </div>
-      ${sendButton}
       ${roadViewerButton}
       ${menuButton}
       <button class="dashcam-player-close c-close" type="button" aria-label="${escapeHtml(getUIText("close", "Close"))}" title="${escapeHtml(getUIText("close", "Close"))}">
@@ -660,14 +645,6 @@ function openLogsVideoPlayer(title, src, options = {}) {
         topActionPending = false;
       });
   };
-  overlay.querySelector(".dashcam-player-send")?.addEventListener("click", (event) => {
-    const targetSegment = activeSegmentId();
-    const handler = typeof options.onSegmentSend === "function"
-      ? ({ close: closePlayer } = {}) => options.onSegmentSend(targetSegment, { close: closePlayer })
-      : options.onSend;
-    pauseCurrentPlayback();
-    runTopAction(event, handler, "is-action-open");
-  });
   overlay.querySelector(".dashcam-player-road-viewer")?.addEventListener("click", (event) => {
     const targetSegment = activeSegmentId();
     pauseCurrentPlayback();
@@ -939,11 +916,10 @@ function bindLogsPage() {
       } else if (action === "select-route") {
         const shouldClear = actionEl.dataset.selected === "1";
         toggleDashcamRouteSelectAll(route, shouldClear).catch(() => {});
-      } else if (action === "upload-selected" || action === "upload-road-viewer" || action === "upload-road-viewer-new") {
+      } else if (action === "upload-road-viewer" || action === "upload-road-viewer-new") {
         const entry = dashcamState.routes.find((item) => item.route === route);
         const targets = dashcamSelectedForRoute(entry || { segmentFolders: [] });
-        if (action === "upload-selected") uploadDashcamSegments(targets).catch(() => {});
-        else startRoadViewerTransfer(targets, {
+        startRoadViewerTransfer(targets, {
           onlyUnuploaded: action === "upload-road-viewer-new",
           title: getUIText("rv_send_selection", "Send selection"),
         });

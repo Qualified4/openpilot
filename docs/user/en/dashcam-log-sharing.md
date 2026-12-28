@@ -36,10 +36,10 @@ Note as much of the following as possible:
 1. Park safely and wait for the drive to finish.
 2. Open `http://device-IP:7000` in a browser.
 3. Open `Drive recordings > Dashcam`.
-4. From the top-right Logs menu, select `Upload recent 5 logs`.
+4. From the top-right Logs menu, select `Upload recent 5` under `Send to Road Viewer`. If it is not connected, follow the prompt to connect Road Viewer first.
 5. Review the file count and upload size, then confirm.
-6. When it finishes, verify that the successful count equals the total and select `Copy`.
-7. Send the copied result with the symptom details to the designated support specialist.
+6. When it finishes, verify that the successful count equals the total.
+7. Send the occurrence time and symptom details to the designated support specialist.
 
 Recent-log upload selects the newest completed segments regardless of the visible sort order. `Recent 5` is recommended for a typical one-time event because it usually includes useful context before and after it.
 
@@ -58,7 +58,7 @@ Dashcam logs are shown as drive cards containing segments of about one minute ea
 3. Select a segment to play its video, or use `Replay` from its menu to inspect it with recorded driving data.
 4. Check the affected segment.
 5. When possible, also select the segment immediately before and after it. Analysis often depends on what happened around the symptom.
-6. Use `Upload selected`, Select all, or range selection for multiple segments. Range input accepts forms such as `1`, `1-3`, or `1, 3-5`.
+6. Use `Send selection`, Select all, or range selection for multiple segments. Range input accepts forms such as `1`, `1-3`, or `1, 3-5`.
 7. In the confirmation dialog, review the file count, total size, and mobile-data warning.
 8. Start the upload and keep the device online until it completes. You can cancel from the progress dialog if necessary.
 
@@ -70,11 +70,7 @@ Use the toolbar above the dashcam list to send across all drives, or use the but
 
 If the completion screen shows the same `uploaded/total` number, all selected files were uploaded. If an entry shows `FAILED` or the successful count is lower, retry the failed segment.
 
-For a standard web upload, the report available through `Copy` can include device, branch, commit, and per-segment upload information. Each successful segment is shown as a public Synology viewer link. Opening it provides web playback, public files, and ready-to-copy Cabana, PlotJuggler, and JotPluggler commands. Consecutively numbered segments from the same route also receive one combined link that opens the full range.
-
-When the upload job finishes, the device sends the same result report directly to the configured Discord webhook. A Discord notification failure does not undo an already completed log upload; if no notification appears, post the completion screen's `Copy` result to the channel manually.
-
-Public viewer links do not require a login. Anyone who receives a link can open or forward it. Confirm the selected segments and the Discord channel where the report will be posted, then add the following details when requesting analysis:
+When the upload finishes, add the following details when requesting analysis:
 
 ```text
 Vehicle:
@@ -84,7 +80,7 @@ Speed and road conditions:
 Lead or surrounding vehicle conditions:
 Driver intervention:
 Number of reproductions:
-Upload result: (paste the text copied from Carrot Web)
+Segments sent: (drive time and segment numbers)
 Screen recording: yes / no
 ```
 
@@ -112,11 +108,11 @@ A screen recording alone may not contain enough data to determine the control ca
 | Only some files succeeded | Read the completion result and resend the segment containing the failed item. |
 | The required log is gone | Check whether `Device > delete all logs` or storage cleanup was used. Deleted logs cannot be restored or uploaded from Carrot Web. |
 
-Use the segment menu's `qcamera`, `rlog`, or `qlog` download only when a specialist asks for a particular original file. For a normal analysis request, use `Upload Logs` or `Upload selected`.
+Use the segment menu's `qcamera`, `rlog`, or `qlog` download only when a specialist asks for a particular original file. For a normal analysis request, use `Send to Road Viewer` or `Send selection`.
 
 ## Privacy and sharing
 
-Uploaded data may include road video, location and vehicle-state logs, device identifiers, vehicle name, branch, and commit information. Recheck the selected time and segments before uploading because a public viewer link remains available to anyone while the files remain on the server. Driver-facing `dcamera` files are excluded from the public viewer and analysis API.
+Uploaded data may include road video, location and vehicle-state logs, device identifiers, vehicle name, branch, and commit information. Sent files are stored on the connected Road Viewer server, so recheck the selected time, segments, and video types before sending.
 
 ## Related guides
 

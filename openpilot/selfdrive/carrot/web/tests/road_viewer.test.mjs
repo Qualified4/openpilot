@@ -65,35 +65,19 @@ test("cancelled pairing and status errors stop Road Viewer uploads", async (t) =
   assert.equal(await ensureRoadViewerConnection(), false);
 });
 
-test("direct upload selects only its supported file scope and contacts only its destination", async () => {
+test("a segment upload always goes through the Road Viewer connection and video options", async () => {
   const source = readFileSync(new URL("../src/features/logs/dashcam.js", import.meta.url), "utf8");
   const fn = source.slice(source.indexOf("async function uploadDashcamSegments("), source.indexOf("async function uploadRecentDashcamSegments("));
-  for (const destination of [undefined, "road_viewer"]) {
-    const calls = [];
-    const context = {
-      dashcamUploadActiveJobId: null,
-      getRememberedDashcamUploadJob: () => null,
-      ensureRoadViewerConnection: async () => { calls.push("connection"); return true; },
-      chooseRoadViewerVideos: async () => { calls.push('video-options'); return null; },
-      postJson: async (url, body) => { if (destination) assert.equal(body.include_front, true); calls.push(url); return { summaries: [{}] }; },
-      dashcamUploadStats: () => ({}),
-      dashcamUploadConfirmHtml: () => "summary",
-      getUIText: (_key, fallback) => fallback,
-      appConfirm: async () => { calls.push("confirmation"); return false; },
-      openAppDialog: async (dialog) => {
-        assert.equal(destination, undefined);
-        assert.equal(dialog.choices.map((choice) => choice.value).join(","), "default,all");
-        calls.push("file-scope");
-        return "default";
-      },
-      showAppToast: () => assert.fail("Unexpected upload error"),
-    };
-    const upload = runInNewContext(`${fn}; uploadDashcamSegments`, context);
-    await upload(["route--0"], destination ? { destination } : {});
-    assert.deepEqual(calls, destination
-      ? ["connection", "video-options"]
-      : ["file-scope", "/api/dashcam/upload/summary", "confirmation"]);
-  }
+  const calls = [];
+  const upload = runInNewContext(`${fn}; uploadDashcamSegments`, {
+    dashcamUploadActiveJobId: null,
+    getRememberedDashcamUploadJob: () => null,
+    ensureRoadViewerConnection: async () => { calls.push("connection"); return true; },
+    chooseRoadViewerVideos: async () => { calls.push("video-options"); return null; },
+    postJson: () => assert.fail("Nothing may be sent before the choice"),
+  });
+  await upload(["route--0"]);
+  assert.deepEqual(calls, ["connection", "video-options"]);
 });
 
 test("pairing uses only the Carrot backend and credentials never enter browser storage", async (t) => {
@@ -130,44 +114,44 @@ test("untrusted error bodies do not appear in the UI", (t) => {
 });
 
 
-test("recent and individual log menus expose both destinations at the same level", async () => {
+test("log menus send only to Road Viewer", async () => {
   const runtime = readFileSync(new URL("../src/features/logs/runtime.js", import.meta.url), "utf8");
   const calls = [];
   const context = {
     getUIText: (_key, fallback) => fallback,
     dashcamState: { selected: new Set() },
-    LOGS_MENU_SORT: "sort", LOGS_MENU_UPLOAD: "upload_recent", LOGS_RECENT_UPLOAD_LIMITS: [2, 5, 10],
+    LOGS_MENU_SORT: "sort", LOGS_RECENT_UPLOAD_LIMITS: [2, 5, 10],
     uploadRecentDashcamSegments: async (...args) => calls.push(args),
   };
   const code = runtime.slice(runtime.indexOf("function logsMenuChoices()"), runtime.indexOf("async function openLogsMenu()"));
   const menu = runInNewContext(`${code}; ({ choices: logsMenuChoices(), run: runLogsMenuAction })`, context);
-  for (const count of [2, 5, 10]) {
-    for (const prefix of ["upload_recent", "upload_recent_road_viewer"]) {
-      const action = `${prefix}:${count}`;
-      assert.ok(menu.choices.some((choice) => choice.value === action));
-      await menu.run(action);
-    }
-  }
-  assert.deepEqual(calls, [[2], [2, "road_viewer"], [5], [5, "road_viewer"], [10], [10, "road_viewer"]]);
+  assert.deepEqual(Array.from(menu.choices, choice => choice.value).filter(value => value?.startsWith("upload")),
+    [2, 5, 10].map(count => `upload_recent_road_viewer:${count}`));
+  for (const count of [2, 5, 10]) await menu.run(`upload_recent_road_viewer:${count}`);
+  assert.deepEqual(calls, [[2], [5], [10]]);
+
   const source = readFileSync(new URL("../src/features/logs/dashcam.js", import.meta.url), "utf8");
-  const start = source.indexOf("async function showDashcamSegmentMenu(");
-  const fn = source.slice(start, source.indexOf("\n}\n", start) + 3);
-  for (const action of ["upload", "upload_road_viewer"]) {
-    const uploads = [];
-    const show = runInNewContext(`${fn}; showDashcamSegmentMenu`, {
-      getUIText: context.getUIText, dashcamState: { routes: [] },
-      formatDashcamSegmentTimeLabel: () => "", formatDashcamSegmentFullTime: () => "",
-      openAppDialog: async ({ choices }) => {
-        assert.ok(choices.some((choice) => choice.value === "upload"));
-        assert.ok(choices.some((choice) => choice.value === "upload_road_viewer"));
-        return action;
-      },
-      uploadDashcamSegments: async (segments, options) => uploads.push({ segments: Array.from(segments), destination: options?.destination || "web" }),
-      startRoadViewerTransfer: async (segments) => uploads.push({ segments: Array.from(segments), destination: "road_viewer" }),
-    });
-    await show("route", "route--1");
-    assert.deepEqual(uploads, [{ segments: ["route--1"], destination: action === "upload" ? "web" : "road_viewer" }]);
-  }
+  const body = (name) => {
+    const start = source.indexOf(`async function ${name}(`);
+    return source.slice(start, source.indexOf("\n}\n", start) + 3);
+  };
+  const sent = [];
+  const show = (name, answer, values) => runInNewContext(`${body(name)}; ${name}`, {
+    getUIText: context.getUIText, dashcamState: { routes: [{ route: "route" }] },
+    formatDashcamSegmentTimeLabel: () => "", formatDashcamSegmentFullTime: () => "",
+    dashcamRouteTitle: () => "", dashcamSelectedForRoute: () => ["route--1"],
+    openAppDialog: async ({ choices }) => { values.push(...choices.map(choice => choice.value)); return answer; },
+    startRoadViewerTransfer: async (segments, options) => sent.push([Array.from(segments), options.onlyUnuploaded]),
+    getJson: async () => ({ segments: ["route--1"] }),
+  });
+  const segment = [], route = [];
+  await show("showDashcamSegmentMenu", "upload_road_viewer", segment)("route", "route--1");
+  assert.ok(segment.includes("upload_road_viewer") && !segment.includes("upload"));
+  await show("showDashcamRouteMenu", "road-viewer-new", route)("route");
+  await show("showDashcamRouteMenu", "road-viewer", route)("route");
+  assert.ok(!route.includes("upload"));
+  await show("uploadRecentDashcamSegments", null, [])(5);
+  assert.deepEqual(sent, [[["route--1"], false], [["route--1"], true], [["route--1"], false], [["route--1"], false]]);
 });
 
 
@@ -179,7 +163,7 @@ test("log menu sends the selection across routes, including collapsed routes", a
   const menu = runInNewContext(`${code}; ({ choices: logsMenuChoices, run: runLogsMenuAction })`, {
     dashcamState: { selected, routes: [], expanded: new Set() },
     getUIText: (_key, fallback, values) => fallback.replace("{count}", values?.count),
-    LOGS_MENU_SORT: "sort", LOGS_MENU_UPLOAD: "upload_recent", LOGS_RECENT_UPLOAD_LIMITS: [2, 5, 10],
+    LOGS_MENU_SORT: "sort", LOGS_RECENT_UPLOAD_LIMITS: [2, 5, 10],
     startRoadViewerTransfer: (segments, options) => calls.push({ segments: Array.from(segments), onlyUnuploaded: options.onlyUnuploaded }),
   });
   assert.equal(menu.choices().find((item) => item.value === "upload_selected_road_viewer").label,
@@ -201,7 +185,7 @@ test("Road Viewer goes on to pairing for a selection larger than the old 50-segm
     roadViewerError: (code) => code, showAppToast: (message) => messages.push(message),
     ensureRoadViewerConnection: async () => { paired += 1; return false; },
   });
-  await upload(Array.from({ length: 51 }, (_, i) => `route--${i}`), { destination: "road_viewer" });
+  await upload(Array.from({ length: 51 }, (_, i) => `route--${i}`), {});
   assert.equal(paired, 1);
   assert.deepEqual(messages, []);
 });
@@ -460,7 +444,7 @@ for (const onlyUnuploaded of [true, false]) {
       isLogsPageActive: () => false, getUIText: globalThis.getUIText,
     });
     const done = upload([ready, "recording--1"], {
-      destination: "road_viewer", onlyUnuploaded, showProgress: false, showResult: false, showSuccessToast: false,
+      onlyUnuploaded, showProgress: false, showResult: false, showSuccessToast: false,
     });
     await new Promise(setImmediate);
     assert.equal(previews[0].only_unuploaded, onlyUnuploaded);

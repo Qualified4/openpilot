@@ -401,12 +401,10 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 .app-dialog--web-settings .web-settings-group__body > * + * { border-top: 1px solid var(--nordic-line); }
 .app-dialog--web-settings .web-settings-row__title { font-size: 15px; font-weight: 600; letter-spacing: -.015em; }
 .app-dialog--web-settings .web-settings-row__desc { font-size: 13px; line-height: 1.45; word-break: keep-all; }
-.app-dialog--web-settings :is(.web-settings-select, .web-settings-text) { min-height: 44px; border: 1px solid var(--nordic-key-line); border-radius: 12px; background: var(--nordic-raised); color: var(--nordic-text); font-size: 14px; font-weight: 600; }
+.app-dialog--web-settings .web-settings-select { min-height: 44px; border: 1px solid var(--nordic-key-line); border-radius: 12px; background: var(--nordic-raised); color: var(--nordic-text); font-size: 14px; font-weight: 600; }
 .app-dialog--web-settings .c-switch__track { border-color: transparent; background: var(--nordic-groove); }
 .app-dialog--web-settings .c-switch__track::after { background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 28%); }
 .app-dialog--web-settings .c-switch__input:checked + .c-switch__track { background: var(--nordic-mark); }
-.app-dialog--web-settings .web-upload-settings__actions { padding-bottom: 12px; }
-.app-dialog--web-settings .web-upload-settings__test { min-height: 44px; border: 1px solid var(--key-edge, var(--nordic-key-line)); border-radius: 12px; background: var(--key-face, var(--nordic-key)); box-shadow: var(--key-lift, var(--nordic-key-shadow)); color: var(--nordic-text); font-size: 14px; font-weight: 600; }
 
 /* ── Device ─────────────────────────────────────────────────── */
 .studio-bento { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }

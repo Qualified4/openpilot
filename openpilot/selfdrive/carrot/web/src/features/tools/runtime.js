@@ -1669,17 +1669,6 @@ function initToolsPage() {
     }
   });
 
-  bindOnce("btnSendTmuxServerLog", async () => {
-    try {
-      const j = await runTool("server_tmux_log");
-      if (j.file) {
-        window.location.href = j.file;
-      }
-    } catch (e) {
-      showError("server_tmux_log", e);
-    }
-  });
-
   bindOnce("btnDeleteVideos", async () => {
     if (!await appConfirm(UI_STRINGS[LANG].delete_videos_confirm || "Delete ALL videos?", { title: "delete videos" })) return;
     try {

@@ -153,54 +153,6 @@
   font-weight: 850;
 }
 
-.app-dialog__uploadBrief {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--sp-md);
-  min-width: 0;
-  padding: var(--sp-xs) 0;
-}
-
-.app-dialog__uploadBriefCopy,
-.app-dialog__uploadBriefAmount {
-  display: grid;
-  min-width: 0;
-  gap: 2px;
-}
-
-.app-dialog__uploadBriefTitle {
-  color: var(--md-on-surface);
-  font-size: var(--fs-body-md);
-  font-weight: 850;
-  line-height: 1.35;
-}
-
-.app-dialog__uploadBriefKinds,
-.app-dialog__uploadBriefAmount span {
-  color: var(--md-on-surface-var);
-  font-size: var(--fs-label-sm);
-  font-weight: 750;
-  line-height: 1.4;
-}
-
-.app-dialog__uploadBriefKinds {
-  overflow-wrap: anywhere;
-}
-
-.app-dialog__uploadBriefAmount {
-  justify-items: end;
-  text-align: right;
-  white-space: nowrap;
-}
-
-.app-dialog__uploadBriefAmount strong {
-  color: var(--md-on-surface);
-  font-size: var(--fs-title-xs);
-  font-weight: 850;
-  line-height: 1.2;
-}
-
 .app-dialog__metaResultList {
   display: flex;
   flex-direction: column;

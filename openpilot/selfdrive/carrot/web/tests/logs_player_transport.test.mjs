@@ -80,37 +80,23 @@ test("dashcam and screen-record players expose adjacent-item navigation", () => 
   assert.match(screenrecord, /onNext:\s*next/);
 });
 
-test("dashcam player direct send shows progress and the shared result without a success toast", () => {
+test("the dashcam player sends a segment only to Road Viewer", () => {
   const dashcam = read("src/features/logs/dashcam.js");
   const runtime = read("src/features/logs/runtime.js");
 
-  assert.match(dashcam, /onSegmentSend:[\s\S]*?showProgress:\s*true,[\s\S]*?showResult:\s*true,[\s\S]*?showSuccessToast:\s*false/);
-  assert.doesNotMatch(dashcam, /onSegmentSend:[\s\S]*?showProgress:\s*false/);
-  assert.match(runtime, /dashcam-player-send[\s\S]*?pauseCurrentPlayback\(\);[\s\S]*?runTopAction/);
-  assert.match(dashcam, /if \(options\.showSuccessToast !== false\)[\s\S]*?showAppToast\(message/);
-  assert.match(dashcam, /if \(options\.showResult !== false\) await showDashcamUploadResult\(result\)/);
+  assert.match(dashcam, /onSegmentRoadViewerSend:[\s\S]*?startRoadViewerTransfer\(\[target\]/);
+  assert.match(runtime, /dashcam-player-road-viewer[\s\S]*?pauseCurrentPlayback\(\);[\s\S]*?runTopAction/);
+  assert.doesNotMatch(dashcam + runtime, /onSegmentSend|dashcam-player-send/);
 });
 
-test("dashcam upload confirmation stays compact and uses an explicit send action", () => {
+test("upload results stay compact", () => {
   const dashcam = read("src/features/logs/dashcam.js");
   const dialog = read("src/ui/components/dialog/dialog.js");
   const dialogStyle = read("src/ui/components/dialog/style.css");
 
-  assert.match(dashcam, /messageHtml:\s*dashcamUploadConfirmHtml\(uploadStats\)/);
-  assert.match(dashcam, /upload_segment_count/);
   assert.match(dashcam, /upload_kind_count/);
-  assert.match(dashcam, /confirmLabel:\s*getUIText\("upload_send",\s*"Send"\)/);
-  assert.match(dashcam, /app-dialog__uploadBrief/);
-  assert.doesNotMatch(
-    dashcam.match(/function dashcamUploadConfirmHtml[\s\S]*?\n}\n/)?.[0] || "",
-    /app-dialog__metaCodeList|upload_original_files_confirm/,
-  );
-  assert.doesNotMatch(dashcam, /getUIText\("upload_data_warning"/);
   assert.match(dialog, /messageHtml:\s*options\.messageHtml/);
   assert.match(dialog, /html:\s*options\.html/);
-  assert.match(dialogStyle, /\.app-dialog__uploadBrief\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s*auto/s);
-  assert.match(dialogStyle, /\.app-dialog__uploadBriefAmount\s*\{[^}]*white-space:\s*nowrap/s);
-  assert.doesNotMatch(dialogStyle, /\.app-dialog__uploadBrief\s*\{[^}]*background:/s);
   assert.doesNotMatch(dialogStyle, /\.app-dialog__metaResult\s*\{[^}]*border-radius:/s);
   assert.doesNotMatch(dialogStyle, /\.app-dialog__metaResult(List)?\s*\{[^}]*border(?:-top|-bottom)?:/s);
   assert.doesNotMatch(dialogStyle, /\.app-dialog__metaSummary\s*\{[^}]*border-top:/s);
@@ -118,7 +104,6 @@ test("dashcam upload confirmation stays compact and uses an explicit send action
     dashcam.match(/function dashcamUploadResultHtml[\s\S]*?\n}\n/)?.[0] || "",
     /app-dialog__metaGroup|app-dialog__metaLabel/,
   );
-  assert.match(dashcam, /onSegmentSend:\s*\(target\)\s*=>\s*uploadDashcamSegments\(\[target\],\s*\{[\s\S]*?showProgress:\s*true/);
 });
 
 test("dashcam upload progress and result reuse the shared dialog components", () => {

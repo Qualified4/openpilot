@@ -106,14 +106,12 @@
 }
 
 @media (max-width: 420px) {
-  .web-settings-row--select,
-  .web-settings-row--field {
+  .web-settings-row--select {
     grid-template-columns: minmax(0, 1fr);
     align-items: stretch;
   }
 
-  .web-settings-select,
-  .web-settings-text {
+  .web-settings-select {
     width: 100%;
     min-width: 0;
   }
