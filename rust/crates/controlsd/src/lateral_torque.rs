@@ -32,6 +32,11 @@ pub struct DelayedTarget {
     pub jerk: f64,
 }
 impl SetpointBuffer {
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        self.history.clone_from(&other.history);
+        self.jerk = other.jerk;
+    }
+
     /// Records this frame's target and returns the one `delay` seconds old.
     pub fn update(&mut self, curvature: f64, speed: f64, delay: f64) -> DelayedTarget {
         let accel = curvature * speed.powi(2);
@@ -190,6 +195,34 @@ mod tests {
     use super::*;
 
     const DELAY: f64 = 0.18;
+    #[test]
+    fn ordinary_history_preserves_the_delayed_target_and_jerk_on_override() {
+        let (mut actual, mut ordinary, mut baseline) = (
+            SetpointBuffer::default(),
+            SetpointBuffer::default(),
+            SetpointBuffer::default(),
+        );
+        for i in 0..150 {
+            let model = (i as f64 * 0.02).sin() * 0.002;
+            if i == 80 {
+                ordinary.copy_from(&actual);
+            }
+            if i == 100 {
+                std::mem::swap(&mut ordinary, &mut actual);
+            }
+            let guarded = (80..100).contains(&i);
+            if guarded {
+                ordinary.update(model, 22., DELAY);
+            }
+            let sent = actual.update(if guarded { model - 0.0008 } else { model }, 22., DELAY);
+            let expected = baseline.update(model, 22., DELAY);
+            if i >= 100 {
+                assert_eq!(sent.accel, expected.accel);
+                assert_eq!(sent.curvature, expected.curvature);
+                assert_eq!(sent.jerk, expected.jerk);
+            }
+        }
+    }
 
     #[test]
     fn delay_frames_round_and_clamp() {

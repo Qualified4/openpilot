@@ -354,6 +354,8 @@ impl BoundaryGuard {
         ];
         let probs = [lane.left_prob, lane.right_prob];
         let stds = [lane.left_std, lane.right_std];
+        // Trust bridges short gaps, but a fading line loses authority now.
+        let confidence = probs.map(|p| ((p - 0.45) / (0.70 - 0.45)).clamp(0., 1.));
         let safe = (half_width - 0.35).min(1.20);
         let spare = [0, 1].map(|i| {
             let predicted = self.lines[i].predict(distances[i], probs[i], stds[i]);
@@ -364,13 +366,14 @@ impl BoundaryGuard {
                 return 0.;
             }
             let need = (-spare[i]).max(0.);
-            if probs[other] >= 0.5 {
+            let force = if probs[other] >= 0.5 {
                 need.min(spare[other].max(0.))
             } else {
                 need
-            }
+            };
+            force.min(0.45) * confidence[i]
         };
-        self.target = (push(0, 1) - push(1, 0)).clamp(-0.45, 0.45);
+        self.target = push(0, 1) - push(1, 0);
         Some(())
     }
 
@@ -1142,6 +1145,10 @@ impl Centering {
             .map_or(self.accel_out, |request| request.accel)
     }
 
+    pub(crate) fn overridden(&self) -> bool {
+        self.block & (Block::Driver as u32 | Block::LaneChange as u32) != 0
+    }
+
     pub fn guard_accel(&self) -> f64 {
         self.guard.accel
     }
@@ -1885,6 +1892,7 @@ mod tests {
         fn gated_tick(&mut self, mut s: Sample<'_>, measured: f64, gate: Option<&[f64; 5]>) -> f64 {
             s.frame_id = self.frame / 5;
             self.frame += 1;
+            let was_guarded = self.c.guard_accel() != 0.;
             let raw = self.c.update(&s);
             if let Some(&[_, left, right, ul, ur]) = gate {
                 self.c.path.weights[0] *= left;
@@ -1909,7 +1917,9 @@ mod tests {
                 )
                 .unwrap()
                 .0;
-            assert!((self.command - before).abs() * s.speed.powi(2) <= 0.050001);
+            if !was_guarded || !self.c.overridden() {
+                assert!((self.command - before).abs() * s.speed.powi(2) <= 0.050001);
+            }
             (self.command - self.model) * s.speed.powi(2)
         }
         fn warm(s: Sample<'_>) -> Self {
@@ -3340,7 +3350,7 @@ mod tests {
     }
 
     #[test]
-    fn guard_reaches_the_command_and_withdraws_under_the_physical_jerk_limit() {
+    fn guard_non_override_withdrawal_keeps_the_physical_jerk_limit() {
         let lines = guard_case();
         let s = Sample {
             left_blindspot: true,
@@ -3351,14 +3361,11 @@ mod tests {
             r.tick(s, 0.);
         }
         assert!(r.tick(s, 0.) <= -0.35);
-        let override_sample = Sample {
-            steering_pressed: true,
-            ..s
-        };
-        r.tick(override_sample, 0.);
+        let no_input = Sample { lane: None, ..s };
+        assert!(r.tick(no_input, 0.) < 0.);
         assert_eq!(r.c.guard_accel(), 0.);
         for _ in 0..12 {
-            r.tick(override_sample, 0.);
+            r.tick(no_input, 0.);
         }
         assert_eq!(r.command, 0.);
     }
@@ -3406,6 +3413,44 @@ mod tests {
         assert!((c.guard_accel() + 0.225).abs() < 1e-9);
     }
 
+    #[test]
+    fn guard_override_returns_the_ordinary_command_immediately() {
+        let lines = guard_case();
+        let s = sample(22., &lines);
+        for driver in [true, false] {
+            let mut r = Rig::default();
+            for _ in 0..120 {
+                r.tick(s, 0.);
+            }
+            assert!(r.command < 0.);
+            let stop = Sample {
+                steering_pressed: driver,
+                right_blinker: !driver,
+                ..s
+            };
+            assert_eq!(r.tick(stop, 0.), 0.);
+            assert_eq!(r.tick(stop, 0.), 0.);
+        }
+    }
+
+    #[test]
+    fn guard_probability_scales_the_target_without_losing_trust() {
+        let lines = guard_case();
+        let s = sample(22., &lines);
+        let mut c = Centering::default();
+        run(&mut c, &s, 120);
+        assert_eq!(c.guard_accel(), -0.45);
+        for (p, cap) in [(0.70, 0.45), (0.59, 0.252), (0.45, 0.)] {
+            run(&mut c, &with_probs(s, 0.9, p), 1);
+            assert!((c.guard.target + cap).abs() < 1e-9);
+            assert!(c.guard.lines[1].trusted);
+        }
+        let held = c.guard_accel();
+        assert!(held > -0.45 && held < 0.);
+        run(&mut c, &s, 1);
+        assert!((c.guard_accel() - held + 0.008).abs() < 1e-9);
+    }
+
     fn guard_case() -> ([f64; 33], [f64; 33], [f64; 33]) {
         bent(0., -2.7, 0.9, 0.)
     }
@@ -3416,9 +3461,10 @@ mod tests {
         let s = sample(22., &lines);
         let mut c = Centering::default();
         run(&mut c, &s, 120);
-        assert!(run(&mut c, &with_probs(s, 0.9, 0.6), 10)
-            .iter()
-            .all(|(a, _)| *a <= -0.35));
+        let weak = run(&mut c, &with_probs(s, 0.9, 0.6), 10);
+        assert!(weak.iter().all(|(a, _)| *a <= -0.35));
+        assert!(weak.last().unwrap().0 > weak[0].0);
+        assert!(c.guard.lines[1].trusted);
     }
 
     #[test]

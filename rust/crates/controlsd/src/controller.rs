@@ -66,6 +66,7 @@ pub struct Controls {
     pub lat_err_frames: u32,
     model_centering: ModelCentering,
     history: CenteringHistory,
+    ordinary_setpoint: crate::lateral_torque::SetpointBuffer,
     pub turn_speed: i32,
     pub calibration: [f64; 3],
     pub pose: Option<Pose>,
@@ -127,6 +128,7 @@ impl Controls {
             lat_err_frames: 0,
             model_centering: ModelCentering::default(),
             history: CenteringHistory::default(),
+            ordinary_setpoint: Default::default(),
             turn_speed,
             calibration: [0.; 3],
             pose: None,
@@ -324,6 +326,7 @@ impl Controls {
         } else {
             let correcting =
                 raw != 0. || self.history.correction != 0. || self.history.residual != 0.;
+            let was_guarded = self.history.ordinary_previous.is_some();
             let (desired, limited) = self.history.select_path_target(
                 &self.model_centering.centering,
                 PathTargetInput {
@@ -337,6 +340,23 @@ impl Controls {
                     laneless,
                 },
             )?;
+            // A linear torque controller compares against delayed targets.
+            // Keep its ordinary delay line and jerk filter in sync while the
+            // guard acts, so an override cannot reapply an old guard sample.
+            if self.lateral.torque.is_some()
+                && !self.interface.use_nnff
+                && !self.interface.use_nnff_lite
+            {
+                if let Some(ordinary) = self.history.ordinary_previous {
+                    if !was_guarded {
+                        self.ordinary_setpoint.copy_from(&self.lateral.setpoint);
+                    }
+                    self.ordinary_setpoint
+                        .update(ordinary, cs.speed, response_delay);
+                } else if was_guarded && self.model_centering.centering.overridden() {
+                    std::mem::swap(&mut self.lateral.setpoint, &mut self.ordinary_setpoint);
+                }
+            }
             self.desired = desired;
             if correcting {
                 curvature_limited = limited;
@@ -521,7 +541,9 @@ impl CenteringHistory {
             (c.curvature_limits, c.urgent)
         };
         let (desired, limited) = self.ordinary_target(c, &input, limits, urgent)?;
-        if c.ordinary.is_none() && ordinary_previous.is_none() {
+        // Hand back the independently limited ordinary command immediately
+        // on driver or manoeuvre override. Do not slew from the guarded path.
+        if c.ordinary.is_none() && (ordinary_previous.is_none() || c.overridden()) {
             return Ok((desired, limited));
         }
         let base = (desired - input.model) * v2;
@@ -530,8 +552,7 @@ impl CenteringHistory {
         } else {
             base
         };
-        // Apply the physical roll/jerk envelope to the actual command, also
-        // on override. A forced withdrawal may require more than one tick.
+        // Other transitions still follow the actual command's jerk envelope.
         let (actual, hit) = limit_command(
             input.speed,
             input.roll,
