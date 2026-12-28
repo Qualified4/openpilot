@@ -344,10 +344,42 @@ struct BoundaryGuard {
     target: f64,
     accel: f64,
     input_hold: f64,
+    return_accel: f64,
 }
 
 impl BoundaryGuard {
-    fn observe(&mut self, lane: &Lane<'_>, half_width: f64) -> Option<()> {
+    // Short plans may not reach 24 m. Missing curvature must not reset line trust.
+    fn road_curvature(lane: &Lane<'_>) -> Option<f64> {
+        let bend = |x: &[f64], y: &[f64]| {
+            let y0 = at(x, y, 0.)?;
+            [12., 6., 3.]
+                .into_iter()
+                .find_map(|h| Some((at(x, y, 2. * h)? - 2. * at(x, y, h)? + y0) / (h * h)))
+        };
+        match (
+            bend(lane.left_x, lane.left_y),
+            bend(lane.right_x, lane.right_y),
+        ) {
+            (Some(l), Some(r)) => Some(
+                (lane.left_prob * l + lane.right_prob * r)
+                    / (lane.left_prob + lane.right_prob).max(0.01),
+            ),
+            (l, r) => l.or(r),
+        }
+    }
+
+    fn observe(
+        &mut self,
+        lane: &Lane<'_>,
+        half_width: f64,
+        sample: &Sample<'_>,
+        ordinary: f64,
+    ) -> Option<()> {
+        // Positive is rightward. Only credit steering beyond the bend itself.
+        let relative = Self::road_curvature(lane).map_or(0., |road| {
+            (sample.model_curvature - road) * sample.speed.powi(2) + ordinary
+        });
+        self.return_accel += (relative - self.return_accel) * DT_MDL / (0.2 + DT_MDL);
         let distances = [
             -at(lane.left_x, lane.left_y, 0.)?,
             at(lane.right_x, lane.right_y, 0.)?,
@@ -365,13 +397,18 @@ impl BoundaryGuard {
             if !self.lines[i].trusted {
                 return 0.;
             }
-            let need = (-spare[i]).max(0.);
+            let away = if i == 0 {
+                self.return_accel
+            } else {
+                -self.return_accel
+            };
+            let need = ((-spare[i]).clamp(0., 0.45) - away.max(0.)).max(0.);
             let force = if probs[other] >= 0.5 {
                 need.min(spare[other].max(0.))
             } else {
                 need
             };
-            force.min(0.45) * confidence[i]
+            force * confidence[i]
         };
         self.target = push(0, 1) - push(1, 0);
         Some(())
@@ -1759,7 +1796,10 @@ impl Centering {
             || (new_frame
                 && guard_lane
                     .as_ref()
-                    .and_then(|l| self.guard.observe(l, self.anchor.half_width()))
+                    .and_then(|l| {
+                        self.guard
+                            .observe(l, self.anchor.half_width(), sample, self.accel_out)
+                    })
                     .is_none())
         {
             self.guard = BoundaryGuard {
@@ -3527,6 +3567,62 @@ mod tests {
         assert!(run(&mut Centering::default(), &sample(22., &lines), 120)
             .iter()
             .all(|(a, _)| *a == 0.));
+    }
+
+    #[test]
+    fn guard_does_not_double_a_return_command() {
+        for (lines, direction) in [(guard_case(), -1.), (bent(0., -0.9, 2.7, 0.), 1.)] {
+            let mut s = sample(22., &lines);
+            s.model_curvature = direction / s.speed.powi(2);
+            let mut c = Centering::default();
+            run(&mut c, &s, 120);
+            assert_eq!(c.guard_accel(), 0.);
+        }
+    }
+
+    #[test]
+    fn guard_keeps_full_force_when_the_model_steers_toward_the_line() {
+        for (lines, direction) in [(guard_case(), -1.), (bent(0., -0.9, 2.7, 0.), 1.)] {
+            let mut s = sample(22., &lines);
+            s.model_curvature = -direction / s.speed.powi(2);
+            let mut c = Centering::default();
+            run(&mut c, &s, 120);
+            assert_eq!(c.guard_accel(), direction * 0.45);
+        }
+    }
+
+    #[test]
+    fn guard_credits_only_the_return_beyond_a_short_bend() {
+        let lines = guard_case();
+        let mut s = sample(20., &lines);
+        s.model_curvature = -0.002;
+        for h in [12., 6., 3.] {
+            let x = [0., h, 2. * h];
+            let left = x.map(|d| -2.7 - 0.001 * d * d);
+            let right = x.map(|d| 0.9 - 0.001 * d * d);
+            let lane = Lane {
+                left_x: &x,
+                left_y: &left,
+                right_x: &x,
+                right_y: &right,
+                ..s.lane.unwrap()
+            };
+            let mut guard = super::BoundaryGuard::default();
+            for _ in 0..100 {
+                guard.observe(&lane, 1.8, &s, -0.15).unwrap();
+            }
+            // Cap first, then deduct the ordinary inward correction one for one.
+            assert!((guard.target + 0.30).abs() < 1e-9);
+            let short = Lane {
+                left_x: &[0., 1.],
+                left_y: &[-2.7; 2],
+                right_x: &[0., 1.],
+                right_y: &[0.9; 2],
+                ..lane
+            };
+            guard.observe(&short, 1.8, &s, -0.15).unwrap();
+            assert!((guard.target + 0.33).abs() < 1e-9);
+        }
     }
 
     #[test]
