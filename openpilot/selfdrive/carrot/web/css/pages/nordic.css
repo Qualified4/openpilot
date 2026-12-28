@@ -386,6 +386,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 #pageLogs :is(.logs-menu__button, .dashcam-expand-btn, .dashcam-menu-btn, .dashcam-selection-row button, .logs-tabs button) { min-height: 44px; }
 #logsTabs { --segmented-control-item-font-size: 15px; --segmented-control-item-font-weight: 600; }
 #pageLogs .dashcam-selection-row { flex-wrap: wrap; }
+#pageLogs .dashcam-selection-row .smallBtn { padding-inline: 12px; }
 #pageLogs .dashcam-rv-status { width: fit-content; background: var(--nordic-tint); color: var(--nordic-accent); border-radius: 8px; }
 #pageTools :is(button.btn, button.smallBtn, .tools-group__toggle) { min-height: 44px; }
 
@@ -483,8 +484,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   #pageLogs .dashcam-route-card { height: auto; }
   #pageLogs .dashcam-route-main { min-width: 0; height: auto; padding: 0 12px 12px; }
   #pageLogs .dashcam-segments { display: flex; flex-direction: column; gap: 10px; }
-  #pageLogs .dashcam-selection-row { order: 1; flex-flow: row wrap; height: auto; justify-content: flex-start; border: 0; padding: 0; }
-  #pageLogs .dashcam-selection-row .smallBtn { width: auto; white-space: nowrap; }
+  #pageLogs .dashcam-selection-row { order: 1; }
   #pageLogs .dashcam-route-preview { min-height: 110px; }
 }
 
@@ -1043,8 +1043,8 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
 }
 #pageLogs .dashcam-route-subtitle { display: block; margin: 4px 0; }
 .nordic-progress-chips { display: grid; gap: 4px; margin-top: 4px; color: var(--nordic-secondary); }
-#pageLogs .dashcam-selection-row { display: flex; flex-wrap: wrap; gap: 8px; }
-#pageLogs .dashcam-selection-row .smallBtn { min-height: 44px; }
+#pageLogs .dashcam-selection-row { display: flex; flex-flow: row wrap; justify-content: flex-start; gap: 8px; height: auto; padding: 0; overflow: visible; border: 0; }
+#pageLogs .dashcam-selection-row .smallBtn { width: auto; min-height: 44px; white-space: nowrap; }
 
 .hybrid-result-kind { color: var(--nordic-secondary); font-weight: 700; }
 .nordic-hero-status { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }

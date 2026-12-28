@@ -8,21 +8,35 @@
   --seg-key-radius: calc(var(--seg-radius) - var(--seg-pad) - 1px);
 }
 
-.studio-key.btn {
-  border: 1px solid var(--nordic-key-line);
+/* Labelled buttons on every tab share one size: 44px tall, 12px corners, 14px
+   text. The filled one is the main action, keycaps are the rest. */
+.studio-key.btn,
+#pageHome :is(.nordic-card, .fold-hardware) .btn:where(:not(.btn--filled)),
+#pageLogs :is(.dashcam-transfer-bar, .nordic-route-actions, .dashcam-selection-row) :is(.btn, .smallBtn),
+#dashcamRoutes [data-action="retry-routes"],
+#pageSetting #btnSettingFabProfileAdd,
+#pageTools #externalModelLibrary > .btn,
+.hybrid-search-head .btn,
+.app-dialog__sheet > :is(.app-dialog__head, .app-dialog__actions) :is(.btn, .smallBtn) {
+  border: 1px solid var(--key-edge, var(--nordic-key-line));
   border-radius: 12px;
-  background: var(--nordic-key);
-  box-shadow: var(--nordic-key-shadow);
+  background: var(--key-face, var(--nordic-key));
+  box-shadow: var(--key-lift, var(--nordic-key-shadow));
   color: var(--nordic-text);
+  font-size: 14px;
   font-weight: 600;
 }
-.studio-key.btn:active:not(:disabled) { box-shadow: none; background: var(--nordic-raised); }
+:is(.btn, .smallBtn):active:not(:disabled) { --key-face: var(--nordic-raised); --key-lift: none; }
+@media (hover: hover) and (pointer: fine) {
+  :is(.btn, .smallBtn):hover:not(:disabled) { --key-edge: color-mix(in srgb, var(--nordic-text) 34%, var(--nordic-key-line)); }
+}
 
 /* Filled accent buttons: a same-hue gradient, a tinted shadow and a warm bevel. No white edge. */
 html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-update-actions > .btn:not(#btnGitForceSync), .btn--filled, .hybrid-primary.btn,
-  .c-state-surface__action--primary, .setting-toolbar-action--primary) { border-width: 0; }
+  .c-state-surface__action--primary, .setting-toolbar-action--primary) { border-radius: 12px; font-weight: 600; }
 html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-update-actions > .btn:not(#btnGitForceSync), .btn--filled, .hybrid-primary.btn,
   .c-state-surface__action--primary, .setting-toolbar-action--primary):not(:disabled) {
+  border-width: 0;
   background: var(--nordic-fill-face) var(--nordic-fill);
   box-shadow: var(--nordic-fill-bevel), var(--nordic-fill-lift);
   color: var(--nordic-on-fill);
@@ -203,7 +217,6 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 #pageSetting #foldCategories button[aria-pressed="false"] { background: none; color: var(--nordic-secondary); }
 #pageSetting #foldCategories button::before { content: none; }
 #pageSetting #foldMore button:not(.btn) { border-radius: 12px; }
-#pageSetting #btnSettingFabProfileAdd { border: 1px solid var(--nordic-card-border); border-radius: var(--inset-radius); }
 #pageSetting #foldHardware { border-color: var(--nordic-card-border); border-radius: var(--inset-radius); }
 
 /* ── Tuner ──────────────────────────────────────────────────── */
@@ -324,9 +337,8 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 .bento-device__id { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 12px; margin: 14px 0 12px; }
 .bento-device__id .fold-name { font-size: 22px; font-weight: 700; }
 .bento-device__id .fold-connection { font-size: 14px; color: var(--nordic-secondary); }
-.bento-device__acts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-#pageTools .bento-device__acts .btn { min-width: 0; min-height: 46px; padding: 0 8px; border-radius: 12px; border-color: var(--nordic-key-line); background: var(--nordic-key); font-size: 14px; white-space: normal; }
-#pageTools .bento-device__acts .btn::after { display: none; }
+.bento-device__acts { display: grid; align-items: end; min-height: 46px; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#pageTools .bento-device__acts .btn { min-width: 0; min-height: 44px; padding: 0 8px; white-space: normal; }
 #btnDeviceInfo::before { content: ""; width: 20px; height: 20px; background: currentColor; mask: var(--fold-info) center / contain no-repeat; }
 #btnDeviceInfo { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 .bento-gauge { position: relative; display: grid; flex: 1 1 auto; place-items: center; margin-top: 4px; }
@@ -356,20 +368,16 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 #updateCard .hybrid-steps li[data-complete="true"] { color: var(--nordic-text); }
 #updateCard .hybrid-steps li[aria-current="step"] { color: var(--nordic-text); font-weight: 700; }
 #updateCard .hybrid-steps li[aria-current="step"]::before { border: 4px solid var(--nordic-mark); background: var(--nordic-surface); }
-#updateCard .nordic-update-actions { min-height: 46px; margin-top: auto; }
+#updateCard .nordic-update-actions { align-items: center; min-height: 46px; margin-top: auto; }
 #updateCard:not([data-update-state="current"]) #nordicDeviceUpdate,
 #updateCard:has(#btnGitForceSync:not([hidden])) #nordicDeviceUpdate { display: none; }
-#pageTools #updateCard .nordic-update-actions > .btn:not(#btnGitForceSync) {
-  min-height: 46px;
-  border-radius: 12px;
-  font-weight: 700;
-}
-#pageTools #updateCard #btnGitForceSync { min-height: 46px; border-radius: 12px; }
+#pageTools #updateCard .nordic-update-actions > .btn { justify-content: center; font-size: 14px; }
+#pageTools #updateCard #btnGitForceSync { border-radius: 12px; font-weight: 600; }
 
 #pageTools .model-library { flex: 1 1 auto; margin: 8px 0; padding: 0; border: 0; background: none; }
 #pageTools .model-library__summary strong { font-size: 19px; letter-spacing: -.025em; }
 #pageTools .model-library__summary p { color: var(--nordic-secondary); font-size: 13px; line-height: 1.45; }
-#pageTools #externalModelLibrary > .btn { min-height: 44px; border: 1px solid var(--nordic-key-line); border-radius: 12px; background: var(--nordic-key); box-shadow: var(--nordic-key-shadow); white-space: nowrap; }
+#pageTools #externalModelLibrary > .btn { min-height: 44px; white-space: nowrap; }
 #pageTools .studio-bento .tool-row.tool-row { padding-inline: 0; }
 #pageTools .bento-links .tool-row.tool-row, #pageTools .bento-model .tool-row.tool-row { flex: 1 0 auto; min-height: 56px; }
 #pageTools :is(.bento-links, .bento-model, .bento-manage__grid) > :is(.tool-row, .tools-group.tools-group)::before { content: none; }

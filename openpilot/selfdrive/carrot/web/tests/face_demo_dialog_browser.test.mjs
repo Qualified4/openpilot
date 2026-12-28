@@ -100,6 +100,7 @@ test("the face demo opens over the device page without moving it, and every way 
             outer,
             inside: fixed.every(b => b.left >= outer.left && b.right <= outer.right && b.top >= outer.top && b.bottom <= outer.bottom),
             scrolls: groups.scrollHeight > groups.clientHeight,
+            apart: box(sheet.querySelector("#btnMiciFaceDemoStop")).top - box(groups).bottom,
             clipped: [...sheet.querySelectorAll("button, .mici-face-demo__groupTitle")].filter(el => el.offsetParent && el.scrollWidth > el.clientWidth + 1).length,
             sideways: groups.scrollWidth - groups.clientWidth,
             title: document.getElementById("appDialogTitle").textContent,
@@ -110,6 +111,7 @@ test("the face demo opens over the device page without moving it, and every way 
         assert.equal(view.title, "캐빈 시연");
         assert.deepEqual(view.actions, [...FACE_DEMO_ACTIONS], label);
         assert.ok(view.inside && view.scrolls, `${label} ${JSON.stringify(view.outer)}`);
+        assert.ok(view.apart >= 0, `${label} ends the demo from the footer, away from Close`);
         assert.equal(view.clipped + view.sideways, 0, label);
         assert.ok(view.outer.left >= 0 && view.outer.top >= 0 && view.outer.right <= width && view.outer.bottom <= height, label);
         if (width <= 640) {

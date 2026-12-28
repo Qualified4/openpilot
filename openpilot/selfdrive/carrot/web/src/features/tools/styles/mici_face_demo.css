@@ -1,5 +1,5 @@
-/* Robot face demo inside the shared dialog. The intro and the status stay in
-   place while the chip groups scroll. Shared theme tokens only, no focus rings. */
+/* Robot face demo inside the shared dialog. The intro and the footer stay in
+   place while the chip groups scroll. Ending the demo sits in the footer, away from Close. Shared theme tokens only, no focus rings. */
 .app-dialog--face-demo {
   --dialog-sheet-width: 760px;
 }
@@ -26,51 +26,11 @@
   font-family: inherit;
 }
 
-.mici-face-demo__intro {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--nordic-line);
-}
-
 .mici-face-demo__subtitle {
-  flex: 1 1 200px;
-  min-width: 0;
   margin: 0;
   color: var(--nordic-secondary);
   font-size: 13px;
   line-height: 1.4;
-}
-
-.mici-face-demo__stop {
-  flex: 0 0 auto;
-  min-height: 44px;
-  min-width: 96px;
-  padding: 0 16px;
-  border: 0;
-  border-radius: 22px;
-  background: var(--nordic-tint);
-  color: var(--nordic-accent);
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-  outline: none !important;
-  box-shadow: none !important;
-  -webkit-tap-highlight-color: transparent;
-  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
-}
-
-.mici-face-demo__stop:active:not(:disabled) {
-  background: color-mix(in srgb, var(--nordic-accent) 28%, transparent);
-}
-
-.mici-face-demo__stop:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
 }
 
 .mici-face-demo__notice {
@@ -132,7 +92,7 @@
   min-width: 44px;
   padding: 8px 14px;
   border: 1px solid transparent;
-  border-radius: 22px;
+  border-radius: 12px;
   background: var(--nordic-surface);
   color: var(--nordic-text, #f3f1ec);
   font-size: 14px;
@@ -166,18 +126,29 @@
 }
 
 .mici-face-demo__chip:focus,
-.mici-face-demo__chip:focus-visible,
-.mici-face-demo__stop:focus,
-.mici-face-demo__stop:focus-visible {
+.mici-face-demo__chip:focus-visible {
   outline: none !important;
   box-shadow: none !important;
 }
 
-.mici-face-demo__status {
-  display: block;
+.mici-face-demo__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   margin-top: 12px;
-  padding-top: 12px;
+  padding-block: 12px 8px;
   border-top: 1px solid var(--nordic-line);
+}
+
+.mici-face-demo__stop {
+  flex: none;
+}
+
+.mici-face-demo__status {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--nordic-secondary);
   font-size: 13px;
   line-height: 1.4;
@@ -201,7 +172,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mici-face-demo__stop,
   .mici-face-demo__chip {
     transition: none;
   }

@@ -151,7 +151,7 @@
   box-shadow: none;
   color: var(--nordic-accent);
   font-size: 14px;
-  font-weight: 680;
+  font-weight: 600;
   white-space: nowrap;
 }
 /* The pill looks 36px tall and is 44px to the finger. */
@@ -160,7 +160,7 @@
   position: absolute;
   inset: 4px 0;
   z-index: -1;
-  border-radius: 18px;
+  border-radius: 10px;
   background: var(--nordic-tint);
 }
 #pageTools .tool-pill.btn--danger { color: var(--nordic-danger); }
@@ -189,13 +189,10 @@
 }
 [aria-checked="true"] > .tool-switch { background: var(--nordic-mark, var(--nordic-accent)); }
 [aria-checked="true"] > .tool-switch::after { transform: translateX(22px); }
-#pageTools .v2-card :is(.nordic-update-actions, .model-library) .btn { border-radius: 22px; }
 
 :is(#pageHome, #pageTools) .fold-hardware { background: radial-gradient(ellipse at 79% 16%, #a8afb73d, transparent 50%), var(--nordic-surface); }
-#pageTools .fold-demo.btn, #pageHome .fold-demo.btn { background: var(--nordic-raised); border-color: transparent; border-radius: 22px; }
 #pageSetting .setting-context { --setting-card-radius: var(--inset-radius); --setting-card-outline: var(--nordic-card-border); }
 #logsTabs { border-radius: 14px; }
-#pageHome :is(.nordic-card .btn, #nordicLiveDrive) { border-color: transparent; border-radius: 22px; }
 #pageSetting :is(#foldCategories, #foldMore) button:not(.btn, [aria-pressed="true"]) { border-color: transparent; }
 #pageSetting :is(#foldCategories, #foldMore) button:not(.btn) { border-radius: 16px; }
 
@@ -204,8 +201,7 @@
 #pageLogs #dashcamRoutes > .dashcam-route-card:only-child { border-radius: var(--inset-radius); }
 #pageLogs .dashcam-route-main { padding: 12px; }
 #pageLogs .dashcam-storage { border-radius: 16px; padding: 12px; }
-#pageLogs :is(.dashcam-transfer-bar, .nordic-route-actions) > .btn { border-color: transparent; border-radius: 22px; padding-inline: 14px; }
-#pageLogs .dashcam-transfer-bar > .btn { background: var(--nordic-surface); }
+#pageLogs :is(.dashcam-transfer-bar, .nordic-route-actions) > .btn { padding-inline: 14px; }
 #pageLogs .dashcam-expand-btn svg {
   box-sizing: border-box;
   width: 32px;
@@ -270,12 +266,11 @@
 @media (max-width: 480px), (850px <= width < 960px) { .fold-services { --row-inset: 12px; } }
 
 /* Actions are pills without outlines. */
-#pageSetting :is(#btnSettingFabProfileAdd, .setting-default-reset), #nordicDeviceUpdate.btn { border-color: transparent; border-radius: 22px; }
+#pageSetting .setting-default-reset { border-color: transparent; border-radius: 12px; }
 
 /* Drive logs */
-#pageLogs .dashcam-transfer-bar > .btn { font-size: 14px; }
 #pageLogs .dashcam-route-card :is(.dashcam-route-subtitle, .dashcam-rv-status, .dashcam-route-badge) { vertical-align: middle; }
-#pageLogs .nordic-route-delete.btn { border-color: transparent; border-radius: 22px; background: var(--nordic-danger-tint); color: var(--nordic-danger); }
+#pageLogs .nordic-route-delete.btn { border-color: transparent; border-radius: 12px; background: var(--nordic-danger-tint); color: var(--nordic-danger); font-size: 14px; }
 @media (min-width: 768px) {
   #pageLogs .hybrid-records { column-gap: 12px; padding-inline-end: var(--logs-content-inline); }
   #pageLogs #dashcamRoutes { padding-inline-end: 0; }
@@ -295,13 +290,13 @@ html[data-theme="light"] {
 /* Sheets: search and dialogs share corners, titles and buttons. */
 .hybrid-search-panel, .app-dialog__sheet { border-color: var(--nordic-card-border); border-radius: var(--inset-radius); }
 .hybrid-search-head h2, .app-dialog__title { font-size: 20px; font-weight: 700; letter-spacing: -.025em; }
-:is(.hybrid-search-head, .hybrid-search-filters) .btn, .app-dialog__sheet > :is(.app-dialog__head, .app-dialog__actions) .btn { border-color: transparent; border-radius: 22px; padding-inline: 16px; }
+:is(.hybrid-search-head, .hybrid-search-filters) .btn, .app-dialog__sheet > :is(.app-dialog__head, .app-dialog__actions) .btn { border-radius: 12px; padding-inline: 16px; }
 .hybrid-search-filters .btn { padding-inline: 4px; }
-.hybrid-search-result.btn { gap: 2px; border-color: transparent; border-radius: 14px; }
+.hybrid-search-result.btn { gap: 2px; border-color: transparent; border-radius: 12px; }
 .hybrid-search-result.btn span { font-size: 14px; }
 #hybridSearchStatus { color: var(--nordic-secondary); font-size: 14px; }
 #hybridSearchInput { border-radius: 14px; }
-.app-dialog__choices--list .app-dialog__choiceBtn--action { border-color: transparent; border-radius: 14px; background: var(--nordic-raised); }
+.app-dialog__choices--list .app-dialog__choiceBtn--action { border-color: transparent; border-radius: 12px; background: var(--nordic-raised); }
 .app-dialog__choices--list .app-dialog__choiceBtn--action.is-current { background: var(--nordic-tint); color: var(--nordic-accent); }
 .rv-transfer-files { border-radius: 14px; }
 
@@ -313,12 +308,10 @@ html[data-theme="light"] {
 #btnToolsNotifications { position: relative; gap: 0; }
 #toolsUnreadCount { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
 .fold-services .fold-vpn svg { width: 21px; }
-#pageSetting #btnSettingFabProfileAdd { background: var(--nordic-surface); }
 #pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments.setting-segments { gap: 0; padding: 0; overflow: hidden; border-color: transparent; border-radius: 14px; background: var(--nordic-raised); }
 #pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments .setting-segment { min-width: 52px; min-height: 44px; border-color: transparent; border-radius: 14px; }
 /* Paint gradients under the transparent border, or their first row repeats there. */
 #nordicHero, :is(#pageHome, #pageTools) .fold-hardware.fold-hardware, #foldDistance, #pageSetting .setting-screen-items--detail .setting { background-origin: border-box; }
-.app-dialog__actions :is(.btn, .smallBtn), #pageLogs .dashcam-selection-row :is(.smallBtn, .btn) { border-color: transparent; border-radius: 22px; }
 .app-dialog__actions :is(.btn, .smallBtn) { padding-inline: 20px; }
 #appDialog .app-dialog__actions :disabled { border-color: transparent; box-shadow: none; }
 @media (width < 768px) {

@@ -304,13 +304,13 @@ function renderPanelMarkup() {
   ).join("");
 
   return `
-    <div class="mici-face-demo__intro">
-      <p class="mici-face-demo__subtitle">오프로드 상태에서 기기(mici) 화면에 표정을 즉시 재생합니다</p>
-      <button id="btnMiciFaceDemoStop" type="button" class="mici-face-demo__stop" data-face-demo-action="stop">시연 종료</button>
-    </div>
+    <p class="mici-face-demo__subtitle">오프로드 상태에서 기기(mici) 화면에 표정을 즉시 재생합니다</p>
     <p id="miciFaceDemoOnroadNotice" class="mici-face-demo__notice" role="status" hidden>주행 중(온로드)에는 안전을 위해 시연 모드가 비활성화됩니다.</p>
     <div class="mici-face-demo__groups">${groupsHtml}</div>
-    <output id="miciFaceDemoStatus" class="mici-face-demo__status" role="status" aria-live="polite">대기 중</output>
+    <div class="mici-face-demo__foot">
+      <output id="miciFaceDemoStatus" class="mici-face-demo__status" role="status" aria-live="polite">대기 중</output>
+      <button id="btnMiciFaceDemoStop" type="button" class="btn studio-key mici-face-demo__stop" data-face-demo-action="stop">시연 종료</button>
+    </div>
   `;
 }
 
