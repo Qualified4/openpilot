@@ -81,6 +81,10 @@ const DEEPENING_LIMIT: f64 = -1.8;
 const DEEPENING_GAIN: f64 = 3.;
 /// Time from a full brake request to its effect, as if the car did nothing until then, s.
 const BRAKE_LAG: f64 = 0.8;
+/// How much speed a lead is believed to be going to lose for each second it has been followed,
+/// m/s2, on top of what it has lost so far. A track that has just appeared says little about how
+/// long its braking will last, and one followed for a few seconds may go on to a stop.
+const LOSS_TRUST: f64 = 20.;
 const MAX_SAMPLE_GAP_NS: u64 = 500_000_000;
 
 /// 0 in town, 1 at road speeds.
@@ -110,6 +114,10 @@ pub(super) struct AccelForecast {
     value: f64,
     /// Time the same radar track has been followed, s.
     age: f64,
+    /// Time the same lead has been seen, by the radar or the camera, s.
+    seen: f64,
+    /// The highest speed it had in that time, m/s.
+    top: f64,
     trend: f64,
     slow_trend: f64,
     /// 0 to 1: the lead is on its way to hard braking. It leads the measured value by the trend, as
@@ -130,12 +138,15 @@ pub(super) struct AccelForecast {
     pub jump: f64,
 }
 
-/// Braking it takes to stop behind a lead that goes on to a stop at `accel`, m/s2. `idle` is the
-/// share of full braking that the car does not have yet.
-fn stopping_need(lead: &Lead, accel: f64, speed: f64, idle: f64, stop: f64) -> f64 {
-    let lead_stop = lead.v_lead.max(0.).powi(2) / (2. * (-accel).max(0.1));
-    let room = lead.d_rel + lead_stop - stop - BRAKE_LAG * idle * speed;
-    speed.powi(2) / (2. * room.max(0.1))
+/// Braking it takes to stay behind a lead that goes on to lose `loss` of its speed at `accel`, m/s2.
+/// It stops if it has no more speed than that. `idle` is the share of full braking that the car does
+/// not have yet.
+fn stopping_need(lead: &Lead, accel: f64, loss: f64, [speed, idle, stop]: [f64; 3]) -> f64 {
+    let loss = loss.min(lead.v_lead.max(0.));
+    let closing = (speed - (lead.v_lead.max(0.) - loss)).max(0.);
+    let lead_brakes = loss.powi(2) / (2. * (-accel).max(0.1));
+    let room = lead.d_rel + lead_brakes - stop - BRAKE_LAG * idle * closing;
+    closing.powi(2) / (2. * room.max(0.1))
 }
 
 impl AccelForecast {
@@ -162,6 +173,8 @@ impl AccelForecast {
         self.age = elapsed
             .filter(|_| lead.radar)
             .map_or(0., |elapsed| self.age + elapsed as f64 * 1e-9);
+        self.seen = elapsed.map_or(0., |elapsed| self.seen + elapsed as f64 * 1e-9);
+        self.top = elapsed.map_or(lead.v_lead, |_| self.top.max(lead.v_lead));
         self.trend = elapsed.map_or(raw, |elapsed| {
             let dt = elapsed as f64 * 1e-9;
             self.trend + dt / (TREND_FILTER + dt) * (raw - self.trend)
@@ -173,7 +186,8 @@ impl AccelForecast {
         self.wavers = road(speed) * (1. - smoothstep((WAVER_LIMIT - self.trend) / 0.5));
         let ahead = raw - self.trend;
         let heading = raw + ahead * if ahead < 0. { HEADING_GAIN } else { 1. };
-        let need = stopping_need(lead, heading, speed, idle, stop);
+        let loss = self.top - lead.v_lead + LOSS_TRUST * self.seen;
+        let need = stopping_need(lead, heading, loss, [speed, idle, stop]);
         self.urgent = smoothstep(self.age / NEW_TRACK)
             * smoothstep(URGENT_ACCEL - heading)
             * (1. - far(spare))
@@ -738,14 +752,14 @@ mod tests {
         run(&mut followed, -1.1, 0.7);
         assert!(run(&mut followed, -1.9, 0.7) > 0.5);
         assert!(followed.jump > 0.5);
-        assert!(stopping_need(&lead(60., 20., -4.), -4., 21., 1., STOP) < URGENT_NEED);
+        assert!(stopping_need(&lead(60., 20., -4.), -4., 20., [21., 1., STOP]) < URGENT_NEED);
         run(&mut far_away, -1.1, 4.);
         assert_eq!(run(&mut far_away, -1.9, 4.), 0.);
         // A car that has just cut in.
         let mut new = AccelForecast::default();
         assert_eq!(run(&mut new, -4., 0.7), 0.);
-        // It is believed after a few samples.
-        for _ in 0..6 {
+        // It is believed when it has been followed for less than a second.
+        for _ in 0..15 {
             run(&mut new, -4., 0.7);
         }
         assert!(new.urgent > 0.9);
@@ -761,6 +775,35 @@ mod tests {
         assert_eq!(jump(50., 0.), NO_WAIT);
         // A car that cuts in and only drives slower does not.
         assert_eq!(jump(40., 10.), 0.);
+    }
+
+    #[test]
+    fn a_short_brake_of_a_new_lead_does_not_make_the_request_jump() {
+        // The lead drives 22 m/s 13 m ahead, slightly slower than the car, and brakes at -3.
+        let car = [22.5, 1., STOP, 22.];
+        let after = |ticks: u64, radar: bool| {
+            let mut filter = AccelForecast::default();
+            let mut car_ahead = lead(13., 22., 0.);
+            car_ahead.radar = radar;
+            for tick in 0..ticks {
+                filter.update(&car_ahead, tick * 50_000_000, 0.3, car);
+            }
+            car_ahead.a_lead_k = -3.;
+            car_ahead.v_lead = 21.7;
+            filter.update(&car_ahead, ticks * 50_000_000, 0.3, car);
+            filter.jump
+        };
+        for radar in [true, false] {
+            assert_eq!(after(0, radar), 0.);
+            assert_eq!(after(4, radar), 0.);
+            // Followed for a while, the same brake may go on to a stop.
+            assert_eq!(after(100, radar), 1.);
+        }
+        // A lead that can lose all its speed is taken to a stop, as is one that already stands.
+        let need = |speed, loss| stopping_need(&lead(30., speed, -4.), -4., loss, [20., 1., STOP]);
+        assert_eq!(need(18., 18.), need(18., 99.));
+        assert_eq!(need(0., 0.), need(0., 99.));
+        assert!(need(18., 4.) < 0.5 * need(18., 18.));
     }
 
     #[test]
