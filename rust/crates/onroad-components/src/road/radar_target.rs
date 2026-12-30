@@ -9,6 +9,7 @@ use model::{Lead, RadarTarget};
 use scene::{Painter, Point, Rect, Rgba, Ribbon};
 
 use super::RoadScene;
+use super::lead_box::meters_text;
 use super::lead_place::bound;
 use crate::tokens::color::status;
 use crate::tokens::font::weight;
@@ -56,7 +57,7 @@ pub fn resolve(ui: &Ui<'_>, target: &RadarTarget) -> Option<Mark> {
     let _ = if still {
         text.try_push('*').map_err(|_| core::fmt::Error)
     } else if ui.is_c3() && mode == WITH_DISTANCE {
-        write!(text, "{sign}{speed}·{}m", round(target.distance))
+        write!(text, "{sign}{speed}·{}", meters_text(target.distance))
     } else {
         write!(text, "{sign}{speed}")
     };
@@ -175,6 +176,38 @@ mod tests {
         now.car.v_ego_mps = 20.0;
         now.road.lead = Some(Lead { distance: 60.0, ..Lead::default() });
         resolve(&ui(&now, device, 0.0, &fonts), &target).map(|mark| mark.text.to_string())
+    }
+
+    #[test]
+    fn speed_and_distance_fit_one_line() {
+        let fonts = fonts();
+        let mut now = UiSnapshot::default();
+        now.settings.show_radar_info = WITH_DISTANCE;
+        let ui = ui(&now, Device::C3, 0.0, &fonts);
+        let t = radar_target::get(ui.device);
+        for (distance, expected) in [(7.25, "-108·7.3m"), (9.95, "-108·10m"), (12.0, "-108·12m")] {
+            let mark = resolve(&ui, &RadarTarget { distance, speed: -30.0, ..CAR }).unwrap();
+            assert_eq!(mark.text.as_str(), expected);
+            let mut scene = scene::Scene::default();
+            let look = Look::value(t.size, mark.color).centered();
+            let width = ui.text(&mut Painter::new(&mut scene), &mark.text, 500.0, 300.0, look);
+            assert_eq!(width, ui.text_width(expected, t.size, weight::VALUE));
+            assert_eq!(scene.glyphs.len(), expected.chars().count());
+            assert!(scene.glyphs.iter().all(|g| g.id != 0 && g.y == 300.0));
+            assert!(scene.glyphs.windows(2).all(|g| g[0].x < g[1].x));
+            // 속도, 구분점, 거리 각각의 실제 글자 윤곽이 서로 침범하지 않는다.
+            let (speed, meters) = expected.split_once('·').unwrap();
+            let mut right = 500.0 - width / 2.0;
+            let mut start = 0;
+            for part in [speed, "·", meters] {
+                let ink = fonts.ink_bounds(&fonts.shape(part, weight::VALUE));
+                let x = scene.glyphs[start].x;
+                assert!(x + ink.left * t.size >= right, "{expected}: {part}");
+                right = x + ink.right * t.size;
+                start += part.chars().count();
+            }
+            assert!(right <= 500.0 + width / 2.0);
+        }
     }
 
     #[test]

@@ -6,8 +6,9 @@ use super::{
 use chrono::NaiveDate;
 use num_traits::ToPrimitive;
 
-pub fn country_zone(country: i32) -> &'static str {
-    match country {
+pub fn country_zone(country: i32) -> Option<&'static str> {
+    Some(match country {
+        0 | 1023 => return None,
         840 => "America/New_York",
         124 => "America/Toronto",
         250 => "Europe/Paris",
@@ -19,7 +20,7 @@ pub fn country_zone(country: i32) -> &'static str {
         36 => "Australia/Sydney",
         356 => "Asia/Kolkata",
         _ => "UTC",
-    }
+    })
 }
 
 fn number(data: &[u8], offset: usize) -> Result<u32, Error> {

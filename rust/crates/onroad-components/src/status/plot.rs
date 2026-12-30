@@ -215,7 +215,8 @@ mod tests {
         let mut now = UiSnapshot::default();
         now.drive.started = true;
         now.road.path = (0..33).map(|i| Point3 { x: i as f32 * 3.0, y: 0.0, z: 1.2 }).collect();
-        now.road.lead = Some(Lead { distance: 32.0, ..Lead::default() });
+        // 짧아진 정수 거리도 그래프와 겹칠 만큼 오른쪽에 둔다.
+        now.road.lead = Some(Lead { distance: 32.0, lateral: -3.0, ..Lead::default() });
         let mut right = |plot| {
             now.plot = plot;
             let layers = Layers::only([Layer::LeadBox]);

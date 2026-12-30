@@ -383,17 +383,22 @@ mod tests {
     }
 
     #[test]
-    fn actual_zero_country_before_capture_selects_utc_at_frame_123() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = canfd_state(dir.path());
-        state.settings.put_bool("ControlsReady", true).unwrap();
-        state.monitor.count = 121;
-        hda_tick(&mut state, 10_000_000, Some(0));
-        assert_eq!(state.time_zone, None);
-        hda_tick(&mut state, 20_000_000, None);
-        assert_eq!(state.time_zone, Some("UTC"));
-        hda_tick(&mut state, 30_000_000, Some(410));
-        assert_eq!(state.time_zone, Some("UTC"));
+    fn unset_hda_countries_wait_for_seoul_and_cannot_override_it() {
+        for unset in [0, 1023] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = canfd_state(dir.path());
+            state.settings.put_bool("ControlsReady", true).unwrap();
+            state.monitor.count = 121;
+            hda_tick(&mut state, 10_000_000, Some(unset));
+            hda_tick(&mut state, 20_000_000, None);
+            assert!(state.time_zone.is_none() && state.zone.is_none());
+            hda_tick(&mut state, 30_000_000, Some(410));
+            assert_eq!(state.time_zone, Some("Asia/Seoul"));
+            assert!(state.zone.is_some());
+            hda_tick(&mut state, 40_000_000, Some(unset));
+            assert_eq!(state.time_zone, Some("Asia/Seoul"));
+            assert!(state.zone.is_some());
+        }
     }
 
     #[test]

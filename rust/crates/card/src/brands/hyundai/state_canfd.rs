@@ -268,13 +268,13 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         }
         ret.set_speed_limit(float32(if limit < 255. { limit } else { 0. })?);
         camera = get(&data, "MapSource")?.trunc() == 2.;
-        // Before the first receipt the parser's zero-filled CountryCode looks like UTC.
+        // The first HDA frames can still contain an unset CountryCode.
         if state.time_zone.is_none() && state.inputs.captured_stamp("hda_info_4a3") > 0 {
-            let zone = super::local_time::country_zone(
-                get(&data, "CountryCode")?.to_i32().ok_or(Error::Numeric)?,
-            );
-            state.time_zone = Some(zone);
-            state.zone = Some(super::local_time::Zone::load(zone)?);
+            let country = get(&data, "CountryCode")?.to_i32().ok_or(Error::Numeric)?;
+            if let Some(zone) = super::local_time::country_zone(country) {
+                state.zone = Some(super::local_time::Zone::load(zone)?);
+                state.time_zone = Some(zone);
+            }
         }
     }
     if state.navigation.wrapped {
