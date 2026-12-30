@@ -19,15 +19,23 @@ const ACCEL_BAND: f64 = 0.25;
 /// Lead braking is taken in full from here, and in part below. A dead band would hide half of a
 /// steady -0.5 m/s2 and make the car catch up later.
 const BRAKE_DOUBT: f64 = 0.4;
-/// Upper limit on `aLeadTau` for a braking lead.
 const BRAKE_TAU: f64 = 0.2;
 /// Lower limit on `aLeadTau` for a braking lead with time to spare. radarState sets zero for hard
 /// braking, which says that a pulse 70 m ahead goes on until the lead stands.
 const FAR_BRAKE_TAU: f64 = 0.4;
 /// Time gap above the boundary at which the lower limit starts and at which it is in full, s.
 const FAR_SPARE: [f64; 2] = [1.5, 3.];
-/// Room missing to the boundary behind a lead that does not brake hard comes back this fast, s.
-const BOUNDARY_REGAIN: f64 = 1.2;
+/// Room missing to the boundary behind a lead that does not brake hard comes back in about this
+/// time, s: the first value when the closing speed needs `REGAIN_NEED`, both when there is none.
+const BOUNDARY_REGAIN: [f64; 2] = [1.2, 2.];
+const REGAIN_NEED: f64 = 3.;
+/// Lead acceleration from which full braking is prepared, and the range up to all of it, m/s2.
+const URGENT_ACCEL: [f64; 2] = [-2., 1.];
+const TREND_FILTER: f64 = 0.2;
+/// Braking for the stop from which it is urgent, up to 1 m/s2 more.
+const URGENT_NEED: f64 = 2.5;
+/// Time from a full brake request to its effect, as if the car did nothing until then, s.
+const BRAKE_LAG: f64 = 0.8;
 const MAX_SAMPLE_GAP_NS: u64 = 500_000_000;
 
 /// Time in which a small error to a goal moving at `speed` is closed, s.
@@ -50,11 +58,32 @@ fn chase_speed(lead: f64) -> f64 {
 pub(super) struct AccelForecast {
     track: Option<(i32, u64)>,
     value: f64,
+    /// Time the same radar track has been followed, s.
+    age: f64,
+    trend: f64,
+    /// 0 to 1: the lead is on its way to hard braking. It leads the measured value by the trend, as
+    /// 0.1 s is worth 2 m at highway speed. A new track, such as a cut-in, starts at 0.
+    pub urgent: f64,
+}
+
+/// Braking it takes to stop behind a lead that goes on to a stop at `accel`, m/s2. `idle` is the
+/// share of full braking that the car does not have yet.
+fn stopping_need(lead: &Lead, accel: f64, speed: f64, idle: f64, stop: f64) -> f64 {
+    let lead_stop = lead.v_lead.max(0.).powi(2) / (2. * (-accel).max(0.1));
+    let room = lead.d_rel + lead_stop - stop - BRAKE_LAG * idle * speed;
+    speed.powi(2) / (2. * room.max(0.1))
 }
 
 impl AccelForecast {
-    /// `spare` is the time gap left above the boundary, s.
-    pub fn update(&mut self, lead: &Lead, stamp: u64, spare: f64) -> f64 {
+    /// `spare` is the time gap left above the boundary, s. The last argument holds the car's speed,
+    /// the share of full braking it does not have yet, and the standstill distance.
+    pub fn update(
+        &mut self,
+        lead: &Lead,
+        stamp: u64,
+        spare: f64,
+        [speed, idle, stop]: [f64; 3],
+    ) -> f64 {
         let raw = lead.a_lead_k;
         let elapsed = self
             .track
@@ -66,6 +95,18 @@ impl AccelForecast {
             let dt = elapsed as f64 * 1e-9;
             self.value + dt / (ACCEL_FILTER + dt) * (raw - self.value)
         });
+        self.age = elapsed
+            .filter(|_| lead.radar)
+            .map_or(0., |elapsed| self.age + elapsed as f64 * 1e-9);
+        self.trend = elapsed.map_or(raw, |elapsed| {
+            let dt = elapsed as f64 * 1e-9;
+            self.trend + dt / (TREND_FILTER + dt) * (raw - self.trend)
+        });
+        let heading = raw + (raw - self.trend);
+        self.urgent = smoothstep(self.age - 1.)
+            * smoothstep((URGENT_ACCEL[0] - heading) / URGENT_ACCEL[1])
+            * (1. - far(spare))
+            * smoothstep(stopping_need(lead, heading, speed, idle, stop) - URGENT_NEED);
         self.track = Some((lead.radar_track_id, stamp));
         let hard = smoothstep((-raw - 1.) / 0.5);
         // Stops and launches need every bit of evidence there is.
@@ -86,8 +127,17 @@ impl AccelForecast {
 
 /// `tau`, raised for a lead that is far away: its braking counts, but not all the way to a stop.
 fn far_tau(tau: f64, spare: f64) -> f64 {
-    let far = smoothstep((spare - FAR_SPARE[0]) / (FAR_SPARE[1] - FAR_SPARE[0]));
-    tau + far * (FAR_BRAKE_TAU - tau).max(0.)
+    tau + far(spare) * (FAR_BRAKE_TAU - tau).max(0.)
+}
+
+/// 0 to 1 for a lead that is far away by the time gap left above the boundary.
+fn far(spare: f64) -> f64 {
+    smoothstep((spare - FAR_SPARE[0]) / (FAR_SPARE[1] - FAR_SPARE[0]))
+}
+
+/// Upper limit on `aLeadTau` for a braking lead. One that is nearly standing does stop.
+fn brake_tau(lead: f64) -> f64 {
+    BRAKE_TAU - 0.15 * (1. - smoothstep((lead - 2.) / 4.))
 }
 
 /// The lead path for comfort, with the filtered acceleration.
@@ -101,7 +151,7 @@ pub(super) fn forecast(
     // radarState lets a mild brake fade within a second. The filter has already seen it last, and
     // a forecast that keeps ending it makes the car catch up with one hard brake later.
     let a_lead_tau = if accel < 0. {
-        far_tau(lead.a_lead_tau.min(BRAKE_TAU), spare)
+        far_tau(lead.a_lead_tau.min(brake_tau(lead.v_lead)), spare)
     } else {
         lead.a_lead_tau
     };
@@ -133,8 +183,13 @@ pub(super) fn boundary_path(
         * (1. - smoothstep(-lead.a_lead_k - 1.5))
         * smoothstep((lead.v_lead - 2.) / 4.);
     if missing > 0. {
+        let closing = (speed - lead.v_lead).max(0.);
+        let need = closing.powi(2) / (2. * (lead.d_rel - stop).max(0.5));
+        let regain =
+            BOUNDARY_REGAIN[0] + BOUNDARY_REGAIN[1] * (1. - smoothstep(need / REGAIN_NEED));
         for (row, time) in path.iter_mut().zip(TIMES) {
-            row[0] += missing * (-time / BOUNDARY_REGAIN).exp();
+            // Flat at the start, so that the braking builds up.
+            row[0] += missing * (-(time / regain).powi(2)).exp();
         }
     }
     path
@@ -300,8 +355,14 @@ impl Boundary {
         Self {
             delay: 0.3,
             decel: 4.,
-            margin: (stop - 0.2).max(2.5).min(stop),
+            margin: stop,
         }
+    }
+
+    /// Reaction time to plan with. Longer near a stop, where the car creeps on for a moment, and
+    /// for a lead that starts to brake hard, where card and the brakes take about 0.5 s more.
+    pub fn planning_delay(&self, speed: f64, urgent: f64) -> f64 {
+        self.delay + 0.6 * (1. - smoothstep(speed / 4.)) + 0.5 * urgent
     }
 
     pub fn obstacle(&self, [position, speed]: [f64; 2]) -> f64 {
@@ -327,6 +388,7 @@ mod tests {
     use super::*;
 
     const STOP: f64 = 3.5;
+    const CAR: [f64; 3] = [15., 1., STOP];
     const OPEN: Bounds = Bounds {
         cruise: 25.,
         minimum_accel: -2.,
@@ -426,7 +488,7 @@ mod tests {
     fn small_wobble_is_ignored_and_hard_braking_is_not_delayed() {
         let mut filter = AccelForecast::default();
         let mut run = |accel, tick: u64, spare| {
-            filter.update(&lead(20., 15., accel), tick * 50_000_000, spare)
+            filter.update(&lead(20., 15., accel), tick * 50_000_000, spare, CAR)
         };
         // The first sample of a track is taken as it is.
         run(0., 1, 1.);
@@ -450,13 +512,19 @@ mod tests {
     #[test]
     fn a_new_track_or_a_stopping_lead_uses_the_measured_acceleration() {
         let mut filter = AccelForecast::default();
-        filter.update(&lead(20., 15., 0.), 50_000_000, 1.);
+        filter.update(&lead(20., 15., 0.), 50_000_000, 1., CAR);
         let mut other = lead(12., 15., -0.8);
         other.radar_track_id = 9;
-        let seen = filter.update(&other, 100_000_000, 0.);
+        let seen = filter.update(&other, 100_000_000, 0., CAR);
         assert!((seen + 0.8).abs() < 1e-9);
-        assert_eq!(filter.update(&lead(6., 1.5, -0.4), 150_000_000, 1.), -0.4);
-        assert_eq!(filter.update(&lead(6., 1.5, 0.3), 200_000_000, 1.), 0.3);
+        assert_eq!(
+            filter.update(&lead(6., 1.5, -0.4), 150_000_000, 1., CAR),
+            -0.4
+        );
+        assert_eq!(
+            filter.update(&lead(6., 1.5, 0.3), 200_000_000, 1., CAR),
+            0.3
+        );
     }
 
     #[test]
@@ -497,7 +565,7 @@ mod tests {
             (path[node][0] - raw[node][0]) / -room
         };
         assert!((short(0., 10., 0) - 1.).abs() < 1e-9);
-        assert!((0. ..0.1).contains(&short(0., 10., 7)));
+        assert!((0. ..0.1).contains(&short(0., 10., 11)));
         assert_eq!(short(-3., 10., 0), 0.);
         assert_eq!(short(0., 1.5, 0), 0.);
         // With room left nothing is added.
@@ -509,12 +577,41 @@ mod tests {
     }
 
     #[test]
+    fn only_a_followed_lead_on_its_way_to_hard_braking_is_urgent() {
+        let run = |filter: &mut AccelForecast, accel: f64, spare: f64| {
+            let stamp = filter.track.map_or(0, |(_, last)| last) + 50_000_000;
+            filter.update(&lead(22., 20., accel), stamp, spare, [21., 1., STOP]);
+            filter.urgent
+        };
+        let mut followed = AccelForecast::default();
+        for _ in 0..60 {
+            assert_eq!(run(&mut followed, 0., 0.7), 0.);
+        }
+        let mut other = followed;
+        // A brake that deepens slowly is left to the normal plan.
+        for step in 0..14 {
+            assert!(run(&mut other, -0.12 * f64::from(step), 0.7) < 0.1);
+        }
+        let mut far_away = followed;
+        // One that deepens fast is seen before the lead itself has reached -2 m/s2.
+        run(&mut followed, -1.1, 0.7);
+        assert!(run(&mut followed, -1.9, 0.7) > 0.5);
+        assert!(stopping_need(&lead(60., 20., -4.), -4., 21., 1., STOP) < URGENT_NEED);
+        run(&mut far_away, -1.1, 4.);
+        assert_eq!(run(&mut far_away, -1.9, 4.), 0.);
+        // A car that has just cut in.
+        let mut new = AccelForecast::default();
+        run(&mut new, 0., 0.7);
+        assert_eq!(run(&mut new, -4., 0.7), 0.);
+    }
+
+    #[test]
     fn a_repeated_sample_does_not_move_the_filter() {
         let mut filter = AccelForecast::default();
-        filter.update(&lead(20., 15., 0.), 50_000_000, 1.);
-        filter.update(&lead(20., 15., -0.9), 100_000_000, 0.);
+        filter.update(&lead(20., 15., 0.), 50_000_000, 1., CAR);
+        filter.update(&lead(20., 15., -0.9), 100_000_000, 0., CAR);
         let value = filter.value;
-        filter.update(&lead(20., 15., -0.9), 100_000_000, 0.);
+        filter.update(&lead(20., 15., -0.9), 100_000_000, 0., CAR);
         assert_eq!(filter.value, value);
     }
 

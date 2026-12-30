@@ -7,12 +7,13 @@ use super::{
     trajectory, Input, LongitudinalMpc, MpcSource, PlannerMode, Weights, TIMES,
 };
 use crate::{
+    carrot::CarrotPlanner,
     lead_response::{self, ResponseInput},
     solver::{Field, Statistic},
     standstill_planning::low_speed_lead_creep_suppress,
-    Error,
+    traffic_stop, Error,
 };
-use openpilot_control_policy::math::{interp, maximum, uphill_gravity};
+use openpilot_control_policy::math::{interp, maximum, smoothstep, uphill_gravity};
 
 // A brief slowdown from highway speed must not spend braking distance before
 // the next acceleration. Ease recovery back in only on return to city speed.
@@ -23,14 +24,13 @@ fn city_reentry(highway: &mut bool, speed: f64) -> f64 {
         *highway = false;
     }
     if *highway {
-        1. - openpilot_control_policy::math::smoothstep((speed * 3.6 - 50.) / 5.)
+        1. - smoothstep((speed * 3.6 - 50.) / 5.)
     } else {
         1.
     }
 }
 
 fn recovery_weight(speed: f64, leads: [&crate::lead::Lead; 2], desired: [f64; 2]) -> f64 {
-    use openpilot_control_policy::math::smoothstep;
     if !(2.5..65. / 3.6).contains(&speed) {
         return 0.;
     }
@@ -49,6 +49,23 @@ fn recovery_weight(speed: f64, leads: [&crate::lead::Lead; 2], desired: [f64; 2]
     }
     let slow = 1. - smoothstep((speed - 13.89) / 4.17);
     weight.unwrap_or(0.) * smoothstep((speed - 2.5) / 2.5) * slow
+}
+
+/// How far past the distance the driver has set the older plan stops at a red light, m. The setting
+/// was tuned by where the car ended up, so the reference path aims there.
+fn stop_line_carry(carrot: &CarrotPlanner, speed: f64) -> f64 {
+    let model_lead = carrot.traffic_stop_model_lead_offset;
+    if model_lead.is_finite() && model_lead > 0. {
+        // A standing car behind the line: keep the distance to it.
+        return 0.;
+    }
+    // The model's stop used to come in late by 0.4 s of driving, a distance set by hand did not.
+    let late = if carrot.user_stop_distance >= 0. {
+        0.
+    } else {
+        1.5
+    };
+    late + 0.5 + traffic_stop::creep_allowance(speed)
 }
 
 struct Follow<'a> {
@@ -580,6 +597,9 @@ impl LongitudinalMpc {
         let mut goals = [None; 3];
         // Without a lead the boundary is far out of reach.
         let mut nearest = [1e4_f64; 13];
+        self.urgent = 0.;
+        // Share of full braking that the car does not have yet.
+        let idle = (1. + input.measured_acceleration / 4.).clamp(0., 1.);
         for (index, lead) in leads.into_iter().enumerate() {
             if !lead.status {
                 self.accel_forecasts[index] = Default::default();
@@ -587,7 +607,13 @@ impl LongitudinalMpc {
             }
             let room = boundary.obstacle(follow.physical[index][0]) - boundary.distance(speed);
             let spare = room / speed.max(1.);
-            let accel = self.accel_forecasts[index].update(lead, input.sample_ns, spare);
+            let accel = self.accel_forecasts[index].update(
+                lead,
+                input.sample_ns,
+                spare,
+                [speed, idle, stop],
+            );
+            self.urgent = self.urgent.max(self.accel_forecasts[index].urgent);
             let mut path = reference::forecast(lead, accel, speed, stop, spare);
             let edge = reference::boundary_path(lead, speed, stop, room, spare);
             for (node, row) in edge.into_iter().enumerate() {
@@ -610,7 +636,7 @@ impl LongitudinalMpc {
             }));
             self.base_desired_distances[index] = path[0][0] - goals[index].map_or(0., |g| g.x[0]);
         }
-        let line = follow.obstacles.rows[0][3] - stop;
+        let line = follow.obstacles.rows[0][3] - stop + stop_line_carry(input.carrot, speed);
         if line < 500. {
             goals[2] = Some(Goal::stop_line(line));
         }
@@ -637,7 +663,13 @@ impl LongitudinalMpc {
         };
         self.response_active = false;
         self.response_level = 0;
-        self.set_tracking_weights()?;
+        let stopping = if path.source.is_some() {
+            1. - smoothstep(path.v[12])
+        } else {
+            0.
+        };
+        self.set_tracking_weights(stopping, self.urgent)?;
+        let delay = boundary.planning_delay(speed, self.urgent * idle);
         for (i, obstacle) in nearest.into_iter().enumerate() {
             self.reference[i] = [0., path.x[i], path.v[i], 0., 0., 0.];
             let row = &self.reference[i];
@@ -649,7 +681,7 @@ impl LongitudinalMpc {
             self.parameters[i][2..].copy_from_slice(&[
                 obstacle,
                 self.previous_acceleration[i],
-                boundary.delay,
+                delay,
                 1.,
                 boundary.decel,
                 boundary.margin,

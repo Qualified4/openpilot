@@ -91,9 +91,14 @@ pub fn distance_adjust(configured: f64, speed: f64, model_lead_offset: f64) -> f
     if model_lead_offset.is_finite() && model_lead_offset > 0. {
         model_lead_offset
     } else {
-        let speed = if speed.is_finite() { speed.max(0.) } else { 0. };
-        configured - 0.35 * (1. - openpilot_control_policy::math::smoothstep(speed / 1.5))
+        configured - creep_allowance(speed)
     }
+}
+
+/// Taken off the stop distance at walking speed, for a car that rolls on after the plan's stop.
+pub fn creep_allowance(speed: f64) -> f64 {
+    let speed = if speed.is_finite() { speed.max(0.) } else { 0. };
+    0.35 * (1. - openpilot_control_policy::math::smoothstep(speed / 1.5))
 }
 
 pub fn obstacle_distance(stop: f64, cruise: f64, adjustment: f64) -> Result<f64, Error> {

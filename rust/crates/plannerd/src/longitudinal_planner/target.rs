@@ -89,6 +89,11 @@ impl LongitudinalPlanner {
         }
         self.base_acceleration = base;
         self.target_jerk = self.jerk_trajectory[0];
+        // The plan is at full braking long before the car. card raises the request by this jerk.
+        let behind = self.mpc.urgent * (self.target_acceleration - car.a_ego);
+        if behind < 0. {
+            self.target_jerk = minimum(self.target_jerk, behind);
+        }
         Ok(())
     }
 

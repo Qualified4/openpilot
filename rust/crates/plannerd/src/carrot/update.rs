@@ -169,7 +169,7 @@ impl CarrotPlanner {
     }
 
     /// Filtered distance of the model's path end: [raw, limited on the way down].
-    fn model_stop(
+    pub(super) fn model_stop(
         &mut self,
         position: f64,
         speed: f64,
@@ -189,6 +189,10 @@ impl CarrotPlanner {
         } else if let (Some(held), TrafficState::Red) = (held, self.traffic_state) {
             (self.stop_filter, self.stop_filter2) = held.resume(position).unwrap_or_default();
             self.stop_x_rate_limited = None;
+        }
+        if self.stop_moves_with_car {
+            self.stop_filter.shift(-speed * 0.05);
+            self.stop_filter2.shift(-speed * 0.05);
         }
         self.stop_filter.push(position);
         self.stop_filter2.push(self.stop_filter.median()?);

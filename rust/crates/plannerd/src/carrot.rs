@@ -108,6 +108,8 @@ pub struct CarrotPlanner {
     pub following: FollowingTime,
     pub traffic_state: TrafficState,
     pub x_state: XState,
+    /// Move the filtered stop closer as the car drives, so that it does not come in late.
+    pub stop_moves_with_car: bool,
     stop_filter: Window<3>,
     stop_filter2: Window<15>,
     held_stop: Option<HeldStop>,
@@ -161,6 +163,7 @@ impl CarrotPlanner {
             following: FollowingTime::default(),
             traffic_state: TrafficState::Off,
             x_state: XState::Cruise,
+            stop_moves_with_car: false,
             stop_filter: Window::default(),
             stop_filter2: Window::default(),
             held_stop: None,
@@ -556,6 +559,26 @@ mod stop_release_tests {
                 ))
             })
             .collect()
+    }
+
+    #[test]
+    fn a_stop_that_moves_with_the_car_does_not_come_in_late() -> Result<(), Error> {
+        let mut late = [0.; 2];
+        for (moves, late) in [false, true].into_iter().zip(&mut late) {
+            let mut planner = CarrotPlanner::new(&mut Settings)?;
+            planner.stop_moves_with_car = moves;
+            let mut position = 60.;
+            for _ in 0..40 {
+                position -= 10. * 0.05;
+                planner.model_stop(position, 10., (false, false))?;
+            }
+            *late = planner.x_stop - position;
+        }
+        assert!(
+            (late[0] - 4.).abs() < 1e-6 && late[1].abs() < 1e-6,
+            "{late:?}"
+        );
+        Ok(())
     }
 
     #[test]

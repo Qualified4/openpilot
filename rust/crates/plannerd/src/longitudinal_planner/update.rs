@@ -26,6 +26,7 @@ impl LongitudinalPlanner {
         let car = input.carrot.car;
         let speed = car.v_ego;
         let cruise_kph = minimum(car.v_cruise, 145.);
+        carrot.stop_moves_with_car = self.mpc.two_layer;
         self.cruise_kph = carrot.update(
             &input.carrot,
             cruise_kph,

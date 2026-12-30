@@ -183,12 +183,16 @@ impl LongitudinalMpc {
     }
 
     /// The two-layer weights: the same for every gap, speed, stop and launch.
-    pub(super) fn set_tracking_weights(&mut self) -> Result<(), Error> {
-        self.change_cost = 80.;
+    /// `stopping`: the reference ends in a stop, which has a place and not just a speed.
+    /// `urgent`: the lead starts to brake hard. Both from 0 to 1.
+    pub(super) fn set_tracking_weights(&mut self, stopping: f64, urgent: f64) -> Result<(), Error> {
+        let light = 1. - 0.7 * urgent;
+        let position = 0.1 + 1.9 * stopping;
+        self.change_cost = 80. * light;
         self.jerk_cost_factor = 1.;
         self.weight_cache.write(
             self.mode,
-            [0., 0.1, 4., 0., self.change_cost, 40.],
+            [0., position, 4., 0., self.change_cost, 40. * light],
             &[0.; 12],
             BOUNDARY_SLACK,
             |stage, field, values| self.solver.set(stage, field, values),
