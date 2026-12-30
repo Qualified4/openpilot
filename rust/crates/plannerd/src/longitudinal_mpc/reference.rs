@@ -45,6 +45,17 @@ const JUMP_NEED: f64 = 3.1;
 const NO_WAIT: f64 = 4.;
 /// Time after which the acceleration of a new track tells something, s.
 const NEW_TRACK: f64 = 0.3;
+/// Lead braking is let go this slowly, s, unless the lead pulls away. It is taken up at once.
+const LET_GO_TIME: f64 = 1.6;
+/// The part of it that is let go slowly, m/s2. More would brake twice for one hard brake.
+const LET_GO_LIMIT: f64 = 0.8;
+/// Behind a lead that slows down on the way to a stop the car keeps at least this brake, m/s2, for
+/// half of `EASE_TIME` after the lead has stopped braking, and lets it go over the other half.
+const EASE_BRAKE: f64 = 0.4;
+const EASE_TIME: f64 = 5.;
+const EASE_ACCEL: f64 = -0.25;
+/// All of this is for town speeds: in full up to here and gone 5 m/s above.
+const EASE_SPEED: f64 = 12.;
 /// Share of a brake that gets harder which the comfort forecast adds.
 const DEEPENING_GAIN: f64 = 3.;
 /// Time from a full brake request to its effect, as if the car did nothing until then, s.
@@ -78,6 +89,12 @@ pub(super) struct AccelForecast {
     /// 0 to 1: the lead is on its way to hard braking. It leads the measured value by the trend, as
     /// 0.1 s is worth 2 m at highway speed. A new track, such as a cut-in, starts at 0.
     pub urgent: f64,
+    /// Lead braking as the forecast takes it, let go slowly.
+    held: f64,
+    /// 1 while the lead brakes, then down to 0 over `EASE_TIME`.
+    memory: f64,
+    /// 0 to 1: how much of `EASE_BRAKE` stays on.
+    pub ease: f64,
     /// How fast the request may get harder, from 0 to `NO_WAIT`. Only a stop that takes nearly all
     /// the braking there is lets it jump.
     pub jump: f64,
@@ -153,7 +170,45 @@ impl AccelForecast {
         // filters keep noise out, which would lengthen the gap behind a steady lead.
         let deepening =
             (self.trend - self.slow_trend).min(0.) * smoothstep((-self.trend - 0.2) / 0.6);
-        direct * raw + (1. - direct) * calm + DEEPENING_GAIN * deepening
+        let taken = direct * raw + (1. - direct) * calm + DEEPENING_GAIN * deepening;
+        self.let_go(lead, elapsed, taken, speed, stop)
+    }
+
+    /// A lead on its way to a stop brakes in steps. Following each one lets the brake go and takes
+    /// it up again, where a driver keeps it on lightly. A lead that pulls away ends all of it.
+    fn let_go(
+        &mut self,
+        lead: &Lead,
+        elapsed: Option<u64>,
+        taken: f64,
+        speed: f64,
+        stop: f64,
+    ) -> f64 {
+        let raw = lead.a_lead_k;
+        // 0.1 m/s2 is noise, and enough of it right after the car has slowed more than its lead.
+        let leaving = raw > 0.3 || (raw > 0.15 && lead.v_lead > speed + 0.5);
+        let Some(elapsed) = elapsed.filter(|_| !leaving) else {
+            (self.held, self.memory, self.ease) = (taken, 0., 0.);
+            return taken;
+        };
+        let dt = elapsed as f64 * 1e-9;
+        self.held = if taken > self.held {
+            self.held + dt / (LET_GO_TIME + dt) * (taken - self.held)
+        } else {
+            taken
+        };
+        self.memory = if self.trend < EASE_ACCEL {
+            1.
+        } else {
+            (self.memory - dt / EASE_TIME).max(0.)
+        };
+        let town = 1. - smoothstep((speed - EASE_SPEED) / 5.);
+        let faster = smoothstep((lead.v_lead - speed - 1.5) / 1.5);
+        let far = smoothstep((lead.d_rel - stop - speed - 15.) / 10.);
+        // Nearly standing, the car has to be free to creep up to the lead.
+        self.ease = smoothstep(2. * self.memory * town * (1. - faster) * (1. - far))
+            * smoothstep((speed - 1.) / 2.);
+        taken + town * (self.held.max(-LET_GO_LIMIT) - taken).min(0.)
     }
 }
 
@@ -294,6 +349,11 @@ impl Goal {
             })
             .fold(0., f64::max)
     }
+}
+
+/// The highest acceleration of the reference: `ease` turns it into a light brake.
+pub(super) fn eased_maximum(maximum: f64, ease: f64) -> f64 {
+    maximum * (1. - ease) - EASE_BRAKE * ease
 }
 
 pub(super) struct Bounds {
@@ -530,7 +590,12 @@ mod tests {
         }
         // A sudden one counts for a little more.
         assert!((-2.5..=-2.).contains(&run(-2., 100, 1.)));
-        // A steady mild brake is taken in full, or the car would have to catch up.
+        // A steady mild brake is taken in full, or the car would have to catch up. In town the
+        // harder one before it is let go slowly, so this is at road speed.
+        let mut run = |accel, tick: u64, spare| {
+            let car = [EASE_SPEED + 5., 1., STOP];
+            filter.update(&lead(20., 15., accel), tick * 50_000_000, spare, car)
+        };
         for tick in 101..150 {
             run(-0.5, tick, 1.);
         }
@@ -555,8 +620,8 @@ mod tests {
             -0.4
         );
         assert_eq!(
-            filter.update(&lead(6., 1.5, 0.3), 200_000_000, 1., CAR),
-            0.3
+            filter.update(&lead(6., 1.5, 0.4), 200_000_000, 1., CAR),
+            0.4
         );
     }
 
@@ -678,6 +743,74 @@ mod tests {
             let accel = [0.3, -0.3, 0.1, -0.2][step % 4];
             assert!(run(&mut noisy, accel).abs() < 0.05);
         }
+    }
+
+    #[test]
+    fn a_brake_in_steps_is_let_go_slowly_unless_the_lead_pulls_away() {
+        let run = |filter: &mut AccelForecast, speed: f64, accel: f64| {
+            let stamp = filter.track.map_or(0, |(_, last)| last) + 50_000_000;
+            filter.update(&lead(14., speed, accel), stamp, 0.7, [10., 1., STOP])
+        };
+        let braked = {
+            let mut filter = AccelForecast::default();
+            for _ in 0..40 {
+                run(&mut filter, 9., -0.8);
+            }
+            filter
+        };
+        assert_eq!(braked.ease, 1.);
+        // Harder braking counts at once, also after a pause.
+        let mut filter = braked;
+        assert!(run(&mut filter, 9., -2.) <= -2.);
+        // A pause: half of it is still there after a second, the light brake for longer.
+        let mut filter = braked;
+        let mut taken = 0.;
+        for _ in 0..20 {
+            taken = run(&mut filter, 9., 0.);
+        }
+        assert!((-0.6..-0.3).contains(&taken), "{taken}");
+        for _ in 0..20 {
+            run(&mut filter, 9., 0.05);
+        }
+        assert_eq!(filter.ease, 1.);
+        for _ in 0..120 {
+            taken = run(&mut filter, 9., 0.);
+        }
+        assert_eq!(filter.ease, 0.);
+        assert!(taken > -0.05);
+        // The lead speeds up, or is faster and gains speed, or is another one.
+        for (speed, accel) in [(9., 0.35), (10.6, 0.2)] {
+            let mut filter = braked;
+            // Only the filter for noise is left, as if nothing had been held.
+            let taken = run(&mut filter, speed, accel);
+            assert_eq!((filter.held, filter.ease), (taken, 0.));
+        }
+        let mut filter = braked;
+        let mut other = lead(14., 9., 0.);
+        other.radar_track_id = 9;
+        assert_eq!(filter.update(&other, 9_000_000_000, 0.7, CAR), 0.);
+        assert_eq!(filter.ease, 0.);
+        // Nearly standing the car may creep, and a road speed lead is followed as before.
+        for speed in [1., 17.] {
+            let mut filter = braked;
+            filter.update(&lead(14., speed, 0.), 2_050_000_000, 0.7, [speed, 1., STOP]);
+            assert_eq!(filter.ease, 0., "{speed}");
+        }
+    }
+
+    #[test]
+    fn an_eased_reference_keeps_a_light_brake() {
+        let maximum_accel = eased_maximum(OPEN.maximum_accel, 1.);
+        let path = path(
+            10.,
+            [None; 3],
+            &Bounds {
+                maximum_accel,
+                ..OPEN
+            },
+        );
+        assert!((path.v[6] - (10. - EASE_BRAKE * TIMES[6])).abs() < 1e-6);
+        assert_eq!(eased_maximum(1.6, 0.), 1.6);
     }
 
     #[test]

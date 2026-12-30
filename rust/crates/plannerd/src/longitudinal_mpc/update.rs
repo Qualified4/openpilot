@@ -648,7 +648,10 @@ impl LongitudinalMpc {
             &Bounds {
                 cruise: follow.cruise,
                 minimum_accel: self.cruise_minimum_accel,
-                maximum_accel: self.maximum_accel,
+                maximum_accel: reference::eased_maximum(
+                    self.maximum_accel,
+                    self.accel_forecasts[0].ease,
+                ),
             },
         );
         self.source = match path.source {
