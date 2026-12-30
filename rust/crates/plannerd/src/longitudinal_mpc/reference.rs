@@ -1,0 +1,425 @@
+//! Layer one of the two-layer ACC: one reference path for the MPC to track.
+//!
+//! The goal is always next to the lead, `L(t) - D(u(t))`, and depends on the lead alone. How the
+//! car gets there is the job of the speed limit below. Keeping clear of the lead is the job of the
+//! separate boundary, which uses the unfiltered radar path.
+use super::{safety_gap::SafetyGap, trajectory, TIMES};
+use crate::lead::Lead;
+use openpilot_control_policy::math::smoothstep;
+
+/// Closing speed is shed at a constant rate on the way to the goal: what it takes, in this range.
+const APPROACH_DECEL: [f64; 2] = [0.6, 1.];
+/// The reference may brake this hard for comfort, and up to `MAX_BRAKE` if the goal needs it.
+const COMFORT_BRAKE: f64 = 1.;
+const MAX_BRAKE: f64 = 4.;
+/// Time in which a distance that is already missing is regained, s.
+const REGAIN_TIME: f64 = 6.;
+const ACCEL_FILTER: f64 = 0.4;
+const ACCEL_BAND: f64 = 0.25;
+/// Upper limit on `aLeadTau` for a braking lead.
+const BRAKE_TAU: f64 = 0.2;
+const MAX_SAMPLE_GAP_NS: u64 = 500_000_000;
+
+/// Time in which a small error to a goal moving at `speed` is closed, s.
+fn close_time(speed: f64) -> f64 {
+    (1.7 + 0.1 * speed).min(3.5)
+}
+
+/// Time in which the car takes up a higher speed limit, s. Short for a launch.
+fn speed_up_time(speed: f64) -> f64 {
+    (0.8 + 0.15 * speed).min(2.5)
+}
+
+/// How much faster than its lead the car may get by accelerating, m/s.
+fn chase_speed(lead: f64) -> f64 {
+    0.5 + 0.1 * lead
+}
+
+/// The lead acceleration used for the comfort forecast. Distance and speed are never filtered.
+#[derive(Clone, Copy, Default)]
+pub(super) struct AccelForecast {
+    track: Option<(i32, u64)>,
+    value: f64,
+}
+
+impl AccelForecast {
+    /// `spare` is the time gap left above the boundary, s.
+    pub fn update(&mut self, lead: &Lead, stamp: u64, spare: f64) -> f64 {
+        let raw = lead.a_lead_k;
+        let elapsed = self
+            .track
+            .filter(|(id, _)| *id == lead.radar_track_id)
+            .and_then(|(_, last)| stamp.checked_sub(last))
+            .filter(|elapsed| *elapsed <= MAX_SAMPLE_GAP_NS);
+        // A new lead, such as a cut-in, is believed at once. A repeated sample changes nothing.
+        self.value = elapsed.map_or(raw, |elapsed| {
+            let dt = elapsed as f64 * 1e-9;
+            self.value + dt / (ACCEL_FILTER + dt) * (raw - self.value)
+        });
+        self.track = Some((lead.radar_track_id, stamp));
+        let hard = smoothstep((-raw - 1.) / 0.5);
+        // Stops and launches need every bit of evidence there is.
+        let slow = 1. - smoothstep((lead.v_lead - 2.) / 2.);
+        let direct = hard.max(slow);
+        if direct >= 1. {
+            self.value = raw;
+        }
+        let band = if self.value < 0. {
+            ACCEL_BAND * smoothstep(spare / 0.5)
+        } else {
+            ACCEL_BAND
+        };
+        let calm = self.value.signum() * (self.value.abs() - band).max(0.);
+        direct * raw + (1. - direct) * calm
+    }
+}
+
+/// The lead path for comfort, with the filtered acceleration.
+pub(super) fn forecast(lead: &Lead, accel: f64, speed: f64, stop: f64) -> [[f64; 2]; 13] {
+    // radarState lets a mild brake fade within a second. The filter has already seen it last, and
+    // a forecast that keeps ending it makes the car catch up with one hard brake later.
+    let a_lead_tau = if accel < 0. {
+        lead.a_lead_tau.min(BRAKE_TAU)
+    } else {
+        lead.a_lead_tau
+    };
+    let lead = Lead {
+        a_lead_k: accel,
+        a_lead_tau,
+        ..*lead
+    };
+    trajectory::lead(&lead, speed, stop).2
+}
+
+/// Matched-speed distance to a lead moving at `speed`. The car's own speed is not an input.
+pub(super) fn steady_gap(setting: SafetyGap, speed: f64, stop: f64) -> f64 {
+    let speed = speed.max(0.);
+    stop + setting.following_profile(speed).following(speed) * speed
+}
+
+/// Places the car should be at, one per node, and the speed of whatever sets them.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Goal {
+    pub x: [f64; 13],
+    v: [f64; 13],
+    /// The last place to stop at, whatever distance is still missing now.
+    last: [f64; 13],
+}
+
+impl Goal {
+    pub fn lead(path: &[[f64; 2]; 13], stop: f64, gap: impl Fn(f64) -> f64) -> Self {
+        Self {
+            x: path.map(|[x, speed]| x - gap(speed)),
+            v: path.map(|[_, speed]| speed),
+            last: path.map(|[x, _]| x - stop),
+        }
+    }
+
+    pub fn stop_line(x: f64) -> Self {
+        Self {
+            x: [x; 13],
+            v: [0.; 13],
+            last: [x; 13],
+        }
+    }
+
+    /// The way back to a goal the car is already past: regain the distance over time.
+    fn eased(mut self) -> Self {
+        let missing = (-self.x[0]).max(0.);
+        for (i, x) in self.x.iter_mut().enumerate() {
+            let eased = *x + missing * (-TIMES[i] / REGAIN_TIME).exp();
+            *x = eased.min(self.last[i]).max(*x);
+        }
+        self
+    }
+
+    /// Highest speed at `time` and `x` that still meets every later node by shedding speed at
+    /// `decel`: `u + sqrt(2 b e)`, and linear in the error `e` close to the goal.
+    fn speed_limit(&self, time: f64, x: f64, decel: f64) -> f64 {
+        (0..13)
+            .filter(|i| TIMES[*i] >= time)
+            .map(|i| {
+                let left = TIMES[i] - time;
+                let error = self.x[i] - self.v[i] * left - x;
+                let close = close_time(self.v[i]);
+                let span = left.max(close).max((2. * error.max(0.) / decel).sqrt());
+                self.v[i] + error / span + 0.5 * decel * (span - close)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Constant braking that meets the goal from `speed`, m/s2.
+    fn braking_need(&self, speed: f64) -> f64 {
+        (0..13)
+            .map(|i| {
+                let span = TIMES[i].max(2.5);
+                let error = self.x[i] - self.v[i] * TIMES[i];
+                2. * (speed - self.v[i] - error / span) / span
+            })
+            .fold(0., f64::max)
+    }
+}
+
+pub(super) struct Bounds {
+    pub cruise: f64,
+    pub minimum_accel: f64,
+    pub maximum_accel: f64,
+}
+
+#[derive(Debug)]
+pub(super) struct Path {
+    pub x: [f64; 13],
+    pub v: [f64; 13],
+    /// Index of the goal that sets the speed now, or `None` for the cruise speed.
+    pub source: Option<usize>,
+}
+
+/// Roll the car forward from its present speed under the speed limits. The corners stay in: the
+/// MPC is the only smoother.
+pub(super) fn path(speed: f64, goals: [Option<Goal>; 3], bounds: &Bounds) -> Path {
+    const STEP: f64 = 0.1;
+    let goals = goals.map(|goal| goal.map(Goal::eased));
+    let need = goals
+        .iter()
+        .flatten()
+        .map(|goal| goal.braking_need(speed))
+        .fold(0., f64::max);
+    let approach = need.clamp(APPROACH_DECEL[0], APPROACH_DECEL[1]);
+    let brake = need.clamp(COMFORT_BRAKE, MAX_BRAKE);
+    let coast = ((speed - bounds.cruise) / 3.).clamp(0.3, (-bounds.minimum_accel).max(0.3));
+    let limit = |time: f64, x: f64| {
+        let mut best = (bounds.cruise.max(speed - coast * time), None);
+        for (index, goal) in goals.iter().enumerate() {
+            if let Some(value) = goal.map(|goal| goal.speed_limit(time, x, approach)) {
+                if value < best.0 {
+                    best = (value, Some(index));
+                }
+            }
+        }
+        best
+    };
+    let mut out = Path {
+        x: [0.; 13],
+        v: [speed; 13],
+        source: limit(0., 0.).1,
+    };
+    let (mut x, mut v) = (0., speed);
+    for i in 1..13 {
+        let span = TIMES[i] - TIMES[i - 1];
+        let steps = (span / STEP).ceil();
+        let dt = span / steps;
+        for step in 1..=steps as u32 {
+            let time = (TIMES[i - 1] + dt * f64::from(step)).min(TIMES[i]);
+            let (target, source) = limit(time, x + v * dt);
+            let next = if target > v {
+                // Behind a lead, speed up with it and close the rest gently.
+                let (wanted, lead_accel) =
+                    source
+                        .and_then(|index| goals[index])
+                        .map_or((target, 0.), |goal| {
+                            let lead = goal.v[i];
+                            (
+                                target.min(lead + chase_speed(lead)),
+                                ((lead - goal.v[i - 1]) / span).max(0.),
+                            )
+                        });
+                let accel = lead_accel + (wanted - v) / speed_up_time(v);
+                v + accel.clamp(0., bounds.maximum_accel.max(0.)) * dt
+            } else {
+                target.max(v - brake * dt)
+            };
+            let next = next.min(v + bounds.maximum_accel * dt).max(0.);
+            x += 0.5 * (v + next) * dt;
+            v = next;
+        }
+        out.x[i] = x;
+        out.v[i] = v;
+    }
+    out
+}
+
+/// `x + v delay + v^2/(2 b) + margin <= L + u^2/(2 b)`, on the unfiltered lead path.
+#[derive(Clone, Copy)]
+pub(super) struct Boundary {
+    pub delay: f64,
+    pub decel: f64,
+    pub margin: f64,
+}
+
+impl Boundary {
+    pub fn new(stop: f64) -> Self {
+        Self {
+            delay: 0.3,
+            decel: 4.,
+            margin: (stop - 0.2).max(2.5).min(stop),
+        }
+    }
+
+    pub fn obstacle(&self, [position, speed]: [f64; 2]) -> f64 {
+        position + speed.powi(2) / (2. * self.decel)
+    }
+
+    pub fn distance(&self, speed: f64) -> f64 {
+        speed * self.delay + speed.powi(2) / (2. * self.decel) + self.margin
+    }
+}
+
+/// What layer one decided in this cycle, for logs and tests.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Diagnostics {
+    /// Distance the goal keeps to the first lead now, m.
+    pub goal_gap: f64,
+    /// Smallest room to the boundary over the first 5 s of the solved plan, m.
+    pub safety_margin: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STOP: f64 = 3.5;
+    const OPEN: Bounds = Bounds {
+        cruise: 25.,
+        minimum_accel: -2.,
+        maximum_accel: 1.6,
+    };
+
+    fn setting(lead_decel: f64) -> SafetyGap {
+        SafetyGap::update(lead_decel, 0.05, 2.4, 0., &mut None).unwrap()
+    }
+
+    fn lead(distance: f64, speed: f64, accel: f64) -> Lead {
+        Lead {
+            status: true,
+            radar: true,
+            radar_track_id: 7,
+            d_rel: distance,
+            v_lead: speed,
+            a_lead_k: accel,
+            a_lead_tau: 1.5,
+            ..Lead::default()
+        }
+    }
+
+    fn goal(distance: f64, speed: f64, accel: f64, ego: f64) -> Goal {
+        let path = forecast(&lead(distance, speed, accel), accel, ego, STOP);
+        Goal::lead(&path, STOP, |u| steady_gap(setting(4.25), u, STOP))
+    }
+
+    #[test]
+    fn the_goal_stays_next_to_the_lead_however_fast_the_car_arrives() {
+        for ego in [10., 15., 25.] {
+            let goal = goal(60., 10., 0., ego);
+            assert!((60. - goal.x[0] - (STOP + 0.8 * 10.)).abs() < 1e-9, "{ego}");
+        }
+        // Matched-speed gaps of the four settings, unchanged from the one-layer plan.
+        let gaps = crate::following::LEAD_DECELS.map(|d| steady_gap(setting(d), 20., STOP));
+        assert!(gaps.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(steady_gap(setting(8.), 0., STOP), STOP);
+    }
+
+    #[test]
+    fn a_matched_car_at_its_goal_keeps_its_speed() {
+        for speed in [3., 10., 25.] {
+            let gap = steady_gap(setting(4.25), speed, STOP);
+            let path = path(
+                speed,
+                [Some(goal(gap, speed, 0., speed)), None, None],
+                &OPEN,
+            );
+            assert!(path.v.iter().all(|v| (v - speed).abs() < 1e-6), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn the_reference_stops_at_the_stop_distance_and_never_reverses() {
+        for speed in [2_f64, 8., 15.] {
+            let distance = STOP + speed.powi(2) + 5.;
+            let path = path(
+                speed,
+                [Some(goal(distance, 0., 0., speed)), None, None],
+                &OPEN,
+            );
+            assert!(path.x[12] <= distance - STOP + 1e-6);
+            assert!(path.v.iter().all(|v| *v >= 0.));
+            assert!(path.x.windows(2).all(|pair| pair[0] <= pair[1]));
+        }
+    }
+
+    #[test]
+    fn a_missing_distance_is_regained_without_a_hard_brake() {
+        let gap = steady_gap(setting(4.25), 20., STOP);
+        let path = path(20., [Some(goal(gap - 6., 20., 0., 20.)), None, None], &OPEN);
+        let hardest = (1..13)
+            .map(|i| (path.v[i] - path.v[i - 1]) / (TIMES[i] - TIMES[i - 1]))
+            .fold(0., f64::min);
+        assert!(path.v[8] < 20.);
+        assert!(hardest >= -COMFORT_BRAKE - 1e-9);
+    }
+
+    #[test]
+    fn the_nearest_of_two_leads_a_stop_line_and_cruise_sets_the_speed() {
+        let far = goal(80., 15., 0., 15.);
+        let near = goal(12., 8., 0., 15.);
+        let line = Goal::stop_line(20.);
+        assert_eq!(
+            path(15., [Some(far), Some(near), None], &OPEN).source,
+            Some(1)
+        );
+        assert_eq!(
+            path(8., [Some(far), None, Some(line)], &OPEN).source,
+            Some(2)
+        );
+        assert_eq!(path(25., [None; 3], &OPEN).source, None);
+    }
+
+    #[test]
+    fn small_wobble_is_ignored_and_hard_braking_is_not_delayed() {
+        let mut filter = AccelForecast::default();
+        let mut run = |accel, tick: u64, spare| {
+            filter.update(&lead(20., 15., accel), tick * 50_000_000, spare)
+        };
+        for tick in 1..100 {
+            let wobble = if tick % 2 == 0 { 0.2 } else { -0.2 };
+            assert_eq!(run(wobble, tick, 1.), 0.);
+        }
+        assert_eq!(run(-2., 100, 1.), -2.);
+        // With no spare room even a mild brake counts in full once the filter has settled.
+        for tick in 101..200 {
+            run(-0.2, tick, 0.);
+        }
+        assert!((run(-0.2, 200, 0.) + 0.2).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_new_track_or_a_stopping_lead_uses_the_measured_acceleration() {
+        let mut filter = AccelForecast::default();
+        filter.update(&lead(20., 15., 0.), 50_000_000, 1.);
+        let mut other = lead(12., 15., -0.8);
+        other.radar_track_id = 9;
+        let seen = filter.update(&other, 100_000_000, 0.);
+        assert!((seen + 0.8).abs() < 1e-9);
+        assert_eq!(filter.update(&lead(6., 1.5, -0.4), 150_000_000, 1.), -0.4);
+        assert_eq!(filter.update(&lead(6., 1.5, 0.3), 200_000_000, 1.), 0.3);
+    }
+
+    #[test]
+    fn a_repeated_sample_does_not_move_the_filter() {
+        let mut filter = AccelForecast::default();
+        filter.update(&lead(20., 15., 0.), 50_000_000, 1.);
+        filter.update(&lead(20., 15., -0.9), 100_000_000, 0.);
+        let value = filter.value;
+        filter.update(&lead(20., 15., -0.9), 100_000_000, 0.);
+        assert_eq!(filter.value, value);
+    }
+
+    #[test]
+    fn the_goal_is_outside_the_boundary_at_every_speed_and_setting() {
+        let boundary = Boundary::new(STOP);
+        for speed in 0..40 {
+            let speed = f64::from(speed);
+            let gap = steady_gap(setting(4.25), speed, STOP);
+            assert!(boundary.obstacle([gap, speed]) >= boundary.distance(speed));
+        }
+    }
+}

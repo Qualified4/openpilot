@@ -1,6 +1,7 @@
 use super::{
     cost::{curve_tracking, release_weights},
     lead_jerk::CurrentLead,
+    reference::{self, steady_gap, Boundary, Bounds, Diagnostics, Goal},
     safety_gap::{Geometry, SafetyGap},
     stop_gap::{stop_speed_weight, StopGapSample},
     trajectory, Input, LongitudinalMpc, MpcSource, PlannerMode, Weights, TIMES,
@@ -48,6 +49,18 @@ fn recovery_weight(speed: f64, leads: [&crate::lead::Lead; 2], desired: [f64; 2]
     }
     let slow = 1. - smoothstep((speed - 13.89) / 4.17);
     weight.unwrap_or(0.) * smoothstep((speed - 2.5) / 2.5) * slow
+}
+
+struct Follow<'a> {
+    setting: SafetyGap,
+    /// The next lower gap setting and the seconds taken off the first lead's gap.
+    elastic: Option<(SafetyGap, f64)>,
+    cruise: f64,
+    stop: f64,
+    lead_following: f64,
+    physical: [[[f64; 2]; 13]; 2],
+    obstacles: &'a super::obstacles::Obstacles,
+    raw: &'a [[f64; 2]; 13],
 }
 
 impl LongitudinalMpc {
@@ -114,6 +127,9 @@ impl LongitudinalMpc {
             None
         };
         let safety_response = enabled && mode == PlannerMode::Acc;
+        let setting = safe;
+        let two_layer = self.two_layer && safety_response;
+        let mut elastic = None;
         let safe = if safety_response {
             safe.map(|gap| gap.following_profile(speed))
         } else {
@@ -188,14 +204,14 @@ impl LongitudinalMpc {
                 && level > 0
                 && per_lead[0].is_some()
         }) {
-            let lower = SafetyGap::update(
+            let lower_setting = SafetyGap::update(
                 input.carrot.config.lead_decel[level - 1],
                 self.dt,
                 brake,
                 acceleration,
                 &mut None,
-            )?
-            .following_profile(speed);
+            )?;
+            let lower = lower_setting.following_profile(speed);
             let seconds = self.elastic.update(super::elastic_gap::Sample {
                 stamp: input.sample_ns,
                 level,
@@ -212,6 +228,7 @@ impl LongitudinalMpc {
                 lower,
             });
             if seconds > 0. {
+                elastic = Some((lower_setting, seconds));
                 let compressed = base.compressed(lower, seconds);
                 let gap = compressed.for_lead(speed, leads[0]);
                 let floor = lower.for_lead(speed, leads[0]);
@@ -256,6 +273,24 @@ impl LongitudinalMpc {
             &geometry,
             [&lead0.map(|row| row[1]), &lead1.map(|row| row[1])],
         )?;
+        if let Some(setting) = setting.filter(|_| two_layer) {
+            let warning = self.follow_reference(
+                &input,
+                Follow {
+                    setting,
+                    elastic,
+                    cruise,
+                    stop,
+                    lead_following,
+                    physical: [lead0, lead1],
+                    obstacles: &obstacles,
+                    raw: &physical,
+                },
+                clock,
+            )?;
+            self.watch_collision(&input, &lead0);
+            return Ok(warning);
+        }
         self.approach.update(
             geometry.safe[0]
                 .filter(|_| mode == PlannerMode::Acc)
@@ -497,15 +532,7 @@ impl LongitudinalMpc {
             self.lead_jerk
                 .record(self.predicted_danger_margin, &input.radar.lead_one);
         }
-        let crashed = TIMES
-            .iter()
-            .enumerate()
-            .any(|(i, time)| *time < 5. && lead0[i][0] - self.x[i][0] < 0.25);
-        self.crash_count = if crashed && input.radar.lead_one.model_prob > 0.9 {
-            self.crash_count + 1
-        } else {
-            0
-        };
+        self.watch_collision(&input, &lead0);
         if self.mode == PlannerMode::Blended {
             let close = |index| {
                 (0..13).any(|i| {
@@ -521,6 +548,123 @@ impl LongitudinalMpc {
                 self.source = MpcSource::Lead1;
             }
         }
+        Ok(warning)
+    }
+
+    fn watch_collision(&mut self, input: &Input<'_>, lead: &[[f64; 2]; 13]) {
+        let crashed = TIMES
+            .iter()
+            .enumerate()
+            .any(|(i, time)| *time < 5. && lead[i][0] - self.x[i][0] < 0.25);
+        self.crash_count = if crashed && input.radar.lead_one.model_prob > 0.9 {
+            self.crash_count + 1
+        } else {
+            0
+        };
+    }
+
+    /// Track one reference path with one set of weights.
+    fn follow_reference(
+        &mut self,
+        input: &Input<'_>,
+        follow: Follow<'_>,
+        clock: &mut impl FnMut() -> f64,
+    ) -> Result<Option<i32>, Error> {
+        let speed = self.initial[1];
+        let stop = follow.stop;
+        let leads = [&input.radar.lead_one, &input.radar.lead_two];
+        let boundary = Boundary::new(stop);
+        if let Some(note) = self.far_cutout.update(leads[0], input.sample_ns, speed) {
+            self.notes.push(note);
+        }
+        let mut goals = [None; 3];
+        for (index, lead) in leads.into_iter().enumerate() {
+            if !lead.status {
+                self.accel_forecasts[index] = Default::default();
+                continue;
+            }
+            let room = boundary.obstacle(follow.physical[index][0]) - boundary.distance(speed);
+            let spare = room / speed.max(1.);
+            let accel = self.accel_forecasts[index].update(lead, input.sample_ns, spare);
+            let mut path = reference::forecast(lead, accel, speed, stop);
+            if index == 0 {
+                // Room granted for a lane change or for a lead that leaves the lane.
+                for (node, row) in path.iter_mut().enumerate() {
+                    row[0] += follow.obstacles.rows[node][0] - follow.raw[node][0];
+                }
+            }
+            goals[index] = Some(Goal::lead(&path, stop, |lead_speed| {
+                let gap = steady_gap(follow.setting, lead_speed, stop);
+                match follow.elastic.filter(|_| index == 0) {
+                    Some((lower, seconds)) => {
+                        (gap - seconds * lead_speed).max(steady_gap(lower, lead_speed, stop))
+                    }
+                    None => gap,
+                }
+            }));
+            self.base_desired_distances[index] = path[0][0] - goals[index].map_or(0., |g| g.x[0]);
+        }
+        let line = follow.obstacles.rows[0][3] - stop;
+        if line < 500. {
+            goals[2] = Some(Goal::stop_line(line));
+        }
+        let path = reference::path(
+            speed,
+            goals,
+            &Bounds {
+                cruise: follow.cruise,
+                minimum_accel: self.cruise_minimum_accel,
+                maximum_accel: self.maximum_accel,
+            },
+        );
+        self.source = match path.source {
+            Some(0) => MpcSource::Lead0,
+            Some(1) => MpcSource::Lead1,
+            Some(_) => MpcSource::E2e,
+            None => MpcSource::Cruise,
+        };
+        self.desired_distance = if leads.iter().any(|lead| lead.status) {
+            self.base_desired_distances
+                [usize::from(self.source == MpcSource::Lead1 || !leads[0].status)]
+        } else {
+            0.
+        };
+        self.response_active = false;
+        self.response_level = 0;
+        self.set_tracking_weights()?;
+        for i in 0..13 {
+            self.reference[i] = [0., path.x[i], path.v[i], 0., 0., 0.];
+            let row = &self.reference[i];
+            self.solver.set(
+                i,
+                Field::Reference,
+                if i < 12 { &row[..] } else { &row[..5] },
+            )?;
+            // Without a lead the boundary is far out of reach.
+            let obstacle = (0..2)
+                .filter(|index| leads[*index].status)
+                .map(|index| boundary.obstacle(follow.physical[index][i]))
+                .fold(1e4, f64::min);
+            self.parameters[i][2..].copy_from_slice(&[
+                obstacle,
+                self.previous_acceleration[i],
+                boundary.delay,
+                1.,
+                boundary.decel,
+                boundary.margin,
+            ]);
+        }
+        self.following_time = follow.lead_following;
+        self.solve_failed = false;
+        let warning = self.run(clock)?;
+        self.diagnostics = Diagnostics {
+            goal_gap: self.base_desired_distances[0],
+            safety_margin: (0..13)
+                .filter(|i| TIMES[*i] < 5.)
+                .map(|i| self.parameters[i][2] - self.x[i][0] - boundary.distance(self.x[i][1]))
+                .fold(f64::INFINITY, f64::min),
+        };
+        self.predicted_danger_margin = self.diagnostics.safety_margin.min(1000.);
         Ok(warning)
     }
 

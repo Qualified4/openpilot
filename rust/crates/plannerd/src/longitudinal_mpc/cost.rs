@@ -13,6 +13,10 @@ pub struct Weights {
 }
 
 const CRUISE: usize = 2;
+/// Cost of entering the danger zone in the one-layer plan.
+const LEGACY_SLACK: f64 = 100.;
+/// Cost of entering the two-layer boundary. At 100 a hard brake behind a braking lead came too late.
+const BOUNDARY_SLACK: f64 = 1e5;
 
 /// Obstacle cost for a curve the car is too fast for. The cruise cost alone closes a 10 km/h
 /// excess with only -0.5 m/s2. It grows with the excess, so a mild curve keeps the usual cost.
@@ -178,6 +182,19 @@ impl LongitudinalMpc {
         self.set_plan_weights(input, 0., &[0.; 12])
     }
 
+    /// The two-layer weights: the same for every gap, speed, stop and launch.
+    pub(super) fn set_tracking_weights(&mut self) -> Result<(), Error> {
+        self.change_cost = 80.;
+        self.jerk_cost_factor = 1.;
+        self.weight_cache.write(
+            self.mode,
+            [0., 0.1, 4., 0., self.change_cost, 40.],
+            &[0.; 12],
+            BOUNDARY_SLACK,
+            |stage, field, values| self.solver.set(stage, field, values),
+        )
+    }
+
     pub(super) fn set_plan_weights(
         &mut self,
         input: Weights,
@@ -211,15 +228,18 @@ impl LongitudinalMpc {
                 [0., 0.1, 0.2, 5., self.change_cost, 1.]
             }
         };
-        self.weight_cache
-            .write(self.mode, costs, release, |stage, field, values| {
-                self.solver.set(stage, field, values)
-            })
+        self.weight_cache.write(
+            self.mode,
+            costs,
+            release,
+            LEGACY_SLACK,
+            |stage, field, values| self.solver.set(stage, field, values),
+        )
     }
 }
 
 #[derive(Default)]
-pub(super) struct WeightCache(Option<(PlannerMode, [u64; 6])>);
+pub(super) struct WeightCache(Option<(PlannerMode, [u64; 6], u64)>);
 
 impl WeightCache {
     fn write(
@@ -227,12 +247,13 @@ impl WeightCache {
         mode: PlannerMode,
         costs: [f64; 6],
         release: &[f64; 12],
+        slack: f64,
         mut set: impl FnMut(usize, Field, &[f64]) -> Result<(), Error>,
     ) -> Result<(), Error> {
         // A static key covers the stop cost, but not per-stage acceleration weights.
         // Invalidate before writing so a partial solver update also forces a rewrite.
         let key = (release.iter().all(|&w| w == 0.) && costs.iter().all(|v| v.is_finite()))
-            .then(|| (mode, costs.map(f64::to_bits)));
+            .then(|| (mode, costs.map(f64::to_bits), slack.to_bits()));
         if key.is_some() && key == self.0 {
             return Ok(());
         }
@@ -256,7 +277,7 @@ impl WeightCache {
         }
         set(12, Field::Weights, &terminal)?;
         for stage in 0..12 {
-            set(stage, Field::LowerSlack, &[1e6, 1e6, 1e6, 100.])?;
+            set(stage, Field::LowerSlack, &[1e6, 1e6, 1e6, slack])?;
         }
         self.0 = key;
         Ok(())
@@ -323,6 +344,7 @@ mod tests {
                     PlannerMode::Acc,
                     [5., 0., stop, 0., 200., 20.],
                     release,
+                    LEGACY_SLACK,
                     |stage, field, matrix| {
                         if matches!(field, Field::Weights) {
                             let stride = if stage == 12 { 6 } else { 7 };
@@ -353,15 +375,27 @@ mod tests {
         let mut cache = WeightCache::default();
         let costs = [1.; 6];
         cache
-            .write(PlannerMode::Acc, costs, &[0.; 12], |_, _, _| Ok(()))
+            .write(
+                PlannerMode::Acc,
+                costs,
+                &[0.; 12],
+                LEGACY_SLACK,
+                |_, _, _| Ok(()),
+            )
             .unwrap();
-        let result = cache.write(PlannerMode::Acc, costs, &[1.; 12], |stage, _, _| {
-            if stage == 1 {
-                Err(Error::Contract("test failure"))
-            } else {
-                Ok(())
-            }
-        });
+        let result = cache.write(
+            PlannerMode::Acc,
+            costs,
+            &[1.; 12],
+            LEGACY_SLACK,
+            |stage, _, _| {
+                if stage == 1 {
+                    Err(Error::Contract("test failure"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
         assert!(result.is_err());
         assert!(cache.0.is_none());
     }

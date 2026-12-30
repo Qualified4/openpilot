@@ -12,15 +12,18 @@ use std::path::Path;
 mod clearance;
 mod cost;
 mod elastic_gap;
+mod far_cutout;
 mod gaps;
 mod lead_jerk;
 mod obstacles;
+mod reference;
 mod safety_gap;
 mod stop_gap;
 mod trajectory;
 mod update;
 pub use clearance::{Clearance, Frame};
 pub use cost::Weights;
+pub use reference::Diagnostics;
 pub use trajectory::{desired_distance, safe_distance, stopped_equivalence, TIMES};
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -60,6 +63,13 @@ pub struct LongitudinalMpc {
     weight_cache: cost::WeightCache,
     comfort_states: [crate::braking_gap::LeadComfortState; 2],
     pub mode: PlannerMode,
+    /// Separate the reference path from the tracking MPC. Off in the product.
+    pub two_layer: bool,
+    pub diagnostics: Diagnostics,
+    /// Lines for the log. The caller takes them after each update.
+    pub notes: Vec<String>,
+    accel_forecasts: [reference::AccelForecast; 2],
+    far_cutout: far_cutout::FarCutout,
     dt: f64,
     pub source: MpcSource,
     pub x: [[f64; 3]; 13],
@@ -126,6 +136,11 @@ impl LongitudinalMpc {
                 crate::braking_gap::LeadComfortState::default()
             }),
             mode,
+            two_layer: false,
+            diagnostics: Diagnostics::default(),
+            notes: Vec::new(),
+            accel_forecasts: Default::default(),
+            far_cutout: Default::default(),
             dt,
             source: MpcSource::Cruise,
             x: [[0.; 3]; 13],
@@ -196,6 +211,8 @@ impl LongitudinalMpc {
     pub fn reset(&mut self) -> Result<(), Error> {
         self.weight_cache = cost::WeightCache::default();
         self.stop_grace.reset();
+        self.accel_forecasts = Default::default();
+        self.far_cutout = Default::default();
         self.highway_following = false;
         self.comfort_states =
             std::array::from_fn(|_| crate::braking_gap::LeadComfortState::default());

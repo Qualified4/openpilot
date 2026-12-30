@@ -51,7 +51,7 @@ impl LongitudinalMpc {
             targets: [[0.; 4]; 13],
             binding: [0; 13],
             // Never stack a cut-in shift with an outstanding E1 reduction.
-            credit: if self.elastic_room.is_some() {
+            credit: if self.elastic_room.is_some() || self.two_layer {
                 0.
             } else {
                 self.cutin_credit.credit
