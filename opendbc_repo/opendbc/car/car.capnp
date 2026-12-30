@@ -611,6 +611,7 @@ struct CarControl {
     # carrot-wip: signalStopObject @24 / trafficState @25; ours keeps trafficState @24 / signalStopObject @25 (rlogs)
     latHudState @26: UInt8;  # 0=lat off, 1=laneless, 2=lane mode, 3=angle error > 3 deg for 0.3 s, 4=saturated
     desiredDistance @27: Float32;  # longitudinalPlan.desiredDistance (m): the gap openpilot keeps, cluster target ring
+    hdpActive @29: Bool;
     alertType @28: Text;  # selfdriveState.alertType ("eventName/eventType"): cluster text popups
 
     # not used with the dash, TODO: separate structs for dash UI and device UI

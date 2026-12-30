@@ -39,6 +39,14 @@ impl CruiseCarrot {
     ) -> Result<(Number, Button, bool), Error> {
         let mut speed = speed;
         let mut button = Button::Unknown;
+        let mut gap_release = false;
+        if self.hdp_supported
+            && !cs.get_can_valid()
+            && self.s.button_prev == u16::from(Button::GapAdjustCruise)
+        {
+            self.s.button_cnt = 0;
+            self.s.long_pressed = false;
+        }
         let events: Vec<(Button, bool)> = if voice_accel {
             vec![(Button::AccelCruise, true), (Button::AccelCruise, false)]
         } else {
@@ -60,6 +68,13 @@ impl CruiseCarrot {
             }
         }
         for &(bt, pressed) in &events {
+            if bt == Button::Cancel
+                && pressed
+                && self.s.button_prev == u16::from(Button::GapAdjustCruise)
+            {
+                self.s.button_cnt = 0;
+                self.s.long_pressed = false;
+            }
             if [Button::PaddleLeft, Button::PaddleRight].contains(&bt) && pressed {
                 button = bt;
                 self.s.long_pressed = false;
@@ -68,6 +83,7 @@ impl CruiseCarrot {
             }
             if pressed
                 && self.s.button_cnt == 0
+                && (bt != Button::GapAdjustCruise || !self.hdp_supported || cs.get_can_valid())
                 && [
                     Button::AccelCruise,
                     Button::DecelCruise,
@@ -82,14 +98,25 @@ impl CruiseCarrot {
                 self.s.button_big_step = !voice_accel
                     && [Button::AccelCruise, Button::DecelCruise].contains(&bt)
                     && cs.get_cruise_speed_big_step();
-                self.s.button_long_time = i64::from(self.s._cruise_button_long_delay)
-                    + if [Button::AccelCruise, Button::DecelCruise].contains(&bt) {
-                        0
-                    } else {
-                        30
-                    };
+                self.s.button_long_time = if bt == Button::GapAdjustCruise && self.hdp_supported {
+                    70
+                } else {
+                    i64::from(self.s._cruise_button_long_delay)
+                        + if [Button::AccelCruise, Button::DecelCruise].contains(&bt) {
+                            0
+                        } else {
+                            30
+                        }
+                };
             } else if !pressed && self.s.button_cnt > 0 && u16::from(bt) == self.s.button_prev {
-                if bt == Button::Cancel {
+                if bt == Button::GapAdjustCruise
+                    && self.hdp_supported
+                    && !self.s.long_pressed
+                    && self.s.button_cnt > 70
+                {
+                    button = bt;
+                    gap_release = true;
+                } else if bt == Button::Cancel {
                     button = bt;
                 } else if self.s.button_big_step
                     && !self.s.long_pressed
@@ -153,7 +180,7 @@ impl CruiseCarrot {
                 }
             }
         }
-        Ok((speed, button, self.s.long_pressed))
+        Ok((speed, button, self.s.long_pressed || gap_release))
     }
     fn carrot_command(
         &mut self,
@@ -440,6 +467,10 @@ impl CruiseCarrot {
                     speed = button_speed;
                     self.s._v_cruise_kph_at_brake = Number::int(0.);
                 }
+                Button::GapAdjustCruise if self.hdp_supported => {
+                    self.hdp_requested = !self.hdp_requested;
+                    self.put("HdpEnabled", u8::from(self.hdp_requested).to_string());
+                }
                 Button::GapAdjustCruise | Button::LfaButton => {}
                 Button::Cancel => {
                     self.s._cruise_cancel_state = true;
@@ -496,6 +527,50 @@ mod tests {
     use super::{Button, Number};
 
     #[test]
+    fn gap_has_a_fixed_boundary_and_does_not_reread_pending_writes() {
+        use openpilot_cereal::car_capnp::car_state;
+        for delay in [30, 100] {
+            let mut c = super::super::pedals::tests::cruise();
+            c.s._cruise_button_long_delay = delay;
+            let mut msg = capnp::message::Builder::new_default();
+            let mut cs = msg.init_root::<car_state::Builder>();
+            cs.set_can_valid(true);
+            let mut requested = false;
+            for frames in [23, 29, 30, 31, 69, 70, 71, 80, 300] {
+                for frame in 0..=frames {
+                    if frame == 0 || frame == frames {
+                        let mut event = cs.reborrow().init_button_events(1).get(0);
+                        event.set_type(Button::GapAdjustCruise);
+                        event.set_pressed(frame == 0);
+                    } else {
+                        cs.reborrow().init_button_events(0);
+                    }
+                    c.update_buttons(
+                        cs.reborrow_as_reader(),
+                        true,
+                        Number::int(80.),
+                        frame as f64 * 0.01,
+                    )
+                    .unwrap();
+                }
+                let writes = c.take_param_writes();
+                assert_eq!(writes.len(), 1, "frames={frames}");
+                if frames >= 70 {
+                    requested = !requested;
+                    assert_eq!(
+                        writes[0],
+                        (
+                            "HdpEnabled".to_string(),
+                            vec![if requested { b'1' } else { b'0' }]
+                        )
+                    );
+                } else {
+                    assert_eq!(writes[0].0, "LongitudinalPersonality");
+                }
+            }
+        }
+    }
+    #[test]
     fn long_gap_and_lfa_consume_release_without_a_short_press() {
         use openpilot_cereal::car_capnp::car_state;
         for button in [Button::GapAdjustCruise, Button::LfaButton] {
@@ -505,6 +580,7 @@ mod tests {
             let lateral = c.s._lat_enabled;
             let mut msg = capnp::message::Builder::new_default();
             let mut cs = msg.init_root::<car_state::Builder>();
+            cs.set_can_valid(true);
             for frame in 0..=150 {
                 if frame == 0 || frame == 150 {
                     let mut event = cs.reborrow().init_button_events(1).get(0);
@@ -520,9 +596,19 @@ mod tests {
                     frame as f64 * 0.01,
                 )
                 .unwrap();
-                assert_eq!(c.s.long_pressed, (60..150).contains(&frame));
+                let threshold = if button == Button::GapAdjustCruise {
+                    70
+                } else {
+                    60
+                };
+                assert_eq!(c.s.long_pressed, (threshold..150).contains(&frame));
                 assert_eq!(c.s._lat_enabled, lateral);
-                assert!(c.take_param_writes().is_empty());
+                let writes = c.take_param_writes();
+                if button == Button::GapAdjustCruise && frame == 70 {
+                    assert_eq!(writes, vec![("HdpEnabled".into(), b"1".to_vec())]);
+                } else {
+                    assert!(writes.is_empty());
+                }
             }
         }
     }

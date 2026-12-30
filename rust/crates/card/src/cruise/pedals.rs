@@ -570,6 +570,8 @@ pub(super) mod tests {
         CruiseCarrot {
             s: CruiseState::new(0, false, false),
             params: openpilot_params::Params::open(&root, "d").unwrap(),
+            hdp_supported: true,
+            hdp_requested: false,
             pcm_cruise: false,
             brand: "hyundai".into(),
             fingerprint: String::new(),

@@ -94,6 +94,8 @@ pub struct Controller {
     pub(crate) manager_frame: i64,
     pub(crate) not_running_cache: BTreeSet<String>,
     pub(crate) experimental_mode: bool,
+    pub(crate) hdp: Option<bool>,
+    hdp_changed: bool,
     pub(crate) personality: Personality,
     pub(crate) recalibrating_seen: bool,
     pub(crate) dm_lockout_set: bool,
@@ -143,11 +145,18 @@ impl Controller {
     pub fn previous_bytes(&self) -> &[u8] {
         &self.previous.bytes
     }
+    pub(crate) fn refresh_hdp(&mut self, value: Option<bool>) {
+        if let Some(next) = value {
+            self.hdp_changed |= self.hdp.is_some_and(|old| old != next);
+            self.hdp = Some(next);
+        }
+    }
     pub fn params_cycle(&mut self, effects: &mut impl Effects) -> Result<(), Error> {
         self.is_metric = effects.boolean("IsMetric")?;
         self.experimental_mode =
             effects.boolean("ExperimentalMode")? && self.config.car.openpilot_longitudinal_control;
         self.personality = effects.personality()?;
+        self.refresh_hdp(effects.hdp_enabled());
         Ok(())
     }
 

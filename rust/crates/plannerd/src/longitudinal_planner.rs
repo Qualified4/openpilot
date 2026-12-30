@@ -52,6 +52,8 @@ pub struct Input<'a> {
     /// The leads as radarState and the fast radar overlay report them, before any with broken
     /// values is dropped.
     pub reported: [Radar; 2],
+    pub hdp_enabled: bool,
+    pub hdp_fresh: bool,
     pub safety_sample_ns: u64,
     /// carState `logMonoTime`-domain now (boot time ns).
     pub boot_ns: u64,

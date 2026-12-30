@@ -276,6 +276,8 @@ pub struct Signals {
     pub egpu_failed: bool,
     /// Percent of the eGPU start, `None` while unknown.
     pub egpu_progress: Option<u8>,
+    pub hdp_level: u8,
+    pub gap_elastic: f32,
     pub personality: i32,
     pub events: Events,
     pub device_reason: u8,
@@ -451,6 +453,8 @@ impl Signals {
         egpu_active: false,
         egpu_failed: false,
         egpu_progress: None,
+        hdp_level: 0,
+        gap_elastic: 0.,
         personality: 1,
         events: Events(0),
         device_reason: 0,
@@ -514,6 +518,8 @@ impl Signals {
                 *value = neutral;
             }
         };
+        fix(&mut self.gap_elastic, 0.);
+        self.gap_elastic = self.gap_elastic.clamp(0., 1.);
         fix(&mut self.v_ego, 0.0);
         fix(&mut self.v_ego_cluster, 0.0);
         fix(&mut self.a_ego, 0.0);

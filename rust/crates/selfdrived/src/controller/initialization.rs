@@ -107,6 +107,8 @@ impl Controller {
             manager_frame: -1,
             not_running_cache: BTreeSet::new(),
             experimental_mode: false,
+            hdp: effects.hdp_enabled(),
+            hdp_changed: false,
             personality,
             recalibrating_seen: false,
             dm_lockout_set,

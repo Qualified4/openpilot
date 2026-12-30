@@ -95,6 +95,9 @@ impl Effects for Startup<'_> {
     fn wide_camera(&mut self) -> Result<bool, Error> {
         self.effects.wide_camera()
     }
+    fn hdp_enabled(&mut self) -> Option<bool> {
+        self.effects.hdp_enabled()
+    }
     fn personality(&mut self) -> Result<Personality, Error> {
         self.effects.personality()
     }

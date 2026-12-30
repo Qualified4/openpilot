@@ -86,6 +86,7 @@ pub struct Health {
 
 #[derive(Default, Deserialize)]
 pub struct Snapshot {
+    pub hdp_enabled: bool,
     pub brand: String,
     pub flags: u32,
     pub min_enable_speed: f64,
@@ -491,6 +492,19 @@ impl Context<'_> {
                 },
                 duration: 20,
                 ..Alert::default()
+            },
+            Callback::HdpChangedAlert => Alert {
+                duration: 200,
+                ..normal(
+                    if !s.hdp_enabled {
+                        "HDP 꺼짐"
+                    } else if self.personality == LongitudinalPersonality::Aggressive {
+                        "HDP 켜짐 · 1단계는 고정 차간"
+                    } else {
+                        "HDP 켜짐"
+                    },
+                    "",
+                )
             },
             Callback::PersonalityChangedAlert => Alert {
                 duration: 150,

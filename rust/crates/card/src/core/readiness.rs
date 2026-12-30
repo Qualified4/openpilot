@@ -131,6 +131,45 @@ pub(super) fn cancelled_voice_blinkers(
     Ok(Some(message))
 }
 
+/// Ignore a queued or expired HUD request even if other command fields are retained.
+pub(super) fn guard_hdp(
+    guarded: &mut Option<Message>,
+    state: &State,
+    now: u64,
+) -> Result<(), Error> {
+    if let Some(copy) = guarded {
+        copy.get_root::<car_control::Builder>()?
+            .get_hud_control()?
+            .set_hdp_active(false);
+        return Ok(());
+    }
+    let cc = input::control(state)?;
+    if !cc.get_hud_control()?.get_hdp_active() {
+        return Ok(());
+    }
+    let topic = state.topic("carControl")?;
+    if cc.get_enabled()
+        && cc.get_long_active()
+        && topic.seen
+        && topic.valid
+        && topic.alive
+        && topic.log_mono_time != 0
+        && now
+            .checked_sub(topic.log_mono_time)
+            .is_some_and(|age| age <= 200_000_000)
+        && (0. ..=0.2).contains(&(now as f64 * 1e-9 - topic.receive_time))
+    {
+        return Ok(());
+    }
+    let mut copy = Message::new_default();
+    copy.set_root(cc)?;
+    copy.get_root::<car_control::Builder>()?
+        .get_hud_control()?
+        .set_hdp_active(false);
+    *guarded = Some(copy);
+    Ok(())
+}
+
 /// An independent final application check protects against queued pre-startup commands.
 pub(super) fn guard(
     gate: &mut Gate,
@@ -154,6 +193,7 @@ fn guard_control(
     message.set_root(control)?;
     let mut control = message.get_root::<car_control::Builder>()?;
     control.set_lat_active(false);
+    control.reborrow().get_hud_control()?.set_hdp_active(false);
     let mut actuators = control.get_actuators()?;
     actuators.set_torque(0.);
     actuators.set_steering_angle_deg(car.get_steering_angle_deg());
@@ -171,6 +211,7 @@ pub(super) fn reboot(
     let mut control = message.get_root::<car_control::Builder>()?;
     control.set_enabled(false);
     control.set_lat_active(false);
+    control.reborrow().get_hud_control()?.set_hdp_active(false);
     control.set_long_active(false);
     control.reborrow().init_actuators();
     let mut cruise = control.get_cruise_control()?;
@@ -230,6 +271,40 @@ mod tests {
         }
         capnp::serialize::write_message_to_words(&message)
     }
+    #[test]
+    fn hdp_command_expires_without_changing_actuators() {
+        let mut state = State::new(
+            &crate::core::SERVICES,
+            Options {
+                simulation: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut message = Message::new_default();
+        let mut e = message.init_root::<event::Builder>();
+        e.set_valid(true);
+        e.set_log_mono_time(1_000_000_000);
+        let mut cc = e.init_car_control();
+        cc.set_enabled(true);
+        cc.set_long_active(true);
+        cc.reborrow().init_actuators().set_accel(0.7);
+        cc.init_hud_control().set_hdp_active(true);
+        state
+            .update(1., &[capnp::serialize::write_message_to_words(&message)])
+            .unwrap();
+        let mut guarded = None;
+        guard_hdp(&mut guarded, &state, 1_100_000_000).unwrap();
+        assert!(guarded.is_none());
+        for now in [999_999_999, 1_200_000_001] {
+            guard_hdp(&mut guarded, &state, now).unwrap();
+            let copy = guarded.take().unwrap();
+            let cc = copy.get_root_as_reader::<car_control::Reader>().unwrap();
+            assert!(!cc.get_hud_control().unwrap().get_hdp_active());
+            assert_eq!(cc.get_actuators().unwrap().get_accel(), 0.7);
+        }
+    }
+
     #[test]
     fn final_boundary_sanitizes_only_lateral_until_its_independent_latch_then_never_rearms() {
         let mut state = State::new(

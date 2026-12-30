@@ -589,3 +589,42 @@ fn too_distracted_callback_and_sleep_warning_catalog_entries() {
         }
     }
 }
+
+#[test]
+fn hdp_first_valid_is_silent_and_missing_does_not_mean_off() {
+    let (mut c, mut params, state) = fixture();
+    c.refresh_hdp(None);
+    c.refresh_hdp(Some(false));
+    assert!(!c.hdp_changed);
+    c.refresh_hdp(Some(true));
+    assert!(std::mem::take(&mut c.hdp_changed));
+    c.refresh_hdp(None);
+    c.refresh_hdp(Some(true));
+    assert!(!c.hdp_changed);
+    #[derive(Default)]
+    struct Sink(Vec<u8>);
+    impl crate::controller::effects::Publications for Sink {
+        fn send(&mut self, topic: &str, data: &[u8]) -> Result<(), Error> {
+            if topic == "selfdriveState" {
+                self.0 = data.to_vec();
+            }
+            Ok(())
+        }
+    }
+    let mut sink = Sink::default();
+    c.publish(&state, &mut params, &mut sink).unwrap();
+    let message = capnp::serialize::read_message(&sink.0[..], Default::default()).unwrap();
+    let event = message.get_root::<log_capnp::event::Reader>().unwrap();
+    let log_capnp::event::Which::SelfdriveState(s) = event.which().unwrap() else {
+        panic!()
+    };
+    assert!(s.unwrap().get_hdp_enabled());
+    c.refresh_hdp(Some(false));
+    assert!(c.hdp_changed);
+    for mici in [false, true] {
+        assert!(crate::events::Catalog::load(mici)
+            .unwrap()
+            .get(E::HdpChanged)
+            .is_some());
+    }
+}

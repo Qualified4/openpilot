@@ -59,6 +59,11 @@ impl FacePlayer {
         self.replay_badge = true;
     }
 
+    pub fn cancel_badge_replay(&mut self) {
+        self.replay_badge = false;
+        self.rig.cues.drop = crate::paint::gpu::Droplet::CLOSED;
+    }
+
     /// Advances by `dt` seconds. The first step only sets the starting pose.
     pub fn step(&mut self, dt: f64, signals: &Signals) -> Output {
         self.step_at(self.last.unwrap_or(0.0) + dt, signals)
@@ -118,6 +123,13 @@ impl FacePlayer {
                 .vary(&mut pose, out, frame_time as f32);
         }
         self.rig.update(dt as f32, out.t, pose);
+        let cues = &mut self.rig.cues;
+        if cues.hdp.is_some() {
+            cues.drop
+                .step(elapsed as f32, self.replay_badge, cues.badge.key);
+        } else {
+            cues.drop = crate::paint::gpu::Droplet::CLOSED;
+        }
         let badge = &mut self.rig.cues.badge;
         if badge.key == Some(Badge::Active) && !badge.leaving {
             if self.replay_badge {
@@ -895,7 +907,12 @@ mod tests {
                 assert!(peak <= 1.0 + 1e-3, "{peak}");
                 // the hole of the P stays open, its stem is solid
                 let at = |x: usize, y: usize| raster.px[y * 536 + x][3];
-                assert!(at(247, 105) > 0.95 && at(272, 80) < 0.9, "{} {}", at(247, 105), at(272, 80));
+                assert!(
+                    at(247, 105) > 0.95 && at(272, 80) < 0.9,
+                    "{} {}",
+                    at(247, 105),
+                    at(272, 80)
+                );
             }
         }
         assert_eq!(seen, [Scene::ParkProximity, Scene::GearP, Scene::Stop]);

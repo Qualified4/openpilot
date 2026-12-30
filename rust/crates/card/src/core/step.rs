@@ -232,6 +232,7 @@ impl Card {
                 if cancelled.is_some() {
                     guarded = cancelled;
                 }
+                readiness::guard_hdp(&mut guarded, io.subscribers(), monotonic_ns)?;
                 let control = if let Some(message) = &guarded {
                     message
                         .get_root_as_reader::<openpilot_cereal::car_capnp::car_control::Reader>()?

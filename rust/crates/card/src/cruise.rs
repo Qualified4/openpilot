@@ -22,6 +22,8 @@ use openpilot_params::Params;
 pub struct CruiseCarrot {
     s: state::CruiseState,
     params: Params,
+    hdp_supported: bool,
+    hdp_requested: bool,
     pcm_cruise: bool,
     brand: String,
     fingerprint: String,
@@ -41,6 +43,11 @@ impl CruiseCarrot {
         );
         Ok(Self {
             s,
+            hdp_supported: cp.get_brand()?.to_str()? == "hyundai"
+                && cp.get_flags() & (1 << 13 | 1 << 3 | 1) == (1 << 13 | 1 << 3)
+                && cp.get_openpilot_longitudinal_control()
+                && !cp.get_dashcam_only(),
+            hdp_requested: params.get_bool("HdpEnabled")?,
             params,
             pcm_cruise: cp.get_pcm_cruise(),
             brand: cp.get_brand()?.to_str()?.to_owned(),

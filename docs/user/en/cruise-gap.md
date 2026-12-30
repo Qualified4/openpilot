@@ -153,6 +153,10 @@ On vehicles with adjustable gains, tune delay first only if acceleration and bra
 
 ### Gap cycle levels
 
+On Hyundai CAN-FD HDA1 vehicles with openpilot longitudinal control, hold the gap button for 0.7 seconds to toggle HDP. It starts off and saves the last selection. While active, the cluster turns teal. The top-left number shows the selected level and the thick arc shows the applied gap. Touch the screen to see eGPU status to the right.
+
+Level 1 stays fixed. At higher levels, a gradual approach to the vehicle ahead can temporarily reduce the gap and leave less room for sudden braking. Turning HDP off clears the indicator and gradually restores the gap. Check the stock vehicle’s response to a long press while parked.
+
 `CruiseGapLevels` sets how many levels the gap button cycles through. The minimum is 2; the maximum and default are the vehicle-supported count. Four-level vehicles offer 2–4, and three-level vehicles offer 2–3.
 
 - 2 levels: TF1↔TF2.

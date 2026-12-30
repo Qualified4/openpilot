@@ -41,6 +41,10 @@ pub fn longitudinal(
     event.set_valid(meta.valid);
     event.set_log_mono_time(meta.now_ns);
     let mut plan = event.init_longitudinal_plan();
+    let active = meta.valid && owner.mpc.hdp_active && !owner.mpc.solve_failed();
+    plan.set_hdp_active(active);
+    plan.set_hdp_gap_level(owner.mpc.hdp_level);
+    plan.set_gap_elastic(if active { owner.mpc.gap_elastic() } else { 0. });
     plan.set_model_mono_time(meta.model_ns);
     plan.reborrow()
         .get_deprecated()

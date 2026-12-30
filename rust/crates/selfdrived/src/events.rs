@@ -23,6 +23,7 @@ pub enum Callback {
     OutOfSpaceAlert,
     OverheatAlert,
     ParamsdInvalidAlert,
+    HdpChangedAlert,
     PersonalityChangedAlert,
     PosenetInvalidAlert,
     ProcessNotRunningAlert,

@@ -6,6 +6,15 @@ use crate::{
 };
 use openpilot_cereal::car_capnp::car_control;
 use openpilot_control_policy::math::maximum;
+pub(crate) fn write_hdp(
+    mut hud: car_control::h_u_d_control::Builder<'_>,
+    enabled: bool,
+    long_active: bool,
+    active: bool,
+) {
+    hud.set_hdp_active(enabled && long_active && active);
+}
+
 pub(crate) fn write(
     controls: &mut Controls,
     input: &Inputs,
@@ -15,6 +24,12 @@ pub(crate) fn write(
     desired: f64,
     speed: f64,
 ) -> Result<(), Error> {
+    write_hdp(
+        hud.reborrow(),
+        command.enabled,
+        command.longitudinal,
+        input.longitudinal.hdp_active,
+    );
     hud.set_active_carrot(narrow(input.carrot.active)?);
     let now = {
         let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);

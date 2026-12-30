@@ -294,6 +294,7 @@ pub struct Targets {
     pub corner_curve: bool,
     pub limit: i32,
     pub spd_dash: bool,
+    pub hdp: Option<(u8, f32)>,
     pub badge: Badge,
     pub gpu_progress: f32,
     pub caption: Caption,
@@ -414,6 +415,7 @@ impl Default for Targets {
             corner_curve: false,
             limit: 0,
             spd_dash: false,
+            hdp: None,
             badge: Badge::Hidden,
             gpu_progress: 0.0,
             caption: Caption::default(),
@@ -668,6 +670,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             || (s.bump_braking() && out.scene != Scene::Bump)
             || (s.school_braking() && out.scene != Scene::School));
     x.o.bsd = (ov.bsd_left, ov.bsd_right);
+    x.o.hdp = ov.hdp;
     x.o.badge = ov.badge;
     // lead car drawing follows the real gap: far (≥ 40 m) small at the top, near (≤ 6 m) big and low
     if s.lead && s.lead_d > 0.0 {

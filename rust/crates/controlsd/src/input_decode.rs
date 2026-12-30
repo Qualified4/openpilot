@@ -215,6 +215,8 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
     let plan = service!(state, "longitudinalPlan", LongitudinalPlan);
     let longitudinal = LongPlan {
         valid: plan_topic_valid,
+        hdp_active: plan.get_hdp_active()
+            && current_motion(state.topic("longitudinalPlan")?, state.frame(), now),
         acceleration: f64::from(plan.get_a_target()),
         speed: f64::from(plan.get_v_target_now()),
         jerk: f64::from(plan.get_j_target_now()),
@@ -423,9 +425,29 @@ mod tests {
         let mut event = message.init_root::<event::Builder>();
         event.set_valid(true);
         event.set_log_mono_time(1_000_000_000);
-        let _ = event.init_longitudinal_plan();
+        event.init_longitudinal_plan().set_hdp_active(true);
         let bytes = capnp::serialize::write_message_to_words(&message);
         state.update(1.05, &[bytes]).unwrap();
+        for (time, enabled, long_active, expected) in [
+            (1.05, true, true, true),
+            (1.05, false, true, false),
+            (1.05, true, false, false),
+            (1.201, true, true, false),
+        ] {
+            let mut out = capnp::message::Builder::new_default();
+            let mut cc = out.init_root::<openpilot_cereal::car_capnp::car_control::Builder>();
+            crate::hud::write_hdp(
+                cc.reborrow().init_hud_control(),
+                enabled,
+                long_active,
+                decode(&state, time).unwrap().longitudinal.hdp_active,
+            );
+            assert_eq!(
+                cc.into_reader().get_hud_control().unwrap().get_hdp_active(),
+                expected
+            );
+        }
+        assert!(!decode(&state, 1.201).unwrap().longitudinal.hdp_active);
         let plan = state.topic("longitudinalPlan").unwrap();
         let frame = state.frame();
         assert!(current_motion(plan, frame + 20, 1.2));
@@ -438,6 +460,7 @@ mod tests {
             .set_log_mono_time(2_000_000_000);
         let bytes = capnp::serialize::write_message_to_words(&message);
         state.update(1.3, &[bytes]).unwrap();
+        assert!(!decode(&state, 1.3).unwrap().longitudinal.hdp_active);
         let future = state.topic("longitudinalPlan").unwrap();
         assert!(!current_motion(future, state.frame(), 1.3));
     }

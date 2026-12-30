@@ -11,6 +11,7 @@ use std::path::Path;
 
 mod clearance;
 mod cost;
+mod elastic_gap;
 mod gaps;
 mod lead_jerk;
 mod obstacles;
@@ -42,6 +43,7 @@ pub struct Input<'a> {
     pub response_enabled: bool,
     pub lead_tuning_enabled: bool,
     pub safety_distance: bool,
+    pub elastic_ready: bool,
     pub sample_ns: u64,
     pub predecel: bool,
     pub gap_enabled: bool,
@@ -81,6 +83,10 @@ pub struct LongitudinalMpc {
     response_state: LeadResponseState,
     stop_grace: stop_gap::StopGrace,
     stop_gap: stop_gap::StopGapWeight,
+    pub hdp_active: bool,
+    pub hdp_level: u8,
+    elastic: elastic_gap::ElasticGap,
+    elastic_room: Option<[f64; 13]>,
     safety_inverse_decel: Option<f64>,
     cutin_credit: safety_gap::CutinCredit,
     approach: safety_gap::Approach,
@@ -99,6 +105,14 @@ pub struct LongitudinalMpc {
 }
 
 impl LongitudinalMpc {
+    pub fn gap_elastic(&self) -> f32 {
+        if self.hdp_active && self.source != MpcSource::Lead1 && self.elastic.fraction.is_finite() {
+            self.elastic.fraction.clamp(0., 1.)
+        } else {
+            0.
+        }
+    }
+
     pub fn solve_failed(&self) -> bool {
         self.solve_failed
     }
@@ -134,6 +148,10 @@ impl LongitudinalMpc {
             response_state: LeadResponseState::default(),
             stop_grace: stop_gap::StopGrace::default(),
             stop_gap: stop_gap::StopGapWeight::default(),
+            hdp_active: false,
+            hdp_level: 0,
+            elastic: Default::default(),
+            elastic_room: None,
             safety_inverse_decel: None,
             cutin_credit: safety_gap::CutinCredit::default(),
             approach: safety_gap::Approach::default(),
@@ -205,6 +223,9 @@ impl LongitudinalMpc {
         self.response_level = 0;
         self.response_state = LeadResponseState::default();
         self.stop_gap = stop_gap::StopGapWeight::default();
+        self.hdp_active = false;
+        self.elastic = Default::default();
+        self.elastic_room = None;
         self.safety_inverse_decel = None;
         self.cutin_credit = safety_gap::CutinCredit::default();
         self.approach = safety_gap::Approach::default();

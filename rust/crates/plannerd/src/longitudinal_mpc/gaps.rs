@@ -87,7 +87,7 @@ impl LongitudinalMpc {
                 distance: if eligible { lead.d_rel } else { 0. },
                 relative_speed: if eligible { lead.v_rel } else { 0. },
             });
-            let relief = comfort.comfort_relief(crate::braking_gap::ComfortInput {
+            let mut relief = comfort.comfort_relief(crate::braking_gap::ComfortInput {
                 dt: self.dt,
                 enabled: eligible && margins[0] <= 0.01,
                 base_tf: geometry.safe[index].map_or(following, |gap| {
@@ -101,6 +101,13 @@ impl LongitudinalMpc {
                 times: &TIMES,
                 stop_distance: input.carrot.config.stop_distance,
             });
+            if let Some(room) = self.elastic_room.filter(|_| index == 0) {
+                for i in 0..13 {
+                    let shifted = (obstacles.rows[i][0] - physical[i][0]).max(0.);
+                    relief[i] = relief[i].min((room[i] - shifted).max(0.));
+                }
+                comfort.relief = comfort.relief.min(relief[0]);
+            }
             for (i, margin) in margins.into_iter().enumerate() {
                 let ego = predicted_speed[i];
                 let comfort_margin = geometry.comfort(index, ego, lead_speeds[i]);

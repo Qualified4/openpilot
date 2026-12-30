@@ -234,6 +234,7 @@ pub struct Overlays {
     pub corner: Corner,
     /// Eye colour follows latActive (driving mode colour) / off (warm white).
     pub eye_on: bool,
+    pub hdp: Option<(u8, f32)>,
     pub badge: Badge,
     /// A short reaction to lateral or longitudinal control alone switching on or off while engaged,
     /// with its age in seconds.
@@ -843,9 +844,9 @@ impl GapBandGate {
     pub const OFF_DEBOUNCE_SECS: f64 = 0.0;
 
     pub fn step(&mut self, now: f64, want: bool) -> bool {
-        self.active =
-            self.hold
-                .step(now, want, Self::ON_DEBOUNCE_SECS, Self::OFF_DEBOUNCE_SECS);
+        self.active = self
+            .hold
+            .step(now, want, Self::ON_DEBOUNCE_SECS, Self::OFF_DEBOUNCE_SECS);
         self.active
     }
 
@@ -2315,9 +2316,7 @@ impl Director {
                     Scene::Cruise | Scene::Ready => true,
                     // Daylight at the exit covers a lead held at a steady gap, never one the car
                     // is running up to.
-                    Scene::Lead => {
-                        cue.kind == TunnelKind::Exit && cue.is_day && !lead_closing(&s)
-                    }
+                    Scene::Lead => cue.kind == TunnelKind::Exit && cue.is_day && !lead_closing(&s),
                     _ => false,
                 }
         });
@@ -2365,9 +2364,8 @@ impl Director {
         if prox_eligible {
             // The gear filter still says R for a moment after P is in and the sensors went off:
             // the eyes stay with the ultrasonics until the P motion takes them.
-            let into_p = self.scene == Scene::ParkProximity
-                && scene == Scene::GearR
-                && s.gear == Gear::Park;
+            let into_p =
+                self.scene == Scene::ParkProximity && scene == Scene::GearR && s.gear == Gear::Park;
             if prox_level > 0 || into_p {
                 timeline = None;
                 scene = Scene::ParkProximity;
@@ -3526,6 +3524,17 @@ impl Director {
             set_kph: Some(self.set.kph),
             target_kph: Some(self.target.kph),
             camera_countdown: s.camera_braking().then_some(self.countdown.kph),
+            hdp: (s.started
+                && s.enabled
+                && s.long_active
+                && (1..=4).contains(&s.hdp_level)
+                && s.gear != Gear::Reverse
+                && scene.layer() > Layer::P1
+                && !matches!(scene, Scene::Greeting | Scene::GearR | Scene::Lockout))
+            .then_some((
+                s.hdp_level,
+                if s.hdp_level == 1 { 0. } else { s.gap_elastic },
+            )),
             badge,
             react: self
                 .react

@@ -140,6 +140,13 @@ impl Effects for NativeEffects<'_> {
             }
         })
     }
+    fn hdp_enabled(&mut self) -> Option<bool> {
+        match self.raw("HdpEnabled").ok().flatten().as_deref() {
+            Some(b"1") => Some(true),
+            Some(b"0") => Some(false),
+            _ => None,
+        }
+    }
     fn personality(&mut self) -> Result<Personality, Error> {
         let Some(bytes) = self.raw("LongitudinalPersonality")? else {
             return Ok(Personality::standard());

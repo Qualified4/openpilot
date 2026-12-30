@@ -37,6 +37,9 @@ impl Controller {
             self.events.add(E::SelfdriveInitializing, false);
             return Ok(());
         }
+        if std::mem::take(&mut self.hdp_changed) {
+            self.events.add(E::HdpChanged, false);
+        }
         self.update_reboot_alert(state)?;
         if state.topic("userBookmark")?.updated {
             self.events.add(E::UserBookmark, false);

@@ -233,6 +233,8 @@ pub struct Cues {
     pub sign: Cue<i32>,
     /// Scene that put up a warning or notice caption.
     pub notice: Cue<Scene>,
+    pub hdp: Option<(u8, f32)>,
+    pub(crate) drop: crate::paint::gpu::Droplet,
     pub badge: Cue<Badge>,
     /// A press replays just the active icon, independently of the automatic startup cue.
     pub(crate) badge_replay: bool,
@@ -255,6 +257,8 @@ impl Cues {
             icon: Cue::new(),
             sign: Cue::new(),
             notice: Cue::new(),
+            hdp: None,
+            drop: crate::paint::gpu::Droplet::CLOSED,
             badge: Cue::new(),
             badge_replay: false,
             badge_from: (0.0, 0.0),
@@ -275,6 +279,7 @@ impl Cues {
             _ => None,
         };
         self.notice.step(notice, dt, settled, 0.0);
+        self.hdp = tg.hdp;
         let badge = (tg.props[p::GPU] > 0.0).then_some(tg.badge);
         // Smooth sparse progress reports without predicting beyond the last sample.
         // Retain the current arc while the disconnected badge shrinks away.

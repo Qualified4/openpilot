@@ -70,6 +70,13 @@ impl SafetyGap {
         self
     }
 
+    pub fn compressed(mut self, lower: Self, seconds: f64) -> Self {
+        if seconds > 0. {
+            self.reaction = (self.reaction - seconds).max(lower.reaction);
+        }
+        self
+    }
+
     pub fn for_lead(mut self, speed: f64, lead: &Lead) -> Self {
         let moving = smoothstep((speed - 3.) / 4.);
         let approaching = smoothstep((speed - lead.v_lead) / 1.5);
@@ -187,6 +194,30 @@ pub(super) struct Geometry {
 }
 
 impl Geometry {
+    /// Return the room left for all other relaxations at each solver node.
+    pub fn compress_first(
+        &mut self,
+        gap: SafetyGap,
+        floor: SafetyGap,
+        remaining: f64,
+        lead: &[[f64; 2]; 13],
+        acceleration: f64,
+    ) -> [f64; 13] {
+        self.safe[0] = Some(gap);
+        std::array::from_fn(|i| {
+            let v = self.predicted_speed[i].max(0.);
+            let vl = lead[i][1];
+            let reaction = gap.stopping_reaction(v, vl, acceleration);
+            let lower_reaction = floor.stopping_reaction(v, vl, acceleration);
+            self.reaction[i][0] = reaction.max(lower_reaction);
+            let physical =
+                (gap.desired(v, vl, self.stop) - floor.desired(v, vl, self.stop)).max(0.);
+            (remaining * v)
+                .min(physical)
+                .min((reaction - lower_reaction).max(0.) * v)
+        })
+    }
+
     pub fn distance(&self, index: usize, speed: f64) -> f64 {
         self.safe[index].map_or_else(
             || self.tf_distance(speed),

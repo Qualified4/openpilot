@@ -171,6 +171,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     # Rust only, after the ccnc-hda1 events (cda210086 ends at @133).
     jetlinkLost @134;
     sleepWarning @135;
+    hdpChanged @136;
 
     soundsUnavailableDEPRECATED @47;
   }
@@ -835,6 +836,7 @@ struct SelfdriveState {
   # Latched cue from the audioTurn event, not the priority-selected alert sound.
   atcTurnStartMonoTime @14 :UInt64;
   atcTurnDirection @15 :LaneChangeDirection;
+  hdpEnabled @16 :Bool;
 
   enum OpenpilotState @0xdbe58b96d2d1ac61 {
     disabled @0;
@@ -1312,6 +1314,9 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   cruiseCoastingPercent @63 :UInt8;
   signalDetectionSuspended @64 :Bool; # fresh vNavi motorway/urban expressway classification
   signalObservationColor @65 :UInt8; # helper current evidence: 0 unknown, 1 red, 2 green, 3 mixed
+  hdpActive @67 :Bool;
+  gapElastic @68 :Float32;
+  hdpGapLevel @69 :UInt8; # personality used for this plan, 1..4
   signalAssistAction @66 :UInt8; # actual helper action: 0 none, 1 departure veto, 2 preparation, 3 confirmed green transition
 
   solverExecutionTime @35 :Float32;

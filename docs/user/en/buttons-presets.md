@@ -110,7 +110,7 @@ Vehicles that do not report paddle events will not respond. Left and right paddl
 | Button | Long press |
 |---|---|
 | RES/+ or SET/- | Move repeatedly to the next or previous 10 km/h grid point |
-| Following-gap | Keep the current following level |
+| Following-gap | On supported cars, hold for 0.7 seconds to toggle HDP once. The selected gap stays the same. |
 | LFA | Keep the current steering state |
 | Cancel | Cancel cruise and disengage lateral control |
 
@@ -129,13 +129,13 @@ The code rounds to the next grid point rather than simply adding the unit. With 
 
 Button processing runs at about 100 Hz:
 
-| Stored value | RES/SET long press | Gap/LFA/cancel long press |
+| Stored value | RES/SET long press | LFA/cancel long press |
 |---:|---:|---:|
 | 30 | About 0.30 s | About 0.60 s |
 | 40 | About 0.40 s | About 0.70 s |
 | 60 | About 0.60 s | About 0.90 s |
 
-Gap, LFA, and cancel add 30 frames internally. Perceived timing can vary with the vehicle's button-message rate.
+LFA and cancel add 30 frames. On Hyundai CAN-FD HDA1 vehicles with openpilot longitudinal control, the gap button always uses a 0.7 second threshold. A short press still changes the gap level. Perceived timing can vary with the vehicle's button-message rate.
 
 > [!NOTE]
 > Neither speed-unit setting changes the fixed 10 km/h long-press grid.

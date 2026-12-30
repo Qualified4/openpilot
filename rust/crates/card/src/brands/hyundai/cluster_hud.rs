@@ -19,7 +19,7 @@ pub struct HudInput {
     pub steering_pressed: bool,
     pub nav_active: bool,
     pub navi_available: bool,
-    pub hdp_use: i32,
+    pub hdp_active: bool,
     pub set_speed: f64,
     /// CarState.vCruiseCluster: the driver's set speed.
     pub cruise_cluster: f64,
@@ -148,11 +148,7 @@ pub(super) fn hud(
 ) -> Result<(), Error> {
     let extended = lanes.is_some();
     let stock = data.clone();
-    let hdp = match i.hdp_use {
-        1 => i.enabled && i.nav_active,
-        2 => i.enabled,
-        _ => false,
-    };
+    let hdp = i.hdp_active && i.enabled;
     let ccnc = &i.ccnc;
     // Steering pauses at standstill; keep the steering/lane-change icons as if
     // it were active.
@@ -218,19 +214,7 @@ pub(super) fn hud(
                     0.
                 },
             ),
-            (
-                "DISTANCE_SPACING",
-                if hdp && i.gap != 4. {
-                    // HDP spacing style for gaps 1-3.
-                    3.
-                } else if hdp {
-                    5.
-                } else if i.enabled {
-                    1.
-                } else {
-                    0.
-                },
-            ),
+            ("DISTANCE_SPACING", if i.enabled { 1. } else { 0. }),
             (
                 "BACKGROUND",
                 ccnc_display::traffic_background(traffic_state)
@@ -287,7 +271,7 @@ pub(super) fn hud(
                     } else {
                         2.
                     }
-                } else if hdp {
+                } else if hdp && lat_icon {
                     5.
                 } else if lat_icon {
                     2.

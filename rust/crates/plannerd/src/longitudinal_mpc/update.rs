@@ -101,7 +101,7 @@ impl LongitudinalMpc {
         let a_lamp = -0.30 - uphill_gravity(input.pitch_rad);
         let trajectories = [lead0, lead1];
         let cost = [cost0, cost1];
-        let geometry = Geometry {
+        let mut geometry = Geometry {
             safe: per_lead,
             predicted_speed,
             reaction: std::array::from_fn(|node| {
@@ -140,6 +140,51 @@ impl LongitudinalMpc {
             self.base_desired_distances[0] - leads[0].d_rel - geometry.comfort(0, speed, speed),
             self.dt,
         );
+        // Credit is determined on the unmodified profile. Only the first column may change.
+        self.elastic_room = None;
+        let level = input.personality.index();
+        if let Some(base) = safe.filter(|_| {
+            safety_response
+                && input.elastic_ready
+                && (self.hdp_active || self.elastic.recovering())
+                && level > 0
+                && per_lead[0].is_some()
+        }) {
+            let lower = SafetyGap::update(
+                input.carrot.config.lead_decel[level - 1],
+                self.dt,
+                brake,
+                acceleration,
+                &mut None,
+            )?
+            .following_profile(speed);
+            let seconds = self.elastic.update(super::elastic_gap::Sample {
+                stamp: input.sample_ns,
+                level,
+                active: self.hdp_active,
+                inhibit: self.cutin_credit.credit > 0.
+                    || input.predecel
+                    || input.carrot.lane_change_gap.active
+                    || input.carrot.lane_change_active
+                    || input.track_frames[0] < 3,
+                speed,
+                stop,
+                lead: leads[0],
+                base,
+                lower,
+            });
+            if seconds > 0. {
+                let compressed = base.compressed(lower, seconds);
+                let gap = compressed.for_lead(speed, leads[0]);
+                let floor = lower.for_lead(speed, leads[0]);
+                self.base_desired_distances[0] = gap.desired(speed, speed0, stop);
+                let remaining = (base.following(speed) - seconds - lower.following(speed)).max(0.);
+                self.elastic_room =
+                    Some(geometry.compress_first(gap, floor, remaining, &lead0, acceleration));
+            }
+        } else {
+            self.elastic = Default::default();
+        }
         let physical = std::array::from_fn(|i| {
             std::array::from_fn(|index| {
                 trajectories[index][i][0] + geometry.equivalence(index, trajectories[index][i][1])

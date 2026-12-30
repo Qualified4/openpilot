@@ -209,12 +209,7 @@ impl Icons {
         self.icon(pen, false, WIDTH * scale, icon_color, visibility)
     }
 
-    fn close_and_fade(
-        &mut self,
-        pen: &mut Pen<'_>,
-        t: f32,
-        visibility: f32,
-    ) -> Result<(), Error> {
+    fn close_and_fade(&mut self, pen: &mut Pen<'_>, t: f32, visibility: f32) -> Result<(), Error> {
         // Before zero the pull is finishing ahead of a fresh entrance.
         let exit = if t < 0.0 { t + PULL_SECS } else { t - CLOSE_AT };
         let brightness = dot_brightness(exit - PULL_SECS);
@@ -238,6 +233,9 @@ impl Icons {
     }
 
     pub(super) fn paint(&mut self, pen: &mut Pen<'_>, cues: &Cues) -> Result<(), Error> {
+        if let Some((level, elastic)) = cues.hdp {
+            return cues.drop.paint(pen, level, elastic, cues);
+        }
         let cue = &cues.badge;
         let Some(badge) = cue.key else { return Ok(()) };
         let visibility = if cue.leaving {
@@ -324,6 +322,46 @@ mod tests {
 
     fn pixel(r: &Raster, x: usize, y: usize) -> [f32; 4] {
         r.px[y * r.w + x]
+    }
+
+    #[test]
+    fn hdp_raster_bounds_and_status() {
+        for badge in [Badge::Hidden, Badge::Error, Badge::Active, Badge::Loading] {
+            let mut cues = Cues::new();
+            let mut tg = Targets {
+                hdp: Some((3, 0.5)),
+                badge,
+                gpu_progress: 0.5,
+                ..Targets::default()
+            };
+            tg.props[p::GPU] = f32::from(badge != Badge::Hidden);
+            for i in 0..60 {
+                cues.step(&tg, 1. / 60., false);
+                cues.drop.step(1. / 60., i == 0, cues.badge.key);
+            }
+            let mut raster = Raster::transparent(170, 68);
+            let mut pen = Pen {
+                draw: &mut raster,
+                ox: 0.,
+                oy: 0.,
+                s: 1.,
+                calls: 0,
+            };
+            Icons::default().paint(&mut pen, &cues).unwrap();
+            assert_eq!(raster.texts, ["3", "eGPU"]);
+            assert!(pixel(&raster, 91, 34)[3] > 0.95);
+            assert_eq!(pixel(&raster, 73, 34)[3], 0.);
+            assert!(raster
+                .px
+                .chunks_exact(170)
+                .all(|row| row[150..].iter().all(|p| p[3] == 0.)));
+            if badge == Badge::Error {
+                assert!(pixel(&raster, 91, 34)[0] > pixel(&raster, 91, 34)[1]);
+            }
+            if badge == Badge::Loading {
+                assert!(pixel(&raster, 97, 34)[1] > pixel(&raster, 85, 34)[1]);
+            }
+        }
     }
 
     #[test]
@@ -558,5 +596,196 @@ mod tests {
         assert_eq!(pixel(&shrinking, 60, 30)[3], 0.0);
         let gone = render(&mut cues, Badge::Hidden, 0.0, 0.11);
         assert!(gone.px.iter().all(|p| p[3] == 0.0));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Droplet {
+    p: f32,
+    v: f32,
+    bridge: f32,
+    hold: f32,
+}
+impl Droplet {
+    pub const CLOSED: Self = Self {
+        p: 0.,
+        v: 0.,
+        bridge: 1.,
+        hold: 0.,
+    };
+    pub fn step(&mut self, elapsed: f32, touch: bool, badge: Option<Badge>) {
+        self.hold = if touch {
+            HOLD_SECS + GROW_SECS
+        } else {
+            (self.hold - elapsed).max(0.)
+        };
+        let open = self.hold > 0. || matches!(badge, Some(Badge::Error | Badge::Loading));
+        let goal = if open { 1. } else { 0. };
+        let mut left = elapsed.min(0.5);
+        while left > 0. {
+            let h = left.min(1. / 120.);
+            self.v += ((goal - self.p) * 190. - self.v * 18.) * h;
+            self.p = (self.p + self.v * h).max(0.);
+            if self.p == 0. {
+                self.v = self.v.max(0.);
+            }
+            let (target, rate) = if open && self.p > 0.9 {
+                (0., 8.)
+            } else {
+                (1., 14.)
+            };
+            self.bridge += (target - self.bridge) * (1. - (-rate * h).exp());
+            left -= h;
+        }
+    }
+
+    fn paint(&self, pen: &mut Pen<'_>, level: u8, elastic: f32, cues: &Cues) -> Result<(), Error> {
+        const CX: f32 = 42.;
+        const TEAL: Rgb = [34. / BLOOM, 211. / BLOOM, 216. / BLOOM];
+        const LIQUID: Rgb = [16. / BLOOM, 41. / BLOOM, 43. / BLOOM];
+        let x = lerp(57.05, 91.2, self.p);
+        let stretch = (self.v.abs() * 0.035).min(0.18);
+        let r = lerp(7.15, 13., ease(self.p * 1.3));
+        let k = 25. * self.bridge * (self.p * 6.).min(1.);
+        let len = r * stretch;
+        let r = r * (1. - stretch * 0.55);
+        pen.circle(CX, Y, 25.2, LIQUID, 1.)?;
+        if self.p > 0.001 {
+            // Sample the smooth union at the neck only. All vertices live on the stack.
+            let field = |u: f32, y: f32| {
+                let a = ((u - CX).powi(2) + y * y).sqrt() - 25.2;
+                let b = ((u - u.clamp(x, x + len)).powi(2) + y * y).sqrt() - r;
+                if k < 0.01 {
+                    return a.min(b);
+                }
+                let h = (0.5 + 0.5 * (b - a) / k).clamp(0., 1.);
+                lerp(b, a, h) - k * h * (1. - h)
+            };
+            let mut strip = [pen.pt(CX, Y); 130];
+            for (i, pair) in strip.chunks_exact_mut(2).enumerate() {
+                let u = lerp(CX, (x + len + r).max(67.2), i as f32 / 64.);
+                let (mut lo, mut hi) = (0., 30.);
+                for _ in 0..9 {
+                    let mid = (lo + hi) * 0.5;
+                    if field(u, mid) < 0. {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                pair[0] = pen.pt(u, Y - lo);
+                pair[1] = pen.pt(u, Y + lo);
+            }
+            pen.strip(&strip, LIQUID, 1.)?;
+        }
+        let open = 0.22 * ease(k / 12.5) * ease(self.p * 3.);
+        for i in 0..4 {
+            let start = (i as f32 - 1.) * PI / 2. + 0.25;
+            let end = start + PI / 2. - 0.5 - if i == 0 { open } else { 0. };
+            let start = start + if i == 1 { open } else { 0. };
+            let on = i < level;
+            let f = (level as f32 - elastic - i as f32).clamp(0., 1.);
+            pen.arc(
+                CX,
+                Y,
+                22.,
+                2.,
+                start,
+                end,
+                if on {
+                    TEAL
+                } else {
+                    [74. / BLOOM, 93. / BLOOM, 94. / BLOOM]
+                },
+                if on { 0.7 } else { 0.55 },
+            )?;
+            if f > 0.02 {
+                pen.arc(
+                    CX,
+                    Y,
+                    22.,
+                    4.6,
+                    start,
+                    lerp(start, end, f),
+                    TEAL,
+                    (f * 5.).min(1.),
+                )?;
+            }
+        }
+        pen.text(
+            ["", "1", "2", "3", "4"][level as usize],
+            super::Font::Pretendard,
+            25.,
+            CX,
+            Y,
+            [238. / BLOOM, 248. / BLOOM, 246. / BLOOM],
+            1.,
+        )?;
+        let alpha = if matches!(cues.badge.key, Some(Badge::Error | Badge::Loading)) {
+            1.
+        } else {
+            ease((self.p - 0.45) / 0.4)
+        };
+        match cues.badge.key.filter(|_| !cues.badge.leaving) {
+            Some(Badge::Loading) => {
+                pen.arc(x, Y, 6., 2., 0., 2. * PI, ICE, 0.3 * alpha)?;
+                pen.arc(
+                    x,
+                    Y,
+                    6.,
+                    2.,
+                    -PI / 2.,
+                    -PI / 2. + 2. * PI * cues.gpu_progress,
+                    ICE,
+                    alpha,
+                )?;
+            }
+            Some(Badge::Active) => pen.circle(x, Y, 4.6, MINT, alpha)?,
+            Some(Badge::Error) => pen.circle(x, Y, 4.6, AMBER, alpha)?,
+            _ => pen.arc(
+                x,
+                Y,
+                3.8,
+                1.8,
+                0.,
+                2. * PI,
+                [125. / BLOOM, 139. / BLOOM, 139. / BLOOM],
+                alpha,
+            )?,
+        }
+        pen.text(
+            "eGPU",
+            super::Font::Pretendard,
+            14.,
+            (x + r + 24.).min(129.),
+            Y,
+            [185. / BLOOM, 201. / BLOOM, 199. / BLOOM],
+            ease((self.p - 0.8) / 0.2) * (1. - self.bridge),
+        )
+    }
+}
+
+#[test]
+fn hdp_drop_replays_without_a_gpu_and_pins_progress_and_failure() {
+    for state in [
+        None,
+        Some(Badge::Active),
+        Some(Badge::Loading),
+        Some(Badge::Error),
+    ] {
+        let mut drop = Droplet::CLOSED;
+        for i in 0..=300 {
+            drop.step(1. / 60., i == 0, state);
+            assert!(drop.p >= 0. && drop.p < 1.1);
+            if (36..=214).contains(&i) {
+                assert!((drop.p - 1.).abs() < 0.03);
+            }
+        }
+        let pinned = matches!(state, Some(Badge::Error | Badge::Loading));
+        assert_eq!(drop.p > 0.99, pinned);
+        for _ in 0..60 {
+            drop.step(1. / 60., false, None);
+        }
+        assert!(drop.p < 0.01);
     }
 }

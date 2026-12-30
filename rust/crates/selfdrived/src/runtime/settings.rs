@@ -21,6 +21,7 @@ use std::{
 pub struct Settings {
     pub metric: bool,
     pub experimental: bool,
+    pub hdp: Option<bool>,
     pub personality: Personality,
 }
 pub type SharedSettings = Arc<Mutex<Settings>>;
@@ -34,6 +35,7 @@ impl Controller {
             self.is_metric = settings.metric;
             self.experimental_mode = settings.experimental;
             self.personality = settings.personality;
+            self.refresh_hdp(settings.hdp);
         }
         Ok(())
     }
@@ -53,17 +55,15 @@ pub fn worker(
         };
         while !stop.load(Ordering::Relaxed) {
             let metric = effects.boolean("IsMetric")?;
-            settings.lock().map_err(|_| Error::SettingsPoisoned)?.metric = metric;
             let experimental = effects.boolean("ExperimentalMode")? && longitudinal;
-            settings
-                .lock()
-                .map_err(|_| Error::SettingsPoisoned)?
-                .experimental = experimental;
             let personality = effects.personality()?;
-            settings
-                .lock()
-                .map_err(|_| Error::SettingsPoisoned)?
-                .personality = personality;
+            let hdp = effects.hdp_enabled();
+            *settings.lock().map_err(|_| Error::SettingsPoisoned)? = Settings {
+                metric,
+                experimental,
+                personality,
+                hdp,
+            };
             thread::sleep(Duration::from_millis(100));
         }
         Ok(())

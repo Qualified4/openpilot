@@ -144,6 +144,15 @@ impl Decoded {
                 ])?,
             lead_tuning_checks,
             reported,
+            hdp_enabled: selfdrive.get_hdp_enabled(),
+            hdp_fresh: car.get_can_valid()
+                && command.get_enabled()
+                && fresh("carState")?
+                && fresh("selfdriveState")?
+                && fresh("controlsState")?
+                && fresh("carControl")?
+                && fresh("modelV2")?
+                && fresh("radarState")?,
             safety_sample_ns: views.0.topic("radarState")?.log_mono_time,
             boot_ns: boot_ns(),
         })

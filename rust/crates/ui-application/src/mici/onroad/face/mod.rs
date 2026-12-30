@@ -87,6 +87,9 @@ impl FaceTouch {
     }
 
     pub fn update(&mut self, pressed: bool, interaction_gate: bool, now: f64, face: &mut FaceView) {
+        if !interaction_gate {
+            face.player.cancel_badge_replay();
+        }
         if !pressed || !interaction_gate {
             // Preserve the smooth 0.35 s release tail after a normal `on_release` (where `down` and
             // `petting` are already cleared and `interaction_gate` is still true).
@@ -141,6 +144,7 @@ impl FaceTouch {
     }
 
     pub fn reset(&mut self, now: f64, face: &mut FaceView) {
+        face.player.cancel_badge_replay();
         self.petting = false;
         self.pet_expired = false;
         face.end_pet(now, true);
@@ -371,7 +375,7 @@ impl FaceView {
         let signals = {
             let ui = context.ui.borrow();
             let messages = context.messages.borrow();
-            signals::read(&ui, &messages.state, &mut self.light)
+            signals::read(&ui, &messages.state, &mut self.light, now)
         };
         self.render_signals(signals, rect, now, draw).map(|_| ())
     }

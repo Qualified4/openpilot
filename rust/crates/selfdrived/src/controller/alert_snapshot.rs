@@ -17,6 +17,7 @@ impl Controller {
         let mut snapshot = Snapshot {
             brand: self.config.car.brand.clone().into(),
             flags: self.config.flags,
+            hdp_enabled: self.hdp.unwrap_or(false),
             min_enable_speed: self.config.car.min_enable_speed,
             min_steer_speed: self.config.car.min_steer_speed,
             ego_speed: f64::from(cs.get_v_ego()),
@@ -119,6 +120,7 @@ impl Controller {
             | Callback::BelowSteerSpeedAlert
             | Callback::CarParserResult
             | Callback::InvalidLkasSettingAlert
+            | Callback::HdpChangedAlert
             | Callback::PersonalityChangedAlert
             | Callback::SoftDisableAlert { .. }
             | Callback::StartupMasterAlert

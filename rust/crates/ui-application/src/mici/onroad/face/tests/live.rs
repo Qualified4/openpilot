@@ -148,7 +148,7 @@ fn manual_steering_alerts_use_the_amber_yoke_and_respect_driver_monitoring() {
             }
         });
         state.update(now, &[alert, dm, events]).unwrap();
-        let out = director.step(now, read(&ui, &state, &mut light));
+        let out = director.step(now, read(&ui, &state, &mut light, now));
         (out, targets(&out, &DAY))
     };
 
@@ -244,7 +244,7 @@ fn receive_bump() {
         let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).expect("input");
         ui.update(&input, &NoParams, Default::default())
             .expect("ui update");
-        let signals = read(&ui, &sub.state, &mut light);
+        let signals = read(&ui, &sub.state, &mut light, now);
         let jolt = director.step(now, signals).overlays.bump_jolt;
         (signals, jolt)
     };
@@ -307,7 +307,7 @@ fn corrupt_live_pose_does_not_drop_the_ui_frame() {
                 },
             )
             .expect("input");
-            let signals = read(&ui, &sub.state, &mut light);
+            let signals = read(&ui, &sub.state, &mut light, ns as f64 / 1e9);
             assert_eq!(signals.v_ego, i as f32);
             assert_eq!(signals.source == Source::Bump, i != 2);
             assert_eq!(signals.bump_guided_ns, (i != 2).then_some(ns));
@@ -364,7 +364,7 @@ fn hda_school_zone_reaches_the_badge_and_worried_face() {
             now += super::DT;
             let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).unwrap();
             ui.update(&input, &NoParams, Default::default()).unwrap();
-            let s = read(&ui, &sub.state, &mut light);
+            let s = read(&ui, &sub.state, &mut light, now);
             let out = director.step(now, s);
             assert_eq!(out.scene, if school { Scene::School } else { Scene::Cam });
             let t = targets(&out, &DAY);
@@ -432,7 +432,7 @@ fn planner_light_stop_reaches_the_traffic_light_icon() {
                     plan.set_signal_detection_suspended(f.suspended);
                 }));
                 state.update(now, &batch).unwrap();
-                let out = director.step(now, read(&ui, &state, &mut light));
+                let out = director.step(now, read(&ui, &state, &mut light, now));
                 let t = targets(&out, &DAY);
                 let lit = match (t.props[p::I_LIGHT] > 0., t.light_green) {
                     (false, _) => 0,
@@ -580,4 +580,59 @@ fn isolated(test: &str, exchange: fn()) {
     };
     std::fs::remove_dir_all(&ipc).expect("cleanup");
     assert!(status.is_some_and(|s| s.success()), "child: {status:?}");
+}
+
+#[test]
+fn hdp_plan_control_and_selection_must_all_be_current() {
+    use openpilot_cereal::log_capnp::LongitudinalPersonality;
+    use openpilot_messaging::state::State;
+    let mut state = State::new(&SERVICES, Default::default()).unwrap();
+    let mut ui = UiState::new(&NoParams, 0., Default::default()).unwrap();
+    ui.started = true;
+    let mut light = Default::default();
+    let (mut director, now) = super::settled();
+    let stamp = (now * 1e9).round() as u64;
+    let base: Vec<_> = engaged().into_iter().map(|(_, b)| b).collect();
+    state.update(now - 0.01, &base).unwrap();
+    let ss = message_at(stamp, true, |e| {
+        let mut s = e.init_selfdrive_state();
+        s.set_enabled(true);
+        s.set_active(true);
+        s.set_hdp_enabled(true);
+        s.set_personality(LongitudinalPersonality::Standard);
+    });
+    let cc = message_at(stamp, true, |e| {
+        let mut c = e.init_car_control();
+        c.set_enabled(true);
+        c.set_long_active(true);
+        c.set_lat_active(true);
+        c.init_hud_control().set_hdp_active(true);
+    });
+    let plan = |valid, n, x| {
+        message_at(stamp, valid, |e| {
+            let mut p = e.init_longitudinal_plan();
+            p.set_hdp_active(true);
+            p.set_hdp_gap_level(n);
+            p.set_gap_elastic(x);
+        })
+    };
+    state.update(now, &[ss, cc, plan(true, 2, 0.75)]).unwrap();
+    let s = read(&ui, &state, &mut light, now);
+    assert_eq!((s.hdp_level, s.gap_elastic), (2, 0.75));
+    assert_eq!(director.step(now, s).overlays.hdp, Some((2, 0.75)));
+    let mut time = now;
+    for (valid, n, x, expected) in [
+        (true, 3, 0.9, (2, 0.)),
+        (true, 2, f32::NAN, (2, 0.)),
+        (false, 2, 1., (0, 0.)),
+        (true, 2, 1.2, (2, 1.)),
+    ] {
+        time += 0.01;
+        state.update(time, &[plan(valid, n, x)]).unwrap();
+        let s = read(&ui, &state, &mut light, time);
+        assert_eq!((s.hdp_level, s.gap_elastic), expected);
+    }
+    for t in [now - 0.001, now + 0.201] {
+        assert_eq!(read(&ui, &state, &mut light, t).hdp_level, 0);
+    }
 }

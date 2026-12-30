@@ -4,6 +4,10 @@ use super::{
 };
 use openpilot_cereal::car_capnp::{car_control, car_state};
 
+pub(super) fn hdp_active(cc: car_control::Reader<'_>) -> Result<bool, Error> {
+    Ok(cc.get_enabled() && cc.get_long_active() && cc.get_hud_control()?.get_hdp_active())
+}
+
 pub fn input(
     input: (car_control::Reader<'_>, &State, &Model),
     context: (&Settings, &Command, u32, i32, (bool, bool)),
@@ -30,7 +34,7 @@ pub fn input(
         steering_pressed: cs.get_steering_pressed(),
         nav_active: hud.get_active_carrot() > 1,
         navi_available: cs.get_vehicle_navi_available(),
-        hdp_use: 0,
+        hdp_active: hdp_active(cc)?,
         set_speed: command.speed,
         cruise_cluster: f64::from(cs.get_v_cruise_cluster()),
         stock_speed_limit: state

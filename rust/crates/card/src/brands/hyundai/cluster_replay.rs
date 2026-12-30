@@ -216,7 +216,9 @@ fn cluster_replay() {
                         steering_pressed: cs.get_steering_pressed(),
                         nav_active: hud.get_active_carrot() > 1,
                         navi_available: cs.get_vehicle_navi_available(),
-                        hdp_use: 0,
+                        hdp_active: hud.get_hdp_active()
+                            && cc.get_enabled()
+                            && cc.get_long_active(),
                         set_speed: f64::from(hud.get_set_speed()) * 3.6,
                         cruise_cluster: f64::from(cs.get_v_cruise_cluster()),
                         stock_speed_limit: values

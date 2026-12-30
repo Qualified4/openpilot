@@ -30,6 +30,7 @@ impl Controller {
         });
         output.set_engageable(!self.events.contains(EventType::NoEntry));
         output.set_experimental_mode(self.experimental_mode);
+        output.set_hdp_enabled(self.hdp.unwrap_or(false));
         output.set_personality(self.personality.wire()?);
         let alert = self.alerts.current();
         output.set_alert_text1(alert.alert_text_1.as_str());

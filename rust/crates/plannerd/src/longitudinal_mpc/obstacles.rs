@@ -50,7 +50,12 @@ impl LongitudinalMpc {
             },
             targets: [[0.; 4]; 13],
             binding: [0; 13],
-            credit: self.cutin_credit.credit,
+            // Never stack a cut-in shift with an outstanding E1 reduction.
+            credit: if self.elastic_room.is_some() {
+                0.
+            } else {
+                self.cutin_credit.credit
+            },
             shift: [0.; 13],
             tf_excess: [0.; 13],
         };
@@ -125,6 +130,9 @@ impl LongitudinalMpc {
                 }
                 for i in 0..13 {
                     let speed = geometry.predicted_speed[i];
+                    if let Some(room) = self.elastic_room {
+                        relief[i] = relief[i].min(room[i]);
+                    }
                     if result.credit > 0. {
                         let tf_distance = geometry.tf_distance(speed);
                         let tf_equivalence = trajectory::stopped_equivalence(lead_speeds[0][i]);

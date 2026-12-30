@@ -527,7 +527,7 @@ fn cluster_input() -> ClusterInput<'static> {
             steering_pressed: false,
             nav_active: false,
             navi_available: false,
-            hdp_use: 0,
+            hdp_active: false,
             set_speed: 0.,
             cruise_cluster: 0.,
             stock_speed_limit: None,
@@ -1308,5 +1308,57 @@ fn rear_catches_up_only_when_the_front_gap_requires_outward_motion() {
         assert_eq!(link.rear_display(&map, 0, gap, 2).0, gap);
         assert_eq!(link.rear_display(&map, 0, gap + 3., 2).0, gap + 0.8);
         assert!((link.rear_display(&map, 0, 0., 2).0 - gap).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn hdp_preserves_real_bars_and_lateral_interlock_on_encoded_161() {
+    let fields = &[
+        "SETSPEED",
+        "SETSPEED_HUD",
+        "HDA_ICON",
+        "LFA_ICON",
+        "DISTANCE_CAR",
+        "CAR_CIRCLE",
+        "DISTANCE",
+        "DISTANCE_SPACING",
+    ];
+    for n in 1..=4 {
+        let mut message = capnp::message::Builder::new_default();
+        let mut cc = message.init_root::<openpilot_cereal::car_capnp::car_control::Builder>();
+        cc.set_enabled(true);
+        let mut hud = cc.reborrow().init_hud_control();
+        hud.set_hdp_active(true);
+        hud.set_lead_distance_bars(n);
+        let active = super::super::controller_hud::hdp_active;
+        assert!(!active(cc.reborrow_as_reader()).unwrap());
+        cc.set_long_active(true);
+        let cc = cc.into_reader();
+        let on = |i: &mut ClusterInput<'static>| {
+            i.hud.hdp_active = active(cc).unwrap();
+            i.hud.gap = f64::from(cc.get_hud_control().unwrap().get_lead_distance_bars());
+        };
+        let off = |i: &mut ClusterInput<'static>| {
+            i.hud.gap = n as f64;
+        };
+        let no_lat = |i: &mut ClusterInput<'static>| {
+            on(i);
+            i.lanes = None;
+            i.hud.active = false;
+            i.hud.lat_enabled = false;
+        };
+        let rows = extended_steps(
+            &[
+                (&off, fields),
+                (&on, fields),
+                (&no_lat, fields),
+                (&off, fields),
+            ],
+            &[],
+        );
+        assert_eq!(rows[1][..6], [6., 5., 5., 5., 3., 2.]);
+        assert_eq!(rows[1][6..], [n as f64, 1.]);
+        assert_eq!(rows[0], rows[3]);
+        assert_eq!(rows[2][3], 0.);
     }
 }

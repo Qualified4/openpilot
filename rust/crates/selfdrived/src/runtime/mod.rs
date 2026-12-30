@@ -115,6 +115,7 @@ impl Runtime {
         let settings = Arc::new(Mutex::new(settings::Settings {
             metric: self.controller.is_metric,
             experimental: self.controller.experimental_mode,
+            hdp: self.controller.hdp,
             personality: self.controller.personality.clone(),
         }));
         self.controller.runtime_settings = Some(Arc::clone(&settings));

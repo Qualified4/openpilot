@@ -304,7 +304,12 @@ impl CcncDisplay {
         bars: f64,
         frame: u32,
     ) -> Result<(), Error> {
-        if hdp && self.gap_bars.is_some_and(|previous| previous != bars) {
+        if !hdp {
+            self.gap_popup_until = 0;
+            self.gap_bars = None;
+            return Ok(());
+        }
+        if self.gap_bars.is_some_and(|previous| previous != bars) {
             self.gap_popup_until = frame + 200;
         }
         self.gap_bars = Some(bars);

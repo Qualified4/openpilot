@@ -50,6 +50,9 @@ pub trait Effects: AlertParams + CarSpecificParams<Error = crate::callbacks::Err
     }
     fn presence(&mut self, key: &str) -> Result<bool, Error>;
     fn wide_camera(&mut self) -> Result<bool, Error>;
+    fn hdp_enabled(&mut self) -> Option<bool> {
+        None
+    }
     fn personality(&mut self) -> Result<Personality, Error>;
     fn remove(&mut self, key: &str) -> Result<(), Error>;
     fn offroad(&mut self, key: &str, extra: Option<&str>) -> Result<(), Error>;

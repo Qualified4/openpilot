@@ -150,6 +150,13 @@ impl LongitudinalPlanner {
         if input.force_deceleration {
             cruise = 0.;
         }
+        let hdp_ready = self.vehicle.safety_distance
+            && self.vehicle.longitudinal_control
+            && input.enabled
+            && input.long_active_checks
+            && input.hdp_fresh;
+        self.mpc.hdp_active = input.hdp_enabled && hdp_ready;
+        self.mpc.hdp_level = input.carrot.personality.index() as u8 + 1;
         let lead_tuning_enabled = self.vehicle.longitudinal_control
             && input.enabled
             && input.long_active_checks
@@ -211,6 +218,12 @@ impl LongitudinalPlanner {
                 safety_distance: self.vehicle.safety_distance
                     && lead_tuning_enabled
                     && input.safety_sample_ns != 0,
+                elastic_ready: hdp_ready
+                    && !input.emergency
+                    && !car.standstill
+                    && !self.should_stop
+                    && !self.fcw
+                    && input.control_state != LongControlState::Stopping,
                 sample_ns: input.safety_sample_ns,
                 predecel: cutin.is_some(),
                 gap_enabled,

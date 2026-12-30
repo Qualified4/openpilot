@@ -73,7 +73,7 @@ impl LightStop {
 }
 
 /// Reads one frame. Each source is read on its own so one bad topic only neutralises its own fields.
-pub fn read(ui: &UiState, sm: &State, light: &mut LightStop) -> Signals {
+pub fn read(ui: &UiState, sm: &State, light: &mut LightStop, now: f64) -> Signals {
     let mut s = Signals::NEUTRAL;
     s.started = ui.started;
     s.started_time = ui.started_time;
@@ -94,7 +94,7 @@ pub fn read(ui: &UiState, sm: &State, light: &mut LightStop) -> Signals {
     let _ = radar(&mut s, sm);
     let _ = passing(&mut s, sm);
     let _ = live_tracks(&mut s, sm);
-    let _ = plan(&mut s, sm, light);
+    let _ = plan(&mut s, sm, light, now);
     let _ = model(&mut s, sm);
     let _ = monitoring(&mut s, sm);
     let _ = driver_gaze(&mut s, sm);
@@ -347,9 +347,43 @@ fn live_tracks(s: &mut Signals, sm: &State) -> Read {
     Ok(())
 }
 
-fn plan(s: &mut Signals, sm: &State, light: &mut LightStop) -> Read {
+fn plan(s: &mut Signals, sm: &State, light: &mut LightStop, now: f64) -> Read {
     let plan = messages::longitudinal_plan(sm)?;
     s.fcw = plan.get_fcw();
+    let recent = |name| {
+        sm.topic(name).is_ok_and(|t| {
+            t.seen
+                && t.alive
+                && t.valid
+                && t.log_mono_time > 0
+                && (0. ..=0.2).contains(&(now - t.receive_time))
+                && ((now * 1e9).round() as u64)
+                    .checked_sub(t.log_mono_time)
+                    .is_some_and(|age| age <= 200_000_000)
+        })
+    };
+    if plan.get_hdp_active()
+        && s.enabled
+        && s.long_active
+        && recent("longitudinalPlan")
+        && recent("selfdriveState")
+        && recent("carControl")
+    {
+        let state = messages::selfdrive_state(sm)?;
+        let control = messages::car_control(sm)?;
+        let level = state.get_personality().ok().map(|p| u16::from(p) as u8 + 1);
+        if state.get_hdp_enabled()
+            && control.get_enabled()
+            && control.get_hud_control()?.get_hdp_active()
+        {
+            if let Some(n @ 1..=4) = level {
+                s.hdp_level = n;
+                if n > 1 && n == plan.get_hdp_gap_level() {
+                    s.gap_elastic = plan.get_gap_elastic();
+                }
+            }
+        }
+    }
     let fresh = sm
         .topic("longitudinalPlan")
         .ok()

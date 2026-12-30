@@ -3291,6 +3291,21 @@
       ]
     },
     {
+      "event": 136,
+      "name": "hdpChanged",
+      "definitions": [
+        {
+          "category": "permanent",
+          "definition": {
+            "kind": "callback",
+            "callback": {
+              "name": "hdp_changed_alert"
+            }
+          }
+        }
+      ]
+    },
+    {
       "event": 95,
       "name": "userBookmark",
       "definitions": [
@@ -7447,6 +7462,21 @@
             "kind": "callback",
             "callback": {
               "name": "personality_changed_alert"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "event": 136,
+      "name": "hdpChanged",
+      "definitions": [
+        {
+          "category": "permanent",
+          "definition": {
+            "kind": "callback",
+            "callback": {
+              "name": "hdp_changed_alert"
             }
           }
         }
