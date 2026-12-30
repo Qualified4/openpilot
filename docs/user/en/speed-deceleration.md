@@ -374,7 +374,7 @@ This uses the model's predicted path end and future speed changes, together with
 > [!IMPORTANT]
 > While decelerating, mode `1` still has a branch that can cancel the stop plan after a green decision. It cannot be interpreted as “never use any departure judgment.”
 
-Detection is disabled or limited in high-speed driving mode (`MyDrivingMode=4`), above roughly 20 degrees of steering angle, when the model lacks stop-path confidence, during selected strong-deceleration conditions, or when a lead is ahead of the stop target.
+Detection is disabled or limited above roughly 20 degrees of steering angle, when the model lacks stop-path confidence, during selected strong-deceleration conditions, or when a lead is ahead of the stop target.
 
 ### `TrafficStopDistanceAdjust`
 
@@ -403,7 +403,7 @@ Adjust by 100 (1 m) at a time under comparable no-lead signal stops, because the
 | No speed-bump slowing | Mode 2+, event type, road category |
 | Curve slowing on a straight road | Which of vision, route, or model selected the minimum |
 | Slowing with turn mode 0 | Future-model speed, applied-model speed, separate ATC |
-| Unwanted traffic-light stop/go | Detection mode, driving mode, model decision |
+| Unwanted traffic-light stop/go | Detection mode, model decision |
 
 Automatic CAN diagnostic logs are generated only when currently received vehicle or radar state from the present onroad session reports an actual error. CAN timeouts from the previous drive's shutdown are not used, and capture occurs five seconds after detection to include the immediate aftermath. When investigating a speed or deceleration issue, upload the affected drive from Carrot Web even if no automatic diagnostic log was generated.
 

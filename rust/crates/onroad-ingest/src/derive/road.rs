@@ -1,9 +1,9 @@
 use arrayvec::ArrayVec;
 use model::{Calibration, Lead, Line, RadarTarget, Road};
 
-use super::Frame;
 use super::motion::Step;
 use super::steady::Steady;
+use super::Frame;
 use crate::decode::{LeadCar, TrackPoint};
 use crate::service::Service as S;
 
@@ -24,7 +24,6 @@ pub(crate) fn geometry(out: &mut Road, frame: &Frame, steady: &Steady) {
         && link.valid(S::ModelV2)
         && link.valid(S::CarState);
     out.lane_kinds = if link.seen(S::CarState) { msg.car.lane_kinds } else { [-1; 2] };
-    out.lane_mode = msg.controls.active_lane_line;
     if !ready {
         lines(out).for_each(Line::clear);
         out.curve.lateral.clear();
@@ -50,10 +49,9 @@ pub(super) struct Seen {
 
 /// `onroad/model_renderer.py` `_update_raw_points`
 pub(super) fn seen(frame: &Frame) -> Seen {
-    let (msg, model) = (frame.msg, &frame.msg.model);
-    let use_lane_path = msg.controls.active_lane_line && frame.link.valid(S::LateralPlan);
+    let model = &frame.msg.model;
     let seen = Seen {
-        path: if use_lane_path { msg.lateral_plan.path.clone() } else { model.path.clone() },
+        path: model.path.clone(),
         lanes: model.lanes.clone(),
         lane_probs: core::array::from_fn(|i| model.lane_probs.get(i).copied().unwrap_or(0.0)),
         edges: model.edges.clone(),

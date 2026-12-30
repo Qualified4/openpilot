@@ -1,8 +1,5 @@
-use super::{
-    CarrotPlanner, DrivingMode, HeldStop, Input, Parameters, PlannerMode, TrafficState, XState,
-};
+use super::{CarrotPlanner, HeldStop, Input, Parameters, PlannerMode, TrafficState, XState};
 use crate::{
-    driving_mode::TrafficSample,
     following::{self, FollowingInput},
     traffic_stop::ModelLeadInput,
     Error,
@@ -33,25 +30,16 @@ impl CarrotPlanner {
         self.signal_policy(input, suspended);
         self.signal_lead_present = input.radar.lead_one.status;
         self.parameters_update(parameters)?;
-        self.detector.update(&TrafficSample {
-            valid: input.mode_checks,
-            dt: 0.05,
-            ego_speed: input.car.v_ego,
-            lead: input.radar.lead_one,
-        });
-        if self.config.automatic_mode > 0 && !self.disable_auto {
-            self.driving_mode = self.detector.mode(self.config.automatic_mode);
-        }
-        self.lead_response = self.driving_mode.lead_response(following::response_for_gap(
+        self.lead_response = following::response_for_gap(
             self.config.response_base,
             &self.config.response_overrides,
             input.personality,
-        ));
+        )
+        .clamp(0, 5);
         self.update_desire(input)?;
         self.events.clear();
         self.soft_hold_active = input.car.soft_hold_active;
-        self.comfort_brake = 2.4 * self.driving_mode.comfort_brake_factor();
-        [self.safe_factor, self.follow_factor] = self.driving_mode.factors();
+        self.comfort_brake = 2.4;
         let cruise_kph = self.eco_control(input.car.v_ego_cluster * 3.6, cruise_kph);
         let (cruise_kph, atc_active) = self.navigation(
             input,
@@ -84,9 +72,7 @@ impl CarrotPlanner {
         } else {
             self.check_stopping(input, cruise)?;
         }
-        let detecting = !self.signal_detection_suspended
-            && self.driving_mode != DrivingMode::High
-            && self.config.traffic_light_mode != 0;
+        let detecting = !self.signal_detection_suspended && self.config.traffic_light_mode != 0;
         if !detecting {
             self.traffic_state = TrafficState::Off;
         }
@@ -228,7 +214,6 @@ impl CarrotPlanner {
                 personality,
                 speed,
                 acceleration,
-                mode_factor: self.follow_factor,
             },
             &self.config.gaps,
         )
@@ -246,7 +231,6 @@ impl CarrotPlanner {
                 personality,
                 speed,
                 acceleration,
-                mode_factor: self.follow_factor,
             },
             &self.config.gaps,
         )

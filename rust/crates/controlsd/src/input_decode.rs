@@ -232,7 +232,6 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         traffic_state: plan.get_traffic_state(),
         desired_distance: f64::from(plan.get_desired_distance()),
     };
-    let lateral = decode_lateral(state)?;
     let radar = service!(state, "radarState", RadarState);
     let errors = radar.get_radar_errors()?;
     let radar_healthy = !errors.get_can_error()
@@ -293,7 +292,6 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         selfdrive,
         model,
         longitudinal,
-        lateral,
         radar,
         carrot,
         output_torque: f64::from(output.get_torque()),
@@ -384,17 +382,6 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         });
     }
     Ok(input)
-}
-
-pub(crate) fn decode_lateral(state: &State) -> Result<LateralPlan, Error> {
-    let plan = service!(state, "lateralPlan", LateralPlan);
-    Ok(LateralPlan {
-        lane_lines: plan.get_use_lane_lines(),
-        solution_valid: plan.get_mpc_solution_valid(),
-        psis: floats(plan.get_psis()?),
-        curvatures: floats(plan.get_curvatures()?),
-        distances: floats(plan.get_distances()?),
-    })
 }
 
 #[cfg(test)]

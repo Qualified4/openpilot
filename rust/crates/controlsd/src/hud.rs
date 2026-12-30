@@ -106,8 +106,6 @@ fn lat_hud_state(controls: &mut Controls, command: &Command) -> u8 {
         4
     } else if controls.lat_err_frames >= 30 {
         3
-    } else if controls.lane_lines {
-        2
     } else {
         1
     }

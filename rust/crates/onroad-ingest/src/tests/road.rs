@@ -3,7 +3,7 @@ use model::{Blindspot, LeadSource, Light, RoadSensor};
 use super::Bench;
 use crate::car_capnp::radar_data::radar_point::RadarSource;
 use crate::log_capnp::frame_data::ImageSensor;
-use crate::log_capnp::{LaneChangeState, model_data_v2, x_y_z_t_data};
+use crate::log_capnp::{model_data_v2, x_y_z_t_data, LaneChangeState};
 use crate::{Brightness, Service};
 
 const X: [f32; 4] = [0.0, 10.0, 20.0, 60.0];
@@ -52,12 +52,11 @@ fn geometry_needs_calibration_and_a_valid_car() {
 }
 
 #[test]
-fn lane_mode_draws_the_lateral_plan() {
+fn legacy_lane_flag_cannot_replace_the_model_path() {
     let mut bench = Bench::driving();
     model(&mut bench, |_| {});
     bench.send(Service::ControlsState, |e| e.init_controls_state().set_active_lane_line(true));
     let road = &bench.next().road;
-    assert!(road.lane_mode);
     assert_eq!(road.path.len(), 4);
     bench.send(Service::LateralPlan, |e| {
         let mut path = e.init_lateral_plan().init_position();
@@ -65,7 +64,7 @@ fn lane_mode_draws_the_lateral_plan() {
     });
     // 선은 모델이 새로 올 때만 바뀐다.
     model(&mut bench, |_| {});
-    assert_eq!(bench.next().road.path.len(), 2);
+    assert_eq!(bench.next().road.path.len(), 4);
 }
 
 #[test]

@@ -10,8 +10,6 @@ pub struct Input<'a> {
     pub params: car::car_params::Reader<'a>,
     pub calibration: log::live_calibration_data::Reader<'a>,
     pub longitudinal: log::longitudinal_plan::Reader<'a>,
-    pub lateral: log::lateral_plan::Reader<'a>,
-    pub controls: log::controls_state::Reader<'a>,
     pub selfdrive: log::selfdrive_state::Reader<'a>,
     pub output: car::car_output::Reader<'a>,
 }
@@ -33,8 +31,6 @@ impl<'a> Input<'a> {
             params: reader!(messages, "carParams", CarParams),
             calibration: reader!(messages, "liveCalibration", LiveCalibration),
             longitudinal: reader!(messages, "longitudinalPlan", LongitudinalPlan),
-            lateral: reader!(messages, "lateralPlan", LateralPlan),
-            controls: reader!(messages, "controlsState", ControlsState),
             selfdrive: reader!(messages, "selfdriveState", SelfdriveState),
             output: reader!(messages, "carOutput", CarOutput),
         })

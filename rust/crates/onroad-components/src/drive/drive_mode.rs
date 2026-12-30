@@ -1,10 +1,10 @@
-//! 맨 아랫줄의 기어와 주행모드(연비·안전·일반·고속).
+//! 기어와 당근 크루즈 상태.
 
 use model::CarrotCruiseState;
 use scene::{Painter, Rgba};
 
 use crate::layout::SpeedBlock;
-use crate::{Look, Ui, tokens};
+use crate::{tokens, Look, Ui};
 
 pub fn resolve(ui: &Ui<'_>) -> (&'static str, Rgba) {
     let t = tokens::drive_mode::get(ui.device);
@@ -13,7 +13,7 @@ pub fn resolve(ui: &Ui<'_>) -> (&'static str, Rgba) {
         CarrotCruiseState::Active => ("CARROT", t.carrot),
         // 기다리는 동안에는 색을 넣지 않아 아직 쓰지 않는 것을 알린다.
         CarrotCruiseState::Waiting => ("CARROT", t.mode),
-        CarrotCruiseState::None => (car.driving_mode.map_or("", |mode| ui.words.mode(mode)), t.mode),
+        CarrotCruiseState::None => ("", t.mode),
     }
 }
 

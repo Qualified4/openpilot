@@ -551,7 +551,7 @@ fn cluster_input() -> ClusterInput<'static> {
             desire: 0,
             standstill: true,
             accel: 0.,
-            drive_mode: None,
+            in_drive: false,
             stop_intent: false,
             lane_marking: None,
             lane_marking_now: 0,
@@ -1214,44 +1214,35 @@ fn extended_display_keeps_the_camera_lka_icon_as_ccnc_hda1() {
     assert_eq!(got, vec![vec![1.], vec![1.], vec![4.]]);
 }
 
-/// ccnc-hda1 lane_positions.rs `highlight`: MyDrivingMode 3 (the owner's)
-/// leaves the patch off until hard braking (< -10 km/h/s) paints it 4, held
-/// while still braking; mode < 3 is 3, mode 4 is 5; the length is
-/// 3 + 57 (v/80)^1.5 m (488: 30..600 raw at 0.1 m). Outside drive the
-/// camera's values stay.
 #[test]
-fn drive_mode_lane_highlight_follows_ccnc_hda1() {
+fn drive_lane_highlight_follows_ccnc_hda1() {
     let fields: &[&str] = &["LANE_HIGHLIGHT", "LANE_HIGHLIGHT_DISTANCE"];
     let cruise: &dyn Fn(&mut ClusterInput<'static>) = &|input| {
-        input.hud.drive_mode = Some(3);
+        input.hud.in_drive = true;
         input.speed = 80. / 3.6;
     };
     let brake: &dyn Fn(&mut ClusterInput<'static>) = &|input| {
-        input.hud.drive_mode = Some(3);
+        input.hud.in_drive = true;
         input.speed = 40. / 3.6;
         input.hud.accel = -3.;
     };
     let ease: &dyn Fn(&mut ClusterInput<'static>) = &|input| {
-        input.hud.drive_mode = Some(3);
+        input.hud.in_drive = true;
         input.speed = 20. / 3.6;
         input.hud.accel = -0.5;
     };
-    let eco: &dyn Fn(&mut ClusterInput<'static>) = &|input| {
-        input.hud.drive_mode = Some(1);
-        input.speed = 0.;
-    };
-    let sport: &dyn Fn(&mut ClusterInput<'static>) = &|input| {
-        input.hud.drive_mode = Some(4);
+    let hard_accel: &dyn Fn(&mut ClusterInput<'static>) = &|input| {
+        input.hud.in_drive = true;
+        input.hud.accel = 3.;
         input.speed = 100. / 3.6;
     };
-    let park: &dyn Fn(&mut ClusterInput<'static>) = &|input| input.hud.drive_mode = None;
+    let park: &dyn Fn(&mut ClusterInput<'static>) = &|input| input.hud.in_drive = false;
     let got = extended_steps(
         &[
             (cruise, fields),
             (brake, fields),
             (ease, fields),
-            (eco, fields),
-            (sport, fields),
+            (hard_accel, fields),
             (park, fields),
         ],
         &[("LANE_HIGHLIGHT", 2.), ("LANE_HIGHLIGHT_DISTANCE", 15.)],
@@ -1262,7 +1253,6 @@ fn drive_mode_lane_highlight_follows_ccnc_hda1() {
             vec![0., 60.],
             vec![4., 23.],
             vec![4., 10.],
-            vec![3., 3.],
             vec![5., 60.],
             vec![2., 15.],
         ]

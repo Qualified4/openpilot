@@ -132,48 +132,15 @@ impl Hud {
             Self::text(draw, &value, [x + 250.0, y - 45.0], 50.0, tint, [1.0, 5.0])?;
             Self::text(draw, &label, [x + 250.0, y - 100.0], 30.0, tint, [1.0, 5.0])?;
         }
-        let (mode, tint) = if self.debug_speed {
-            ("safe".into(), color(255, 165, 0, 230))
-        } else {
-            let (text, tint) = match messages::longitudinal_plan(&sm.state)?.get_my_driving_mode() {
-                1 => ("eco", color(0, 255, 0, 200)),
-                2 => ("safe", color(255, 165, 0, 200)),
-                3 => ("norm", color(255, 255, 255, 200)),
-                4 => ("high", color(255, 0, 0, 200)),
-                _ => ("", color(255, 255, 255, 200)),
-            };
-            (self.context.tr(text), tint)
-        };
-        if !mode.is_empty() {
-            Self::box_(
-                draw,
-                Rect {
-                    x: math::float(x - 105.0),
-                    y: math::float(y + 137.0),
-                    width: 110.0,
-                    height: 48.0,
-                },
-                tint,
-                (0.25, 8, 2.0, common::WHITE),
-            )?;
+        if messages::gps_location(&sm.state)?.get_has_fix() {
             Self::text(
                 draw,
-                &mode,
-                [x - 50.0, y + 173.0],
-                32.0,
-                common::WHITE,
+                "GPS",
+                [x - 50.0, y + 130.0],
+                30.0,
+                color(0, 228, 48, 255),
                 [2.0, 4.0],
             )?;
-            if messages::gps_location(&sm.state)?.get_has_fix() {
-                Self::text(
-                    draw,
-                    "GPS",
-                    [x - 50.0, y + 130.0],
-                    30.0,
-                    color(0, 228, 48, 255),
-                    [2.0, 4.0],
-                )?;
-            }
         }
         let gap = i64::from(self.settings[4]) + 1;
         Self::text(

@@ -4,13 +4,12 @@ import test from "node:test";
 
 import { createSpeedPanel } from "../src/features/drive/contents/vision/hud/widgets/speed_panel.js";
 import { createLfaIcon } from "../src/features/drive/contents/vision/hud/widgets/lfa_icon.js";
-import { createDriveModeBadge } from "../src/features/drive/contents/vision/hud/widgets/drive_mode.js";
 import { mapPayload } from "../src/features/drive/contents/vision/hud/index.js";
 import {
   deriveVehicleHudPayload,
   withVehicleHudFields,
 } from "../src/features/drive/contents/vision/hud/data_bridge.js";
-import { COLORS, DRIVE_MODE_COLORS } from "../src/features/drive/contents/vision/hud/tokens.js";
+import { COLORS } from "../src/features/drive/contents/vision/hud/tokens.js";
 
 const hudStyleSource = readFileSync(
   new URL("../src/features/drive/contents/vision/hud/style.js", import.meta.url),
@@ -87,7 +86,7 @@ function findByClass(root, cls) {
 const isVisible = (node) => node != null && node.style.display !== "none" && !node.hasAttribute?.("hidden");
 
 /* Mirrors the live/replay glue in js/realtime/vision_raw.js deriveCompactHudPayload:
- * the vehicle-derived fields (evActive/activeLaneLine/cruiseOverride) are spread
+ * the vehicle-derived fields (evActive/cruiseOverride) are spread
  * onto the flat payload, then normalized by mapPayload. Both live and replay feed
  * the identical cereal-state shape, so one fixture exercises both. */
 function renderFromCereal(state) {
@@ -103,15 +102,10 @@ function renderFromCereal(state) {
   const data = mapPayload(flat);
   const panel = createSpeedPanel(doc);
   const lfa = createLfaIcon(doc);
-  const driveMode = createDriveModeBadge(doc);
   panel.update(data);
   lfa.update(data);
-  driveMode.update(data);
   return {
     data,
-    driveMode: driveMode.el,
-    driveModeBox: findByClass(driveMode.el, "chud-drive-mode-box"),
-    driveModeLabel: findByClass(driveMode.el, "chud-drive-mode-label"),
     ev: findByClass(panel.el, "chud-t-ev"),
     trafficLights: panel.el.children.filter((node) => (
       (node.getAttribute?.("class") || "").split(/\s+/).includes("chud-speed-traffic")
@@ -119,7 +113,6 @@ function renderFromCereal(state) {
     overrideSpeed: findByClass(panel.el, "chud-t-override"),
     overrideLabel: findByClass(panel.el, "chud-t-override-label"),
     speed: findByClass(panel.el, "chud-t-speed"),
-    lane: findByClass(lfa.el, "chud-lfa-lane"),
     lfa: lfa.el,
   };
 }
@@ -142,17 +135,14 @@ test("live and replay traffic lights render from the active planner state", () =
   assert.ok(isVisible(green.trafficLights[1]), "green light visible");
 });
 
-test("live: EV + green lane wings + orange external navigation reason all render", () => {
+test("live: EV + orange external navigation reason all render", () => {
   const r = renderFromCereal({
     carState: { vEgoCluster: 53, vCruiseCluster: 88, evModeValid: true, evModeActive: true, gearShifter: "drive" },
-    controlsState: { activeLaneLine: true },
     carrotMan: { desiredSpeed: 77, desiredSource: "cam" },
   });
   assert.equal(r.speed.textContent, "53");
   assert.ok(isVisible(r.ev), "EV telltale visible");
   assert.equal(r.ev.textContent, "EV");
-  assert.ok(r.lfa.classList.contains("has-lane"), "lane wings visible");
-  assert.ok(r.lfa.classList.contains("is-lane-active"), "lane wings active");
   assert.ok(isVisible(r.overrideSpeed), "override visible");
   assert.equal(r.overrideSpeed.textContent, "77");
   assert.equal(r.overrideLabel.textContent, "cam");
@@ -175,63 +165,24 @@ test("live: vehicle CAN navigation override renders lavender bump reason", () =>
 test("replay: eco (green) override renders; EV and lane correctly hidden", () => {
   const r = renderFromCereal({
     carState: { vEgoCluster: 60, vCruiseCluster: 88, evModeValid: false, evModeActive: false, gearShifter: "drive" },
-    controlsState: { activeLaneLine: false },
     longitudinalPlan: { cruiseTarget: 95 },
   });
   assert.equal(r.speed.textContent, "60");
   assert.ok(!isVisible(r.ev), "EV hidden when not in EV mode");
-  assert.ok(!r.lfa.classList.contains("has-lane"), "lane wings hidden when lane mode off");
   assert.ok(isVisible(r.overrideSpeed), "eco override visible");
   assert.equal(r.overrideSpeed.textContent, "95");
   assert.equal(r.overrideLabel.textContent, "eco");
   assert.equal(r.overrideSpeed.style.fill, COLORS.carrot); // green (eco, mode 1)
 });
 
-// 주행모드 배지: myDrivingMode 1..4 는 색/라벨 표시, 그 외는 숨김.
-test("drive mode badge renders per myDrivingMode (1..4) and hides otherwise", () => {
-  for (const modeKey of Object.keys(DRIVE_MODE_COLORS)) {
-    const mode = Number(modeKey);
-    const r = renderFromCereal({ longitudinalPlan: { myDrivingMode: mode } });
-    assert.equal(r.data.drivingMode, mode);
-    assert.ok(isVisible(r.driveMode), `mode ${mode} visible`);
-    assert.equal(r.driveModeBox.style.fill, DRIVE_MODE_COLORS[mode]);
-    assert.ok(r.driveModeLabel.textContent.length > 0, `mode ${mode} has a label`);
-  }
-  assert.ok(!isVisible(renderFromCereal({ longitudinalPlan: { myDrivingMode: 0 } }).driveMode), "mode 0 hidden");
-  assert.ok(!isVisible(renderFromCereal({}).driveMode), "no mode hidden");
-});
-
-// 주행 전/대기 화면: 조건 미충족 → 신규 3종 전부 숨김(스크린샷 상태).
-test("pre-drive idle: EV, override and lane wings are all hidden", () => {
+test("pre-drive idle: EV and override are all hidden", () => {
   const r = renderFromCereal({});
   assert.ok(!isVisible(r.ev), "EV hidden");
   assert.ok(!isVisible(r.overrideSpeed), "override hidden");
-  assert.ok(!r.lfa.classList.contains("has-lane"), "lane wings hidden");
 });
 
-test("manual lane selection is acknowledged while automatic fallback stays distinct", () => {
-  const armed = renderFromCereal({
-    carState: { useLaneLineSpeed: 50 },
-    lateralPlan: { useLaneLines: false },
-    controlsState: { activeLaneLine: false },
-  });
-  assert.equal(armed.data.laneModePresentation, "armed");
-  assert.ok(armed.lfa.classList.contains("has-lane"));
-  assert.ok(armed.lfa.classList.contains("is-lane-armed"));
-  assert.ok(!armed.lfa.classList.contains("is-lane-active"));
-
-  const laneless = renderFromCereal({
-    carState: { useLaneLineSpeed: 0 },
-    lateralPlan: { useLaneLines: true },
-    controlsState: { activeLaneLine: true },
-  });
-  assert.equal(laneless.data.laneModePresentation, "laneless");
-  assert.ok(!laneless.lfa.classList.contains("has-lane"));
-});
-
-test("lane wing state never changes the LFA flex footprint", () => {
+test("LFA keeps a fixed flex footprint", () => {
   assert.match(hudStyleSource, /\.chud-lfa\{[^}]*width:var\(--chud-lfa-size\)[^}]*flex:0 0 auto/s);
-  assert.doesNotMatch(hudStyleSource, /\.chud-lfa\.has-lane\{[^}]*padding/s);
 });
 
 // mph 표시(비미터)에서도 오버라이드 속도가 변환되는지.

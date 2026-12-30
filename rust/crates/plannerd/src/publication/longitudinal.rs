@@ -115,7 +115,7 @@ pub fn longitudinal(
         event.set_name(*name);
         event.set_warning(true);
     }
-    plan.set_my_driving_mode(i32::from(carrot.driving_mode));
+    plan.set_my_driving_mode(3);
     Ok(serialize::write_message_to_words(&message))
 }
 

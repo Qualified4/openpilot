@@ -22,8 +22,6 @@ fn parameter_refresh_preserves_order_and_one_second_boundary() {
         "ShowRadarInfo",
         "ShowPathMode",
         "ShowPathColor",
-        "ShowPathModeLane",
-        "ShowPathColorLane",
         "ShowPathColorCruiseOff",
         "CarrotTireTrajectory",
     ];

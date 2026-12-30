@@ -29,29 +29,6 @@ pub enum Source {
     School,
 }
 
-/// openpilot's own driving mode in effect (`longitudinalPlan.myDrivingMode`): MyDrivingMode, or the
-/// one MyDrivingModeAuto picked. Not the car's drive mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum DriveMode {
-    Eco,
-    /// Normal (3), unset or unknown.
-    #[default]
-    Normal,
-    Safe,
-    High,
-}
-impl DriveMode {
-    pub const fn from_plan(value: i32) -> Self {
-        match value {
-            1 => Self::Eco,
-            2 => Self::Safe,
-            4 => Self::High,
-            _ => Self::Normal,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Calibration {
@@ -231,7 +208,6 @@ pub struct Signals {
     pub refuse_sound: bool,
     pub lat_active: bool,
     pub long_active: bool,
-    pub drive_mode: DriveMode,
     pub gear: Gear,
     pub standstill: bool,
     pub v_ego: f32,
@@ -421,7 +397,6 @@ impl Signals {
         refuse_sound: false,
         lat_active: false,
         long_active: false,
-        drive_mode: DriveMode::Normal,
         gear: Gear::Other,
         standstill: false,
         v_ego: 0.0,

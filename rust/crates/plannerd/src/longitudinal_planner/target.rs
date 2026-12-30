@@ -1,4 +1,4 @@
-use super::{CarrotPlanner, Input, LongitudinalPlanner, TIMES};
+use super::{Input, LongitudinalPlanner, TIMES};
 use crate::{
     longitudinal_mpc,
     preview::{self, PreviewInput},
@@ -8,12 +8,7 @@ use crate::{
 use openpilot_control_policy::math::{interp, minimum};
 
 impl LongitudinalPlanner {
-    pub(super) fn targets(
-        &mut self,
-        input: &Input<'_>,
-        carrot: &CarrotPlanner,
-        reset: bool,
-    ) -> Result<(), Error> {
+    pub(super) fn targets(&mut self, input: &Input<'_>, reset: bool) -> Result<(), Error> {
         for (i, time) in TIMES[..17].iter().enumerate() {
             self.speed_trajectory[i] = interp(*time, &longitudinal_mpc::TIMES, &self.mpc.speed)?;
             self.accel_trajectory[i] =
@@ -64,7 +59,7 @@ impl LongitudinalPlanner {
         let (previewed, _, _) =
             self.acceleration_from_plan(self.preview_action_time, STOPPING_SPEED)?;
         let acceleration = if preview_enabled {
-            preview::apply_target(base, previewed, carrot.driving_mode)
+            preview::apply_target(base, previewed)
         } else {
             base
         };

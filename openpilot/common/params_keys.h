@@ -182,8 +182,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ShowPathMode", {PERSISTENT, INT, "9"}},
     {"ShowPathColor", {PERSISTENT, INT, "13"}},
     {"ShowPathColorCruiseOff", {PERSISTENT, INT, "19"}},
-    {"ShowPathModeLane", {PERSISTENT, INT, "14"}},
-    {"ShowPathColorLane", {PERSISTENT, INT, "13"}},
     {"ShowPlotMode", {PERSISTENT, INT, "0"}},
     {"ShowNavMap", {PERSISTENT, INT, "0"}},
     {"InternalDrivingModel", {PERSISTENT, INT, "0"}},
@@ -270,8 +268,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CruiseSpeed5", {PERSISTENT, INT, "130"}},
 
     {"PaddleMode", {PERSISTENT, INT, "0"}},
-    {"MyDrivingMode", {PERSISTENT, INT, "3"}},
-    {"MyDrivingModeAuto", {PERSISTENT, INT, "0"}},
     {"TrafficLightDetectMode", {PERSISTENT, INT, "2"}},
 
     {"SteerActuatorDelay", {PERSISTENT, INT, "0"}},
@@ -319,8 +315,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"TrafficStopDistanceAdjust", {PERSISTENT, INT, "-150"}},
 
     {"HapticFeedbackWhenSpeedCamera", {PERSISTENT, INT, "0"}},
-    {"UseLaneLineSpeed", {PERSISTENT, INT, "0"}},
-    {"UseLaneLineCurveSpeed", {PERSISTENT, INT, "0"}},
     {"LanelessCentering", {PERSISTENT, INT, "100"}},
 
     {"AdjustLaneOffset", {PERSISTENT, INT, "0"}},

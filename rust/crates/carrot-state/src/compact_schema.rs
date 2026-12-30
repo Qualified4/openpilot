@@ -42,8 +42,8 @@ pub(super) const SERVICES: &[(&str, u8, &[Field])] = &[
                 spec: Spec::I16,
             },
             Field {
-                path: &["useLaneLineSpeed"],
-                spec: Spec::F32,
+                path: &["reservedSpeed"],
+                spec: Spec::Fixed(&0_f32.to_le_bytes()),
             },
             Field {
                 path: &["brakeLights"],
@@ -144,8 +144,8 @@ pub(super) const SERVICES: &[(&str, u8, &[Field])] = &[
                 spec: Spec::F32,
             },
             Field {
-                path: &["activeLaneLine"],
-                spec: Spec::Bool,
+                path: &["reservedControl"],
+                spec: Spec::Fixed(&0_u8.to_le_bytes()),
             },
             Field {
                 path: &["curvature"],
@@ -475,8 +475,8 @@ pub(super) const SERVICES: &[(&str, u8, &[Field])] = &[
                 spec: Spec::F32,
             },
             Field {
-                path: &["myDrivingMode"],
-                spec: Spec::I32,
+                path: &["reservedProfile"],
+                spec: Spec::Fixed(&3_i32.to_le_bytes()),
             },
             Field {
                 path: &["xState"],
@@ -670,8 +670,8 @@ pub(super) const SERVICES: &[(&str, u8, &[Field])] = &[
         12,
         &[
             Field {
-                path: &["useLaneLines"],
-                spec: Spec::Bool,
+                path: &["reservedPlan"],
+                spec: Spec::Fixed(&0_u8.to_le_bytes()),
             },
             Field {
                 path: &["latDebugText"],

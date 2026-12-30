@@ -568,7 +568,7 @@ pub(super) mod tests {
         let root = std::env::temp_dir().join(format!("card-cruise-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         CruiseCarrot {
-            s: CruiseState::new(0, 0, false, false),
+            s: CruiseState::new(0, false, false),
             params: openpilot_params::Params::open(&root, "d").unwrap(),
             pcm_cruise: false,
             brand: "hyundai".into(),

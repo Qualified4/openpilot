@@ -123,7 +123,6 @@
               "en": "Centering",
               "zh": "居中校正",
               "params": [
-                "PathOffset",
                 "CameraYawTrimDeg"
               ]
             },
@@ -162,23 +161,6 @@
                 "AutoTurnControlSpeedTurn",
                 "AutoTurnControlTurnEnd",
                 "AutoTurnMapChange"
-              ]
-            },
-            {
-              "id": "STEER_LANEMODE",
-              "ko": "레인모드",
-              "en": "Lane Mode",
-              "zh": "车道模式",
-              "params": [
-                "LatMpcPathCost",
-                "LatMpcMotionCost",
-                "LatMpcAccelCost",
-                "LatMpcJerkCost",
-                "LatMpcSteeringRateCost",
-                "LatMpcInputOffset",
-                "UseLaneLineSpeed",
-                "UseLaneLineCurveSpeed",
-                "AdjustLaneOffset"
               ]
             },
             {
@@ -303,24 +285,6 @@
           "en": "Cruise & Gap",
           "zh": "巡航与车距",
           "groups": [
-            {
-              "id": "CRUISE_ACCEL",
-              "ko": "가속 성향",
-              "en": "Accel Profile",
-              "zh": "加速特性",
-              "groups": [
-                {
-                  "id": "CRUISE_DRIVE_MODE",
-                  "ko": "드라이브 모드",
-                  "en": "Drive Mode",
-                  "zh": "驾驶模式",
-                  "params": [
-                    "MyDrivingMode",
-                    "MyDrivingModeAuto"
-                  ]
-                }
-              ]
-            },
             {
               "id": "CRUISE_STOPGO",
               "ko": "정차·재출발",
@@ -455,9 +419,7 @@
             "CarrotTireTrajectory",
             "ShowPathMode",
             "ShowPathColor",
-            "ShowPathColorCruiseOff",
-            "ShowPathModeLane",
-            "ShowPathColorLane"
+            "ShowPathColorCruiseOff"
           ]
         },
         {
@@ -938,10 +900,10 @@
       "group": "조향튜닝",
       "name": "CenterToFrontRatio",
       "title": "무게중심 비율",
-      "descr": "0=차종별 기본값. 그 외 31~69%=휠베이스×비율. 저장하면 재시작 없이 부드럽게 반영됩니다.\n기본: 현대·기아·제네시스 40%, 토요타·렉서스 44%, 마쓰다 41%, 폭스바겐 45%, 혼다는 차종별 상이.\n진입이 늦으면 ↑, 초입에 파고들면 ↓를 소폭 비교하세요. 효과는 차선 모드·차량에 따라 다릅니다.\nSAD·SR은 유지하고 하나씩 조절하세요. 악화되면 이전 값이나 0으로 복원하세요.",
+      "descr": "0=차종별 기본값. 그 외 31~69%=휠베이스×비율. 저장하면 재시작 없이 부드럽게 반영됩니다.\n기본: 현대·기아·제네시스 40%, 토요타·렉서스 44%, 마쓰다 41%, 폭스바겐 45%, 혼다는 차종별 상이.\n진입이 늦으면 ↑, 초입에 파고들면 ↓를 소폭 비교하세요. 효과는 차량에 따라 다릅니다.\nSAD·SR은 유지하고 하나씩 조절하세요. 악화되면 이전 값이나 0으로 복원하세요.",
       "egroup": "LAT",
       "etitle": "Center of gravity ratio",
-      "edescr": "0=vehicle default. Otherwise 31–69%=wheelbase×ratio. Changes apply smoothly without restarting.\nDefaults: Hyundai/Kia/Genesis 40%, Toyota/Lexus 44%, Mazda 41%, Volkswagen 45%; Honda varies by model.\nCompare a small increase for late entry or a decrease for cutting inside. Effects depend on lane mode and vehicle.\nKeep SAD and SR unchanged. Revert to the previous value or 0 if worse.",
+      "edescr": "0=vehicle default. Otherwise 31–69%=wheelbase×ratio. Changes apply smoothly without restarting.\nDefaults: Hyundai/Kia/Genesis 40%, Toyota/Lexus 44%, Mazda 41%, Volkswagen 45%; Honda varies by model.\nCompare a small increase for late entry or a decrease for cutting inside. Effects depend on the vehicle.\nKeep SAD and SR unchanged. Revert to the previous value or 0 if worse.",
       "cgroup": "转向",
       "ctitle": "重心位置比例",
       "cdescr": "0=车型默认值，其他值31~69%=轴距×比例。保存后平滑生效，无需重启。\n默认：现代/起亚/捷尼赛思40%，丰田/雷克萨斯44%，马自达41%，大众45%，本田因车型而异。\n入弯偏晚可小幅增加，入弯切向内侧可小幅减小；效果因车道模式和车辆而异。\n保持SAD和SR不变，一次只调一项。变差时恢复原值或0。",
@@ -2146,40 +2108,6 @@
       "control": "select"
     },
     {
-      "group": "화면패스",
-      "name": "ShowPathModeLane",
-      "title": "패스종류,레인모드(11)",
-      "descr": "0:일반,1,2:사각,3,4:^^,5,6:사각,7,8:^^,9,10,11:smooth^^,12:smooth2^^,13:3줄,14:2줄,15:1줄",
-      "egroup": "DISP",
-      "etitle": "Show Path Mode:LaneMode(11)",
-      "edescr": "0:stock,1,2:REC,3,4:^^,5,6:REC,7,8:^^,9,10,11:smooth^^,12:smooth2^^,13:3lines,14:2lines,15:1lines",
-      "cgroup": "显示设置",
-      "ctitle": "显示路径模式: 车道模式 (11)",
-      "cdescr": "0: 原厂, 1,2: 矩形, 3,4: ^^, 5,6: 矩形, 7,8: ^^, 9,10,11: 平滑^^, 12: 平滑2^^, 13: 3线, 14: 2线, 15: 1线",
-      "min": 0,
-      "max": 15,
-      "default": 11,
-      "unit": 1,
-      "control": "select"
-    },
-    {
-      "group": "화면패스",
-      "name": "ShowPathColorLane",
-      "title": "패스색상,레인모드(3)",
-      "descr": "(+10:띠)0:빨,1:주,2:노,3:초,4:파,5:남,6:보,7:고,8:흰,9:검,20:Auto",
-      "egroup": "DISP",
-      "etitle": "Show Path Color:LaneMode(3)",
-      "edescr": "(+10:stroke)0(R),1(O),2(Y),3(B),5(N),6(V),7(K),8(W),9(B),20:Auto",
-      "cgroup": "显示设置",
-      "ctitle": "显示路径颜色: 车道模式 (3)",
-      "cdescr": "(+10: 描边) 0(红), 1(橙), 2(黄), 3(蓝), 5(深蓝), 6(紫), 7(黑), 8(白), 9(蓝), 20: 自动",
-      "min": 0,
-      "max": 20,
-      "default": 3,
-      "unit": 1,
-      "control": "select"
-    },
-    {
       "group": "화면",
       "name": "ShowPlotMode",
       "title": "디버그플롯(0)",
@@ -2195,40 +2123,6 @@
       "default": 0,
       "unit": 1,
       "control": "select"
-    },
-    {
-      "group": "레인모드",
-      "name": "UseLaneLineSpeed",
-      "title": "레인모드: 속도(0)",
-      "descr": "설정 속도 이상일 때 레인모드를 사용합니다. 모델 속도 궤적의 시작값이 실제 차속의 70% 미만이거나 끝값이 시작값의 70% 미만이면 레인리스로 전환하며, 약 1초간 정상 조건을 확인한 뒤 복귀합니다.",
-      "egroup": "LANE",
-      "etitle": "Laneline: Speed(0)",
-      "edescr": "Uses lane mode above the set speed. Temporarily switches to laneless if model speed starts below 70% of measured speed or ends below 70% of its starting value; recovery requires about one second of acceptable conditions.",
-      "cgroup": "转向",
-      "ctitle": "车道线: 速度 (0)",
-      "cdescr": "超过设定速度时使用车道模式。模型速度轨迹的起点低于实测车速的70%，或终点低于起点的70%时，暂时切换为无车道线模式；正常条件持续约1秒后才可恢复。",
-      "min": 0,
-      "max": 200,
-      "default": 0,
-      "unit": 1,
-      "display_unit": "speedKph"
-    },
-    {
-      "group": "레인모드",
-      "name": "UseLaneLineCurveSpeed",
-      "title": "레인모드: 커브속도(0)",
-      "descr": "레인모드를 설정속도 이하에서는 사용하지 않습니다.",
-      "egroup": "LANE",
-      "etitle": "Laneline: Curve Speed(0)",
-      "edescr": "LaneMode is not used below the set speed",
-      "cgroup": "转向",
-      "ctitle": "车道线: 弯道速度 (0)",
-      "cdescr": "低于设定速度时不使用车道模式",
-      "min": 0,
-      "max": 200,
-      "default": 0,
-      "unit": 10,
-      "display_unit": "speedKph"
     },
     {
       "group": "레인모드",
@@ -2732,38 +2626,6 @@
       "default": 30,
       "unit": 10,
       "display_unit": "speedKph"
-    },
-    {
-      "group": "가속설정",
-      "name": "MyDrivingMode",
-      "title": "드라이브모드:(3)",
-      "descr": "1: 에코 - 최대 가속도 ×0.9, 시간 차간 ×1.1, 앞차 반응 최대 2.\n2: 안전 - 최대 가속도 ×0.8, 시간 차간 ×1.2, 앞차 반응 최대 3. 멀리서부터 천천히 감속하도록 제동 여유를 둡니다.\n3: 일반 - 기본 가속·차간과 선택한 앞차 반응을 사용합니다.\n4: 고속 - 최대 가속도 ×1.2, 선택한 앞차 반응 유지. 신호등 자동 정지는 사용하지 않습니다.\n모드별 별도 저크 보정은 없으며 모드 차간 여유는 복귀 때 서서히 줄어듭니다. 낮은 반응 설정과 0은 올리지 않습니다.",
-      "egroup": "ACCEL",
-      "etitle": "DrivingMode:Init(3)",
-      "edescr": "1: Eco - Maximum acceleration ×0.9, time gap ×1.1, lead response capped at 2.\n2: Safe - Maximum acceleration ×0.8, time gap ×1.2, lead response capped at 3, with more allowance for earlier gentle braking.\n3: Normal - Baseline acceleration and gap with the selected lead response.\n4: High - Maximum acceleration ×1.2 with the selected response; traffic-light stopping is disabled.\nThere is no separate mode-specific jerk adjustment. Mode gap allowance releases gradually. Lower response choices and 0 are never raised.",
-      "cgroup": "加速设置",
-      "ctitle": "驾驶模式: 初始 (3)",
-      "cdescr": "1: 节能 - 最大加速度×0.9，时间车距×1.1，前车响应最高2。\n2: 安全 - 最大加速度×0.8，时间车距×1.2，前车响应最高3，并保留提前平缓减速的余量。\n3: 普通 - 基本加速和车距，使用所选响应。\n4: 高速 - 最大加速度×1.2，保留所选响应，禁用红绿灯停车。\n不再叠加模式专用的加加速度调整，模式车距余量逐渐释放。较低响应值和0不会提高。",
-      "min": 1,
-      "max": 4,
-      "default": 3,
-      "unit": 1
-    },
-    {
-      "group": "가속설정",
-      "name": "MyDrivingModeAuto",
-      "title": "드라이브모드: 자동",
-      "descr": "0:수동, 1:일반↔안전, 2:에코↔안전. 정지차 접근은 빠르게 안전으로 전환하고 지속 서행도 안전으로 판단합니다. 정지 접근이 아닐 때 앞차 가속도가 1.0m/s²를 초과하는 상태가 약 0.5초 이어지면 복귀합니다. 그 외에는 3초간 흐름 회복이나 주행 중 앞차 없는 상태를 확인한 뒤 복귀합니다. 고속은 자동 선택하지 않습니다.",
-      "egroup": "ACCEL",
-      "etitle": "DrivingMode: Auto",
-      "edescr": "0: Manual, 1: Normal↔Safe, 2: Eco↔Safe. Stopping-lead approaches enter Safe promptly; sustained slow following also selects Safe. Outside a stopping approach, lead acceleration above 1.0m/s² for about 0.5 seconds restores the base mode. Otherwise, three seconds of flow recovery or a clear road while moving restores it. High is never selected automatically.",
-      "cgroup": "加速设置",
-      "ctitle": "驾驶模式: 自动",
-      "cdescr": "0:手动，1:普通↔安全，2:节能↔安全。接近停止前车时迅速进入安全模式，持续低速跟车也会进入。不满足停车接近条件时，前车加速度超过1.0m/s²并持续约0.5秒即可返回。否则需确认交通持续恢复3秒或行驶中前方持续无车。不会自动选择高速模式。",
-      "min": 0,
-      "max": 2,
-      "default": 0,
-      "unit": 1
     },
     {
       "group": "감속제어",

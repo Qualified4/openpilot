@@ -76,7 +76,7 @@ function gapStepper(button, item, group) {
 }
 
 const rowIcons = {
-  MyDrivingMode: "speed", LanelessCentering: "road", LaneChangeDelay: "clock", RecordRoadCam: "video",
+  LanelessCentering: "road", LaneChangeDelay: "clock", RecordRoadCam: "video",
   AutoNaviSpeedCtrlMode: "video", AutoNaviSpeedCtrlEnd: "video", CanfdBvmReverse: "video",
 };
 let section;

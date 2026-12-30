@@ -225,7 +225,7 @@ impl LongitudinalPlanner {
             },
             mono_clock,
         )?;
-        self.targets(input, carrot, reset)?;
+        self.targets(input, reset)?;
         self.update_coasting(
             input,
             carrot,

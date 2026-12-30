@@ -9,7 +9,7 @@ use std::{
 use tokio::sync::watch;
 
 const SERVICES: [&str; 3] = ["selfdriveState", "navInstructionCarrot", "navRoute"];
-const PARAMS: [&str; 15] = [
+const PARAMS: [&str; 13] = [
     "IsMetric",
     "LongitudinalPersonality",
     "ShowDateTime",
@@ -17,8 +17,6 @@ const PARAMS: [&str; 15] = [
     "ShowLaneInfo",
     "ShowPathMode",
     "ShowPathColor",
-    "ShowPathModeLane",
-    "ShowPathColorLane",
     "ShowPathColorCruiseOff",
     "ShowPathWidth",
     "ShowPlotMode",

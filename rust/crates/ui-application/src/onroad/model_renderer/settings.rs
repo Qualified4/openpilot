@@ -7,8 +7,6 @@ pub struct Settings {
     pub radar_info: i32,
     pub normal_mode: i32,
     pub normal_color: i32,
-    pub lane_mode: i32,
-    pub lane_color: i32,
     pub cruise_off_color: i32,
     pub tire_trajectory: i32,
 }
@@ -20,8 +18,6 @@ impl Default for Settings {
             radar_info: 0,
             normal_mode: 13,
             normal_color: 14,
-            lane_mode: 13,
-            lane_color: 14,
             cruise_off_color: 14,
             tire_trajectory: 0,
         }
@@ -36,8 +32,6 @@ impl Settings {
         self.radar_info = params.integer("ShowRadarInfo")?;
         self.normal_mode = params.integer("ShowPathMode")?;
         self.normal_color = params.integer("ShowPathColor")?;
-        self.lane_mode = params.integer("ShowPathModeLane")?;
-        self.lane_color = params.integer("ShowPathColorLane")?;
         self.cruise_off_color = params.integer("ShowPathColorCruiseOff")?;
         self.tire_trajectory = params.integer("CarrotTireTrajectory")?;
         self.next_refresh = now + 1.;

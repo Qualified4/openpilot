@@ -7,7 +7,6 @@ function own(object, key) {
 function selectedSourceState(state = {}) {
   const carState = state.carState || {};
   const controlsState = state.controlsState || {};
-  const lateralPlan = state.lateralPlan || {};
   const longitudinalPlan = state.longitudinalPlan || {};
   const carrotMan = state.carrotMan || {};
   const selfdriveState = state.selfdriveState || {};
@@ -29,15 +28,10 @@ function selectedSourceState(state = {}) {
       evModeValid: carState.evModeValid ?? null,
       evModeActive: carState.evModeActive ?? null,
       gearShifter: carState.gearShifter ?? null,
-      useLaneLineSpeed: carState.useLaneLineSpeed ?? null,
     },
     controlsState: {
       enabled: controlsState.enabled ?? null,
       vCruiseCluster: controlsState.vCruiseCluster ?? null,
-      activeLaneLine: controlsState.activeLaneLine ?? null,
-    },
-    lateralPlan: {
-      useLaneLines: lateralPlan.useLaneLines ?? null,
     },
     longitudinalPlan: {
       cruiseTarget: longitudinalPlan.cruiseTarget ?? null,
@@ -123,7 +117,6 @@ export function createHudDebugFacade(target = globalThis, overlay = target.Carro
       dom: {
         root: nodeState(target, root),
         ev: nodeState(target, root?.querySelector?.(".chud-t-ev"), { text: true }),
-        lane: nodeState(target, root?.querySelector?.(".chud-lfa-lane")),
         cruiseOverride: nodeState(target, root?.querySelector?.(".chud-t-override"), { text: true }),
         cruiseOverrideLabel: nodeState(target, root?.querySelector?.(".chud-t-override-label"), { text: true }),
         trafficRed: nodeState(target, trafficLights[0]),

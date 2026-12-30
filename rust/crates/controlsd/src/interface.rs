@@ -171,7 +171,6 @@ fn constructor_parameters(
             params.boolean("DisengageOnAccelerator")?;
             params.boolean("SoftHoldOnCancel")?;
             params.integer("AutoEngage")?;
-            params.integer("UseLaneLineSpeed")?;
         }
         _ => {}
     }

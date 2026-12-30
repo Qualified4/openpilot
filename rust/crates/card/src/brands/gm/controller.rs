@@ -71,7 +71,6 @@ impl Controller {
         let model = Model::new(cp.get_car_fingerprint()?.to_str()?)?;
         let limits = Limits::new(&model);
         setting_int(&settings, "AutoEngage")?;
-        setting_int(&settings, "UseLaneLineSpeed")?;
         let config = Config {
             model,
             camera: cp.get_network_location()? == NetworkLocation::FwdCamera,

@@ -3,11 +3,10 @@
 use model::Line;
 use scene::{Painter, Point, Rgba, Ribbon, RoadProjection};
 
+use super::band::{heights, stripe, Fade, Rows};
 use super::RoadScene;
-use super::band::{Fade, Rows, heights, stripe};
 use crate::tokens::lane_line::{self, Tokens};
-use crate::tokens::path;
-use crate::{Ambient, Settle, Ui, dashes, far_end, smooth_line};
+use crate::{dashes, far_end, smooth_line, Ambient, Settle, Ui};
 
 /// 중간 진하기를 지키는 자리
 const MIDDLE: f32 = 0.68;
@@ -143,13 +142,6 @@ impl Stripe<'_> {
         p.ribbon(Ribbon::new(&fade.split(rows)), |at| color.alpha(fade.at(at.point.y)));
     }
 
-    /// lanemode: 이 차선을 따라 달리는 중이라는 색 띠.
-    fn draw_lock(&self, color: Rgba, p: &mut Painter<'_>) {
-        let half = self.lane.half * self.t.lock_scale;
-        let rows = self.band([-half, half]);
-        self.paint(&rows, heights(&rows), color, self.t.lock_alpha, p);
-    }
-
     /// 겹선의 바깥 줄. 내 차 반대쪽에 선다.
     fn draw_outer(&self, p: &mut Painter<'_>) {
         let (half, shift) = (self.lane.half, self.outward * self.t.double_shift);
@@ -179,12 +171,8 @@ impl Stripe<'_> {
         self.paint(&core, span, color, strength, p);
     }
 
-    /// `lock`은 lanemode 일 때의 색 띠와 그 띠가 보일 정도다.
-    fn draw(&self, lock: Option<(Rgba, f32)>, p: &mut Painter<'_>) {
+    fn draw(&self, p: &mut Painter<'_>) {
         let p = &mut p.faded(self.shown);
-        if let Some((lock, seen)) = lock.filter(|_| self.lane.ego) {
-            self.draw_lock(lock, &mut p.faded(seen));
-        }
         if self.lane.marking.double {
             self.draw_outer(p);
         }
@@ -205,18 +193,11 @@ pub struct LaneLine {
 
 impl LaneLine {
     pub fn draw(&mut self, ui: &Ui<'_>, scene: &RoadScene<'_>, p: &mut Painter<'_>) {
-        let (t, colors, road) = (lane_line::get(ui.device), path::get(ui.device), scene.road);
+        let (t, road) = (lane_line::get(ui.device), scene.road);
         if road.lanes[0].len() < 2 {
             return;
         }
         let farthest = far_end(&road.lanes[0]).clamp(10.0, 95.0);
-        let lock = if ui.now.car.brake_lights {
-            colors.brake
-        } else {
-            colors.override_.mix(colors.on, scene.tint.share())
-        };
-        let locked = scene.lane_mode && scene.leaving < 1.0;
-        let lock = locked.then_some((lock, 1.0 - scene.leaving));
         for (index, source) in road.lanes.iter().enumerate() {
             let shown = road.lane_show[index];
             let line: Line =
@@ -244,7 +225,7 @@ impl LaneLine {
                     ambient: ui.ambient,
                     t,
                 };
-                stripe.draw(lock, p);
+                stripe.draw(p);
             }
         }
     }

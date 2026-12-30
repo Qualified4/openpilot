@@ -1,14 +1,13 @@
-//! lanemode · laneless. 차선을 보고 달리는지 길 전체를 보고 달리는지를 길 위에 눕혀 늘 적는다.
-//! 따라가는 두 선은 내 앞에서 밝다.
+//! 모델 경로 양옆의 불빛과 레인리스 표시.
 
 use arrayvec::ArrayVec;
 use scene::{Lay, Painter, Ribbon};
 
 use crate::layout::Layout;
+use crate::road::curve_wall::{smooth, HALF};
 use crate::road::RoadScene;
-use crate::road::curve_wall::{HALF, smooth};
 use crate::tokens::lane_mode::C3 as T;
-use crate::{Change, Look, Ui, lerp, point_at};
+use crate::{lerp, Look, Ui};
 
 /// 자리를 옮길 때 20 Hz 한 프레임 뒤에 남는 거리
 const KEEP: f32 = 0.75;
@@ -31,7 +30,7 @@ impl LaneMode {
             far: T.far,
             near: T.near,
         };
-        let word = if ui.now.road.lane_mode { "lanemode" } else { "laneless" };
+        let word = "laneless";
         // 길에 묻히지 않게 늘 흰색에 가깝게 둔다.
         ui.text(&mut p.laid(lay), word, 0.0, T.baseline, Look::value(T.size, T.ink).centered());
     }
@@ -52,11 +51,9 @@ impl LaneMode {
 /// 불빛을 나누는 줄 수
 const ROWS: usize = 14;
 
-/// 무엇을 보고 달리는지. laneless 는 길의 두 선, lanemode 는 두 차선이 내 앞에서 밝다.
+/// 모델 경로의 양쪽 가장자리를 비춘다.
 #[derive(Debug, Default)]
-pub struct GuideLight {
-    changed: Change<bool>,
-}
+pub struct GuideLight {}
 
 impl GuideLight {
     pub fn draw(&mut self, ui: &Ui<'_>, scene: &RoadScene<'_>, p: &mut Painter<'_>) {
@@ -64,24 +61,15 @@ impl GuideLight {
         if !ui.is_c3() || road.path.len() < 2 {
             return;
         }
-        // 막 바뀌었을 때 더 밝다.
-        let fresh = 1.0 + T.light_fresh * self.changed.follow(ui, Some(road.lane_mode));
         let ink = scene.path_ink(ui).mix(T.ink, T.light_mix);
         let distances: [f32; ROWS] = core::array::from_fn(|i| lerp(2.6, 14.5, i as f32 / (ROWS - 1) as f32));
-        for (side, line) in [(-1.0, &road.lanes[1]), (1.0, &road.lanes[2])] {
-            if road.lane_mode && line.len() < 2 {
-                continue;
-            }
-            let middle = |x: f32| match road.lane_mode {
-                true => point_at(line, x).y - point_at(&road.path, x).y,
-                false => side * HALF,
-            };
+        for side in [-1.0, 1.0] {
             for (half, alpha) in [(T.glow_half, T.glow_alpha), (T.light_half, T.light_alpha)] {
-                let edge = |x: f32, by: f32| scene.on_path(x, middle(x) + by, 0.0);
+                let edge = |x: f32, by: f32| scene.on_path(x, side * HALF + by, 0.0);
                 let rows = distances.iter().map(|&x| Some([edge(x, -half)?, edge(x, half)?]));
                 let Some(rows) = rows.collect::<Option<ArrayVec<_, ROWS>>>() else { continue };
                 p.even_ribbon(Ribbon::new(&rows), |row| {
-                    ink.alpha((alpha * fresh * smooth((14.5 - distances[row]) / 9.0)).min(1.0))
+                    ink.alpha((alpha * smooth((14.5 - distances[row]) / 9.0)).min(1.0))
                 });
             }
         }

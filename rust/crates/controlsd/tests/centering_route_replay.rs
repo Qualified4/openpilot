@@ -1,13 +1,8 @@
 use openpilot_cereal::log_capnp::event;
 use openpilot_control_policy::numerics::Numerics;
 use openpilot_controlsd::{
-    config::Config,
-    controller::Controls,
-    input_decode,
-    inputs::{LateralPlan, Model},
-    interface::ControlInterface,
-    parameters::Parameters,
-    publication, Error, SERVICES,
+    config::Config, controller::Controls, input_decode, inputs::Model, interface::ControlInterface,
+    parameters::Parameters, publication, Error, SERVICES,
 };
 use openpilot_messaging::state::{Options, Poll, State};
 use std::{
@@ -199,10 +194,6 @@ fn centering_route_replay() {
         .split(',')
         .map(|value| value.trim().parse().unwrap())
         .collect();
-    // The synthetic lane-mode check needs the 000004a7 segment 19 inputs.
-    let lane_check = std::env::var("CENTERING_REPLAY_LANE_CHECK").is_ok_and(|value| value == "1");
-    let mut lane_runs = [0, 140, 200].map(make_controller);
-    let mut active_lane_ticks = 0;
     let mut runs: Vec<Run> = strengths.iter().copied().map(|strength| {
         let (controller, params) = make_controller(strength);
         let mut output = BufWriter::new(File::create(output_dir.join(format!("{strength}.csv"))).unwrap());
@@ -335,7 +326,7 @@ fn centering_route_replay() {
             if state.topic("modelV2").unwrap().updated {
                 model = input_decode::decode_model(&state).unwrap();
             }
-            let mut input = input_decode::decode_with_model(&state, now, model).unwrap();
+            let input = input_decode::decode_with_model(&state, now, model).unwrap();
             let kst = (packet.time as i64 + last_offset) as f64 * 1e-9 + 9. * 3600.;
             let speed = input.car.speed;
             let speed_squared = speed.max(1.).powi(2);
@@ -435,7 +426,7 @@ fn centering_route_replay() {
                     packet.time, u8::from(command.lateral), input.live.roll, run.controller.curvature,
                     run.controller.model_curvature, run.controller.centering_curvature * speed_squared,
                     recorded_controls.get_desired_curvature(), recorded_controls.get_laneless_centering_accel(),
-                    recorded_controls.get_laneless_centering_block(), u8::from(run.controller.lane_lines),
+                    recorded_controls.get_laneless_centering_block(), 0,
                     u8::from(left == 0.), u8::from(right == 0.),
                     u8::from(input.car.left_blinker || input.car.right_blinker),
                     u8::from(input.model.lane_change), u8::from(input.car.steering_pressed),
@@ -444,42 +435,6 @@ fn centering_route_replay() {
                     u8::from(openpilot_controlsd::centering::atc_active(&input.carrot.turn_type)),
                     run.controller.boundary_guard_accel(), -line_at(&m.left_x, &m.left_y, 0.), line_at(&m.right_x, &m.right_y, 0.), torque,
                 ).unwrap();
-            }
-            if lane_check && segment == 19 && recorded_active == 1 && active_lane_ticks < 300 {
-                // Reuse recorded engaged inputs with a valid synthetic lane
-                // plan. The actual drive had no lane-line active examples.
-                input.lateral = LateralPlan {
-                    lane_lines: true,
-                    solution_valid: true,
-                    psis: vec![0.; 17],
-                    curvatures: vec![0.001; 17],
-                    distances: (0..17).map(f64::from).collect(),
-                };
-                input.startup.services.lane =
-                    openpilot_control_policy::lateral_readiness::Service {
-                        seen: true,
-                        valid: true,
-                        alive: true,
-                        checks: true,
-                    };
-                input.carrot.turn_speed = 250.;
-                let mut desired_bits = None;
-                for (controller, params) in &mut lane_runs {
-                    let command = controller.control(&input, params).unwrap();
-                    let outputs =
-                        publication::publish(controller, &input, &command, params, || packet.time)
-                            .unwrap();
-                    let msg = decode(&outputs[0]);
-                    let ev = msg.get_root::<event::Reader<'_>>().unwrap();
-                    let event::ControlsState(Ok(value)) = ev.which().unwrap() else {
-                        panic!("controlsState schema")
-                    };
-                    assert!(command.lateral && value.get_active_lane_line());
-                    assert_eq!(controller.centering_curvature, 0.);
-                    let bits = controller.desired.to_bits();
-                    assert_eq!(*desired_bits.get_or_insert(bits), bits);
-                }
-                active_lane_ticks += 1;
             }
             model = input.model;
             previous_tick = packet.time;
@@ -493,8 +448,6 @@ fn centering_route_replay() {
     eprintln!("unpaired carControl: {unpaired}; unavailable consumed model: {missing_model}");
     assert_eq!(unpaired, 0, "source carControl unavailable");
     assert_eq!(missing_model, 0, "source modelV2 unavailable");
-    assert_eq!(active_lane_ticks, if lane_check { 300 } else { 0 });
-    eprintln!("synthetic activeLaneLine: {active_lane_ticks} identical ticks at 0/140/200%");
     for mut run in runs {
         run.output.flush().unwrap();
     }

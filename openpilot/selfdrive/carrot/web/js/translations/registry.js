@@ -7,7 +7,6 @@
   const strings = api.strings || {};
   const actionLabels = api.actionLabels || {};
   const errorMessages = api.errorMessages || {};
-  const driveModes = api.driveModes || {};
 
   function rebuild() {
     const fallback = packs.en || packs.ko || {};
@@ -16,7 +15,6 @@
       strings[lang] = Object.assign({}, fallback.strings || {}, pack.strings || {});
       actionLabels[lang] = Object.assign({}, fallback.actionLabels || {}, pack.actionLabels || {});
       errorMessages[lang] = Object.assign({}, fallback.errorMessages || {}, pack.errorMessages || {});
-      driveModes[lang] = Object.assign({}, fallback.driveModes || {}, pack.driveModes || {});
     });
   }
 
@@ -25,7 +23,6 @@
   api.strings = strings;
   api.actionLabels = actionLabels;
   api.errorMessages = errorMessages;
-  api.driveModes = driveModes;
   api.register = function register(lang, pack) {
     if (!lang || !pack) return;
     packs[lang] = Object.assign({}, packs[lang] || {}, pack);

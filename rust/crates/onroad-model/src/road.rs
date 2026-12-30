@@ -66,8 +66,6 @@ pub struct Road {
     pub cut_in: Option<CutIn>,
     /// 내 차로 왼쪽·오른쪽 차선의 종류 번호. 모르면 음수
     pub lane_kinds: [i32; 2],
-    /// 차선을 보고 달리는 중(lanemode)
-    pub lane_mode: bool,
     pub lead: Option<Lead>,
     pub second_lead: Option<Lead>,
     pub radar: ArrayVec<RadarTarget, 48>,

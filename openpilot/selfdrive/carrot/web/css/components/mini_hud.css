@@ -39,8 +39,6 @@
   --mini-alert-row-bg: rgba(31, 82, 58, 0.30);
   --mini-alert-label-bg: rgba(98, 245, 167, 0.105);
   --runtime-mini-detail-height: 220px;
-  --runtime-mini-mode-font: 48px;
-  --runtime-mini-mode-size: 160px;
 
   --mini-radius: calc(20px * var(--runtime-mini-ui-scale));
   --mini-padding: calc(12px * var(--runtime-mini-ui-scale));
@@ -356,64 +354,6 @@
 @keyframes carrot-mini-hud-alert-badge-in {
   from { opacity: 0; transform: scale(0.76); }
   to { opacity: 1; transform: scale(1); }
-}
-
-.carrot-mini-hud__stock-mode {
-  grid-column: 1;
-  grid-row: 1;
-  align-self: stretch;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.carrot-mini-hud__stock-mode[hidden] {
-  display: none !important;
-}
-
-.carrot-mini-hud__drive-mode {
-  --mini-mode-accent: #eaf4ef;
-  --mini-mode-fill: #050a08;
-  position: relative;
-  overflow: visible;
-  width: var(--runtime-mini-mode-size);
-  min-width: 0;
-  height: auto;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: calc(var(--runtime-mini-mode-font) * 0.12) 0;
-}
-
-.carrot-mini-hud__drive-mode > span {
-  max-width: none;
-  overflow: visible;
-  color: var(--mini-mode-fill);
-  font-family: inherit;
-  font-size: var(--runtime-mini-mode-font);
-  font-stretch: condensed;
-  font-weight: 950;
-  line-height: 0.94;
-  letter-spacing: 0;
-  -webkit-text-stroke: max(2px, calc(2.6px * var(--runtime-mini-ui-scale))) rgba(255, 255, 255, 0.98);
-  paint-order: stroke fill;
-  text-shadow: 0 calc(2px * var(--runtime-mini-ui-scale)) calc(4px * var(--runtime-mini-ui-scale)) rgba(0, 0, 0, 0.72);
-  white-space: nowrap;
-}
-
-.carrot-mini-hud__drive-mode[data-mini-hud-drive-kind="eco"] {
-  --mini-mode-accent: #49dd82;
-}
-
-.carrot-mini-hud__drive-mode[data-mini-hud-drive-kind="safe"] {
-  --mini-mode-accent: #78d5ee;
-}
-
-.carrot-mini-hud__drive-mode[data-mini-hud-drive-kind="sport"] {
-  --mini-mode-accent: #ff6673;
 }
 
 .carrot-mini-hud__alert > * {

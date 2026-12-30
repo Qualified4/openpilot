@@ -13,7 +13,7 @@ mod road;
 mod shell;
 mod snapshot;
 
-pub use car::{Blindspot, Car, CarrotCruiseState, DrivingMode, Obd, ObdProfile, TirePressure, TireReading};
+pub use car::{Blindspot, Car, CarrotCruiseState, Obd, ObdProfile, TirePressure, TireReading};
 pub use device::{Clock, Compute, ComputeState, DeviceStatus, Monitor, MonitorState, Vision};
 pub use drive::{
     Alert, AlertSize, AlertStatus, ControlState, Drive, Lateral, SpeedOverride, SpeedOverrideKind,
@@ -24,8 +24,8 @@ pub use guide::{
     SignalAssist, SpeedLimits, TurnGuide,
 };
 pub use road::{
-    Calibration, Curve, CutIn, Lead, LeadSource, Light, Line, Plan, Point3, RadarTarget, Road, RoadSensor,
-    Vehicle, between,
+    between, Calibration, Curve, CutIn, Lead, LeadSource, Light, Line, Plan, Point3, RadarTarget, Road,
+    RoadSensor, Vehicle,
 };
 pub use shell::{
     BridgeLink, ImpactFeedback, ImpactNotice, ImpactReply, ImpactToken, Network, ServerLink, Shell,

@@ -1,7 +1,7 @@
 // Display order only. Keep each item's actual group for search, risk checks,
 // profiles, storage and history. Unranked entries retain catalog order.
 const priorities = {
-  gap: ["StopDistanceCarrot", "MyDrivingMode", "CruiseGapLevels", "MyDrivingModeAuto", "CruiseOnDist"],
+  gap: ["StopDistanceCarrot", "CruiseGapLevels", "CruiseOnDist"],
   steer: [
     "LateralTorqueAccelFactor", "LateralTorqueFriction",
     "LateralTorqueKpV", "LateralTorqueKiV", "LateralTorqueKf", "LateralTorqueKd",
@@ -12,7 +12,7 @@ const priorities = {
   hardware: ["CcncExtendedDisplay", "UseWideCamera", "EnableRadarTracks", "DriverMonitoringMode"],
   device: ["RecordRoadCam", "SoundVolumeAdjust", "SoundVolumeAdjustEngage", "ShowCustomBrightness", "OnroadAutoBrightnessMin", "ShowMiciFace"],
   general: ["AutoCruiseControl", "AutoEngage", "SoftHoldOnCancel", "CruiseButtonMode"],
-  favorites: ["StopDistanceCarrot", "MyDrivingMode", "CruiseGapLevels", "LanelessCentering", "CanfdBlinkerHoldChange"],
+  favorites: ["StopDistanceCarrot", "CruiseGapLevels", "LanelessCentering", "CanfdBlinkerHoldChange"],
 };
 
 export function settingSection(group, name) {

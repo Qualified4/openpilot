@@ -46,8 +46,7 @@ pub struct HudInput {
     pub standstill: bool,
     /// CarState.aEgo (m/s^2).
     pub accel: f64,
-    /// MyDrivingMode while in drive (ccnc-hda1 reads it only in drive).
-    pub drive_mode: Option<i32>,
+    pub in_drive: bool,
     pub stop_intent: bool,
     pub lane_marking: Option<LaneMarking>,
     pub lane_marking_now: u64,
@@ -64,26 +63,19 @@ pub(super) struct ExtendedHud {
 }
 
 impl ExtendedHud {
-    /// ccnc-hda1 `lane_positions::draw`: in drive, the lane patch shows the
-    /// driving mode and hard acceleration or braking (MyDrivingMode < 3: sky
-    /// blue 3, mode 4 or > 10 km/h/s: red 5, < -10 km/h/s: 4), its length
-    /// growing with speed.
-    fn drive_highlight(&mut self, data: &mut Values, mode: i32, accel: f64, speed: f64) {
-        let (accel, speed, mode) = (accel * 3.6, speed * 3.6, i64::from(mode));
+    fn drive_highlight(&mut self, data: &mut Values, accel: f64, speed: f64) {
+        let (accel, speed) = (accel * 3.6, speed * 3.6);
         let previous = self.drive_lane_color;
-        self.drive_lane_color = if (previous == 4 && accel < -1. && speed > 1.)
-            || (previous == 5 && mode != 4 && accel > 5.)
-        {
-            previous
-        } else if accel < -10. {
-            4
-        } else if mode == 4 || accel > 10. {
-            5
-        } else if mode < 3 {
-            3
-        } else {
-            0
-        };
+        self.drive_lane_color =
+            if (previous == 4 && accel < -1. && speed > 1.) || (previous == 5 && accel > 5.) {
+                previous
+            } else if accel < -10. {
+                4
+            } else if accel > 10. {
+                5
+            } else {
+                0
+            };
         let scaled = (speed / 80.).clamp(0., 1.);
         set(
             data,
@@ -373,8 +365,8 @@ pub(super) fn hud(
         },
     );
     if let Some(lanes) = lanes {
-        if let Some(mode) = i.drive_mode.filter(|_| !i.trailer) {
-            extension.drive_highlight(data, mode, i.accel, speed);
+        if i.in_drive && !i.trailer {
+            extension.drive_highlight(data, i.accel, speed);
         }
         extension.alerts(data, &stock, i, display, hdp, lanes)?;
     } else {

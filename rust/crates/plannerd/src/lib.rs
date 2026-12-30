@@ -7,7 +7,6 @@ pub mod carrot;
 pub mod coasting;
 #[cfg(feature = "native-skip-miri")]
 pub mod config;
-pub mod driving_mode;
 pub mod fast_radar;
 pub mod following;
 pub mod gap_recovery;

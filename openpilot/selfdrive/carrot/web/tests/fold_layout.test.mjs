@@ -11,7 +11,7 @@ test("Fold categories put frequent controls first without changing catalog order
     category.groups.flatMap(group => (group.groups || [group]).flatMap(subgroup =>
       subgroup.params.map(name => ({ group: group.id, item: { name } })))));
   const leading = {
-    gap: ["StopDistanceCarrot", "MyDrivingMode", "CruiseGapLevels"],
+    gap: ["StopDistanceCarrot", "CruiseGapLevels"],
     steer: [
       "LateralTorqueAccelFactor", "LateralTorqueFriction",
       "LateralTorqueKpV", "LateralTorqueKiV", "LateralTorqueKf", "LateralTorqueKd",

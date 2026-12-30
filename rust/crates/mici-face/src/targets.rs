@@ -12,7 +12,7 @@ use super::{
     pass::{sample_pass_pose, PassMode, PassPose, Turn},
     rig::{Rgb, F, FACE_COUNT},
     scene::{Layer, Scene},
-    signals::{DriveMode, Events, Gear, Wifi, DEVICE_REASONS, NO_ENTRY_REASONS},
+    signals::{Events, Gear, Wifi, DEVICE_REASONS, NO_ENTRY_REASONS},
 };
 use std::f32::consts::PI;
 use std::fmt::Write;
@@ -70,11 +70,7 @@ pub const SPD: usize = 4;
 
 pub struct Palette {
     pub eye: Rgb,
-    /// Automatic steering, by openpilot driving mode: `eye_on` is Normal and the fallback.
     pub eye_on: Rgb,
-    pub eye_eco: Rgb,
-    pub eye_safe: Rgb,
-    pub eye_high: Rgb,
     pub fg: Rgb,
     pub ok: Rgb,
     pub warn: Rgb,
@@ -98,9 +94,6 @@ const fn hex(v: u32) -> Rgb {
 pub const DAY: Palette = Palette {
     eye: hex(0xFFD4A4),
     eye_on: hex(0x86F2D6),
-    eye_eco: hex(0x78CBFF),
-    eye_safe: hex(0x80ED72),
-    eye_high: hex(0xFFEA45),
     fg: hex(0xFFFFFF),
     ok: hex(0x7CF5B8),
     warn: hex(0xFFD23F),
@@ -644,12 +637,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
     let eye_on = if s.events.has(Events::STEER_OVERRIDE) {
         pal.eye
     } else {
-        match s.drive_mode {
-            DriveMode::Normal => pal.eye_on,
-            DriveMode::Eco => pal.eye_eco,
-            DriveMode::Safe => pal.eye_safe,
-            DriveMode::High => pal.eye_high,
-        }
+        pal.eye_on
     };
     x.eye(if ov.eye_on { eye_on } else { pal.eye });
     let target = ov

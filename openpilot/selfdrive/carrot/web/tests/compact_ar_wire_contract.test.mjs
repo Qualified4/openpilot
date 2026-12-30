@@ -13,7 +13,7 @@ const browserSource = fs.readFileSync(path.join(webRoot, "js", "realtime", "visi
 const arContract = {
   carState: [1, [
     "vEgo", "aEgo", "vEgoCluster", "vCruiseCluster", "steeringAngleDeg",
-    "brakeHoldActive", "softHoldActive", "carrotCruise", "gearStep", "useLaneLineSpeed",
+    "brakeHoldActive", "softHoldActive", "carrotCruise", "gearStep", "reservedSpeed",
     "brakeLights", "leftBlindspot", "rightBlindspot", "leftLaneLine", "rightLaneLine",
     "gearShifter", "leftBlinker", "rightBlinker", "fuelGauge", "ureaGauge", "tpms",
     // Appended for the cluster-parity EV telltale (kept at the end).

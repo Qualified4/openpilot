@@ -146,7 +146,6 @@ impl Parts {
             layout,
             projection,
             view: road::view(ui),
-            lane_mode: driving && now.road.lane_mode,
             driving: self.driving.follow(ui, driving),
             tint: self.tint.follow(ui),
             leaving: self.leaving.follow(ui, state::is_leaving_lane(now), LEAVE_HOLD, LEAVE_FADE),

@@ -12,7 +12,7 @@ mod radar;
 mod vision;
 
 pub(crate) use car::{CarControl, CarOutput, CarParams, CarState, Gear};
-pub(crate) use control::{ControlsState, LateralPlan, LiveParameters, LongitudinalPlan, SelfdriveState};
+pub(crate) use control::{ControlsState, LiveParameters, LongitudinalPlan, SelfdriveState};
 pub(crate) use device::{Calibration, DeviceState, Exposure, Gps, Ignition, Peripheral, RoadCamera};
 pub(crate) use driver::{DriverCamera, DriverMonitoring};
 pub(crate) use model::{Lean, Model, Motion, SeenLead};
@@ -73,7 +73,6 @@ pub(crate) struct Messages {
     pub controls: ControlsState,
     pub selfdrive: SelfdriveState,
     pub plan: LongitudinalPlan,
-    pub lateral_plan: LateralPlan,
     pub live_parameters: LiveParameters,
     pub calibration: Calibration,
     pub pose: Pose,
@@ -114,7 +113,9 @@ impl Messages {
             (Service::ControlsState, E::ControlsState(m)) => self.controls.read(m?)?,
             (Service::SelfdriveState, E::SelfdriveState(m)) => self.selfdrive.read(m?)?,
             (Service::LongitudinalPlan, E::LongitudinalPlan(m)) => self.plan.read(m?)?,
-            (Service::LateralPlan, E::LateralPlan(m)) => self.lateral_plan.read(m?)?,
+            (Service::LateralPlan, E::LateralPlan(m)) => {
+                m?;
+            }
             (Service::LiveParameters, E::LiveParameters(m)) => self.live_parameters.read(m?),
             (Service::LiveCalibration, E::LiveCalibration(m)) => self.calibration.read(m?)?,
             (Service::LivePose, E::LivePose(m)) => self.pose.read(m?)?,
@@ -153,7 +154,11 @@ pub(crate) fn finite(value: f32) -> Option<f32> {
 
 /// 목록의 그 칸. 목록이 짧으면 없다.
 fn number_at(list: capnp::primitive_list::Reader<f32>, index: u32) -> Option<f32> {
-    if index < list.len() { finite(list.get(index)) } else { None }
+    if index < list.len() {
+        finite(list.get(index))
+    } else {
+        None
+    }
 }
 
 fn read_three(list: capnp::primitive_list::Reader<f32>) -> Option<[f32; 3]> {

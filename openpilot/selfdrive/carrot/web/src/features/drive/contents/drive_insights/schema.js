@@ -317,15 +317,8 @@ function normalizeNavigation(hudState, overlayState) {
   return Object.freeze({ distanceM, speedLimitMps, maneuverType });
 }
 
-function selectPath(hudState, overlayState) {
+function selectPath(overlayState) {
   const model = overlayState?.modelV2 || {};
-  const lateral = overlayState?.lateralPlan || {};
-  const laneMode = Boolean(hudState?.controlsState?.activeLaneLine)
-    || (finiteOrNull(hudState?.carState?.useLaneLineSpeed) ?? 0) > 0;
-  const lateralPoints = pointSeries(lateral?.position);
-  if (laneMode && lateralPoints.length > 2) {
-    return { points: lateralPoints, service: "lateralPlan" };
-  }
   return { points: pointSeries(model?.position), service: "modelV2" };
 }
 
@@ -355,7 +348,7 @@ export function normalizeDriveInsightsSnapshot({
     accelMps2: finiteOrNull(carState?.aEgo),
     steeringAngleDeg: finiteOrNull(carState?.steeringAngleDeg),
   });
-  const selectedPath = selectPath(hudState, overlayState);
+  const selectedPath = selectPath(overlayState);
   const path = selectedPath.points;
   const lanes = normalizeLanes(overlayState?.modelV2);
   const leads = normalizeModelLeads(overlayState?.modelV2, ego.speedMps);

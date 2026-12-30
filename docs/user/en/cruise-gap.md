@@ -14,7 +14,7 @@ Change them in **Carrot Web → Settings → Driving control → Cruise and foll
 
 ## Seven sections
 
-1. [Driving mode](#driving-mode)
+1. [Acceleration and following distance](#driving-mode)
 2. [Speed-based acceleration table](#acceleration-table)
 3. [Stopping and restarting](#stop-resume)
 4. [Longitudinal tuning](#longitudinal-tuning)
@@ -26,7 +26,7 @@ Change them in **Carrot Web → Settings → Driving control → Cruise and foll
 
 | Stage | Settings | Role |
 |---:|---|---|
-| 1 | Driving mode, speed acceleration table | Maximum acceleration allowed at the current speed |
+| 1 | Speed-based acceleration table | Maximum acceleration allowed at the current speed |
 | 2 | Following gap, lead response | Predicted lead motion and target distance |
 | 3 | Stop/restart | Stop target and stopping/starting state transitions |
 | 4 | Longitudinal tuning | Make the vehicle follow planned speed and acceleration |
@@ -37,47 +37,9 @@ The same symptom can therefore have different causes. A slow launch might come f
 Catalog defaults and initial Params values currently differ for `CruiseMaxVals1` through `6` and `StopDistanceCarrot`. Use the value shown on your device as the baseline.
 
 <a id="driving-mode"></a>
-## 1. Driving mode
+## 1. Acceleration and following distance
 
-The related settings are `MyDrivingMode` and `MyDrivingModeAuto`.
-
-### `MyDrivingMode`
-
-Modes set maximum acceleration, braking allowance and base time gap, and cap the selected following responsiveness.
-
-| Value | Mode | Max acceleration | `comfort_brake` | Time gap | Lead response cap |
-|---:|---|---:|---:|---:|---:|
-| 1 | Eco | ×0.9 | ×1.0 | ×1.1 | 2 |
-| 2 | Safe | ×0.8 | ×0.9 | ×1.2 | 3 |
-| 3 | Normal | ×1.0 | ×1.0 | ×1.0 | Selected value |
-| 4 | High | ×1.2 | ×1.0 | ×1.0 | Selected value |
-
-The gap-specific `LeadAccelResponseTF1`–`TF4` choice or common `LeadAccelResponse` is resolved before the mode cap. A selected 5 becomes 3 in Safe or 2 in Eco, while lower choices such as 1 and 0 are never raised. The same caps apply in manual modes, without changing stored settings.
-
-A smaller `comfort_brake` increases the calculated stopping-distance term. Time-following geometry uses internal base times and the driving-mode multiplier.
-
-In longitudinal ACC on HDA1 camera SCC, a fresh lead that constrains the plan uses an assumed lead braking rate of 5, 6, 7 or 8 m/s² at cruise gap levels 1 through 4. The floor uses a 0.6-second ego reaction time, assumed ego braking of 4 m/s² and the configured stopping clearance. The target adds 0.35 seconds of space and a closing-speed margin. Cruise without a lead and blended mode use time-following geometry.
-
-The separate mode-specific jerk adjustment and former Safe level-4/5 acceleration taper are removed. Baseline jerk costs remain; the effective `LeadAccelResponse` controls cost changes during eligible lead response and gap recovery.
-
-A decreasing mode gap multiplier releases at 0.05 per second: about four seconds from Safe to Normal or two from Eco to Normal. Separate deceleration allowance may remain in the total target. Increasing mode margins use the existing TF rise ramp; an explicit driver selection of a smaller gap is not separately delayed.
-
-> [!WARNING]
-> High mode raises the acceleration ceiling by 20% and disables traffic stop/go detection. Automatic selection never chooses High.
-
-### `MyDrivingModeAuto`
-
-`0` uses the stored mode, `1` selects Normal↔Safe, and `2` selects Eco↔Safe. Stopping approaches and sustained slow following select Safe; this detection does not select control leads or issue braking commands.
-
-- **Stopping approach:** A lead at or below 5 km/h within the speed-dependent approach envelope for about 0.3 seconds selects Safe. The envelope is `ego speed² / (2 × 2.4) + 2 × ego speed` metres, clamped to 12–200 m; speeds in these formulas are in m/s.
-- **Sustained slow following:** Ego at or below 35 km/h and a lead at or below 30 km/h within following range for eight seconds selects Safe. Following range is `12 + 3 × ego speed` metres, clamped to 30–80 m.
-- **Lead acceleration:** Outside a stopping approach, lead acceleration above 1.0 m/s² for about 0.5 seconds restores Normal/Eco without waiting for three seconds of flow recovery.
-- **Flow recovery:** Both vehicles at or above 35 km/h, or a lead at or above 15 km/h pulling away by at least 1 m/s with distance at least `8 + 1.8 × ego speed` metres, must persist for three seconds. Lead acceleration below -0.2 m/s² restarts recovery confirmation.
-- **Clear road:** Valid observations of no lead while ego travels at least 15 km/h for four seconds restore the base mode. Losing a lead while stopped does not restore it.
-
-Acceleration spikes shorter than about 0.5 seconds do not release Safe. A changed lead track restarts acceleration and flow confirmation; invalid or stale inputs and lead loss reset acceleration confirmation.
-
-Manually changing the stored `MyDrivingMode` suspends automatic selection until the planner restarts. The displayed actual mode can differ from the stored choice during automatic operation.
+The planner uses the speed-based acceleration ceiling and the selected following gap. The gap-specific or shared setting determines the lead response level from 0 to 5.
 
 <a id="acceleration-table"></a>
 ## 2. Speed-based acceleration table
@@ -94,7 +56,7 @@ Manually changing the stored `MyDrivingMode` suspends automatic selection until 
 | `CruiseMaxVals5` | 110 km/h | 70 | 0.70 m/s² |
 | `CruiseMaxVals6` | 140 km/h | 60 | 0.60 m/s² |
 
-All range from 1 to 250 in steps of 5, so one step is 0.05 m/s². With the table above, 50 km/h interpolates to about 1.10 m/s². Driving-mode multipliers make that about 0.99 Eco, 0.88 Safe, 1.10 Normal, or 1.32 m/s² High.
+All range from 1 to 250 in steps of 5, so one step is 0.05 m/s². With the table above, 50 km/h interpolates to about 1.10 m/s².
 
 This is a ceiling, not the final command. Curve limits, the vehicle interface, safety limits, or a lower desired speed can take priority. The experimental blended planner uses a separate acceleration range; stock-SCC vehicles may see little or no direct effect.
 
@@ -197,13 +159,13 @@ On vehicles with adjustable gains, tune delay first only if acceleration and bra
 - 3 levels: TF1→TF3→TF2→TF1.
 - 4 levels: the existing TF1→TF4→TF3→TF2→TF1 sequence.
 
-Changes apply on the next gap-button press. If the current level is outside the new range, the first press selects the configured maximum. Unused gap settings and gap-specific following responsiveness values are preserved. Holding the gap button still changes driving mode. This applies with openpilot longitudinal control; stock ACC retains its own levels.
+Changes apply on the next gap-button press. If the current level is outside the new range, the first press selects the configured maximum. Unused gap settings and gap-specific following responsiveness values are preserved. This applies with openpilot longitudinal control; stock ACC retains its own levels.
 
 ### Following distance by gap level
 
 On supported HDA1 vehicles, the selected level and the speed set the distance to the lead. This applies to eligible leads with openpilot longitudinal control. The values per level are fixed and have no separate setting. The former `LeadDecelGap1`–`LeadDecelGap4` values are no longer used.
 
-The table shows the calculated distance in metres at the lead's speed with a stop distance (`StopDistanceCarrot`) of 3.5 m. The gap can grow further while closing in on a lead or when the lead slows. It also depends on the driving mode.
+The table shows the calculated distance in metres at the lead's speed with a stop distance (`StopDistanceCarrot`) of 3.5 m. The gap can grow further while closing in on a lead or when the lead slows.
 
 | Speed | Level 1 | Level 2 | Level 3 | Level 4 |
 |---|---:|---:|---:|---:|
@@ -215,7 +177,7 @@ The table shows the calculated distance in metres at the lead's speed with a sto
 
 At matched speeds, level 1 uses a time gap of at least 0.80 s. Lead braking and relative speed affect the actual gap. Always be ready to brake.
 
-The removed `TFollowGap1`–`TFollowGap4` and `SpeedTFFactor` are discarded on startup. Cruise, traffic stops and the time-gap fallback use 1.10 / 1.30 / 1.45 / 1.60 s internally, plus existing driving-mode and deceleration adjustments.
+The removed `TFollowGap1`–`TFollowGap4` and `SpeedTFFactor` are discarded on startup. Cruise, traffic stops and the time-gap fallback use 1.10 / 1.30 / 1.45 / 1.60 s internally, plus existing deceleration adjustments.
 
 ### Target following-distance marker
 
@@ -258,7 +220,7 @@ Radar predicts that mild lead braking (weaker than about -0.5 m/s²) will soon e
 
 When a lead slows gradually to a stop, the car slows a little earlier and less hard braking piles up late. Off predicts from radar only (previous behavior). Displayed and radar values and the controller input are unchanged. A change while driving applies within about 5 seconds.
 
-For a clean baseline, use `DynamicTFollowLC=100`, `MyDrivingMode=3`, and `MyDrivingModeAuto=0`. If the result is still wrong, check the base gaps, stop distance, selected personality, and radar lead before adding dynamic features.
+For a clean baseline, use `DynamicTFollowLC=100`. If the result is still wrong, check the base gaps, stop distance, selected personality, and radar lead before adding dynamic features.
 
 <a id="lead-response"></a>
 ## 6. Following responsiveness
@@ -280,7 +242,7 @@ For example, set TF1 and TF2 to 50 and their responses to 5 and 3. Both use the 
 
 Sets lead-start and acceleration response for gaps configured to use the common value. Levels 1–3 soften small changes and response near the target gap; level 4 is quick and level 5 retains the immediate maximum response. The selected TF remains the reference; a separate lead-jerk adjustment no longer expands or shrinks TF.
 
-The table below describes the **effective response level after the mode cap**, not necessarily the stored choice.
+The table shows the response level selected by the gap-specific or shared setting.
 
 | Level | `aChangeCost` at full boost | Multiplier on existing jerk cost |
 |---|---:|---:|
@@ -297,7 +259,7 @@ Acceleration boost at every level requires normal ACC, no accelerator override o
 
 Boost ends immediately when the applicable gap margin, lead acceleration or gap opening, or relative-speed condition fails. A changed lead restarts gradual entry at levels 1–4. Level 5 retains the −0.2 m/s relative-speed floor and 0.5-second prediction condition. All levels disable boost during lane-change starting/finishing, blended mode, and vision-only lead tracking.
 
-Every response level uses TF with speed and driving-mode adjustments. The former levels 4–5 speed-TF bypass is removed. `CruiseMaxVals`, curve, cut-in, lead-distance and danger-distance limits, and deceleration preview remain active. No acceleration is added after MPC. This setting does not change `AChangeCostStarting` or PID gains. Lower levels do not delay braking required by an urgent approach.
+Every response level uses TF with speed adjustments. The former levels 4–5 speed-TF bypass is removed. `CruiseMaxVals`, curve, cut-in, lead-distance and danger-distance limits, and deceleration preview remain active. No acceleration is added after MPC. This setting does not change `AChangeCostStarting` or PID gains. Lower levels do not delay braking required by an urgent approach.
 
 Deceleration preview operates independently of the response level. During active control, remaining correction releases progressively when relative acceleration eases or the lead switches between radar and vision or disappears. Accelerator or brake intervention and longitudinal control exit clear it immediately. Crossing zero relative acceleration does not remove the correction in one step. New hard-deceleration requests retain the existing preview attack rate and braking bounds.
 
@@ -324,13 +286,11 @@ Within 1.2D, lead speed at or below 0.3m/s holds extra TF. From 0.3 to 5m/s, rec
 
 Capture uses actual distance minus the base target distance, with a 1m/s minimum divisor at low ego speed. Without excess over the base target including braking-distance terms, there is no new extra TF. Only the MPC comfort reference changes; physical lead positions, base TF, danger constraints and braking limits stay unchanged. Temporary TF does not guarantee a particular braking onset or ride quality. Ego-deceleration `TFollowDecelBoost` remains separate existing TF processing.
 
-Lead response uses the final level after the mode cap. A selected 5 uses level 3 in Safe or level 2 in Eco, including that level’s gap-recovery headroom. No separate mode-specific jerk adjustment or former Safe-only acceleration taper is stacked on top. Level 5 in Normal and High retains maximum response.
-
 ### Adjustment sequence
 
-1. Keep driving mode and time gap fixed, and use `LeadAccelResponse=0` to check gradual gap recovery without acceleration boost.
+1. Keep the time gap fixed, and use `LeadAccelResponse=0` to check gradual gap recovery without acceleration boost.
 2. Adjust `LeadAccelResponse` one level at a time to change response to a lead starting or accelerating at the selected gap.
-3. Compare launch response, acceleration settling during approach and deceleration in the same driving mode at similar speeds and lead conditions.
+3. Compare launch response, acceleration settling during approach and deceleration at similar speeds and lead conditions.
 4. Restore the previous value if surging or unintended acceleration appears.
 
 <a id="carrot-cruise"></a>
@@ -340,7 +300,7 @@ Lead response uses the final level after the mode cap. A selected 5 uses level 3
 
 Designed to encourage HEV EV-mode behavior, but the code has no vehicle-type restriction. When ego speed is more than 3 km/h below a set speed above 20 km/h, this value is temporarily added to the planner target. The correction ends after ego speed exceeds the original set speed.
 
-For set speed 100, ego 96, and a value of 2, the temporary target is 102 km/h. Range is 0–10 km/h; zero disables it. This changes the target, not the maximum acceleration, so driving mode and the acceleration table still matter.
+For set speed 100, ego 96, and a value of 2, the temporary target is 102 km/h. Range is 0–10 km/h; zero disables it. This changes the target, not the maximum acceleration, so the acceleration table still applies.
 
 ### Cruise coasting margin (`CruiseCoastingPercent`)
 
@@ -400,7 +360,7 @@ ATC distance is carried by the internal `carrotMan` service message. That is an 
 ## Quick diagnostic order
 
 1. Confirm that openpilot actually controls acceleration and braking on the vehicle.
-2. Disable automatic driving-mode switching and dynamic gap to establish a baseline.
+2. Disable dynamic gap to establish a baseline.
 3. Verify radar lead distance, speed, and acceleration.
 4. Change only the one setting directly associated with the symptom.
 5. Repeat under similar speed, gap personality, and lead conditions.

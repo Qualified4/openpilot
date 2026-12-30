@@ -1,9 +1,8 @@
 use super::{
     colors,
-    common::read_points,
     drawing::{self, PathPaint},
     input::Input,
-    math::{clip, index, integer},
+    math::{clip, index},
     path_sampling,
     points::SamplePoint,
     ModelRenderer,
@@ -13,29 +12,20 @@ use crate::{
     Error,
 };
 use openpilot_ui_framework::{draw::Draw, polygon};
-use std::borrow::Cow;
 impl ModelRenderer {
     fn make_path(&mut self, input: &Input<'_>) -> Result<bool, Error> {
         if !input.valid("modelV2")? || !input.valid("carState")? {
             return Ok(false);
         }
-        self.carrot.active_lane = input.controls.get_active_lane_line();
-        let line = if self.carrot.active_lane && input.valid("lateralPlan")? {
-            Cow::Owned(read_points(input.lateral.get_position()?)?)
-        } else {
-            Cow::Borrowed(self.common.path.raw.as_slice())
-        };
+        let line = self.common.path.raw.as_slice();
         if line.is_empty() {
             return Ok(false);
         }
         let maximum = clip(f64::from(line[line.len() - 1].0[0]), 10., 100.) - 2.;
-        let last = index(&line, maximum);
+        let last = index(line, maximum);
         self.carrot.long_active = input.selfdrive.get_enabled();
-        (self.carrot.mode, self.carrot.color) = if self.carrot.active_lane {
-            (self.settings.lane_mode, self.settings.lane_color)
-        } else {
-            (self.settings.normal_mode, self.settings.normal_color)
-        };
+        (self.carrot.mode, self.carrot.color) =
+            (self.settings.normal_mode, self.settings.normal_color);
         if !self.carrot.long_active {
             self.carrot.color = self.settings.cruise_off_color;
         }
@@ -83,7 +73,6 @@ impl ModelRenderer {
             return Ok(());
         }
         self.update_path_end(input)?;
-        self.carrot.lane_speed = integer(f64::from(input.car.get_use_lane_line_speed()))?;
         let brake = input.car.get_brake_lights();
         let accel = input
             .longitudinal

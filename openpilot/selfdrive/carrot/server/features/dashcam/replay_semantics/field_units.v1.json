@@ -2358,11 +2358,6 @@
       "unitStatus": "verified-source",
       "unitBasis": "existing schema/comment extraction"
     },
-    "longitudinalPlan.myDrivingMode": {
-      "unit": "code/bitmask",
-      "unitStatus": "not-applicable",
-      "unitBasis": "categorical code naming"
-    },
     "longitudinalPlan.trafficState": {
       "unit": "code/bitmask",
       "unitStatus": "not-applicable",

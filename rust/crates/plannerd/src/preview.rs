@@ -1,4 +1,3 @@
-use crate::driving_mode::DrivingMode;
 use openpilot_control_policy::math::{maximum, minimum};
 use serde::{Deserialize, Serialize};
 
@@ -62,12 +61,8 @@ pub fn clip_offset(base: f64, preview: f64) -> f64 {
     maximum(0.05, minimum(2.50, base + preview)) - base
 }
 
-pub fn apply_target(base: f64, preview: f64, mode: DrivingMode) -> f64 {
-    let [floor, delta] = match mode {
-        DrivingMode::Safe => [-0.05, 0.10],
-        DrivingMode::Eco => [-0.04, 0.09],
-        DrivingMode::Normal | DrivingMode::High => [-0.03, 0.08],
-    };
+pub fn apply_target(base: f64, preview: f64) -> f64 {
+    let [floor, delta] = [-0.03, 0.08];
     let candidate = minimum(preview, base);
     if base > 0. {
         maximum(candidate, floor)

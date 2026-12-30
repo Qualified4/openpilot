@@ -119,31 +119,13 @@ html:not([data-carrot-mini-hud="1"]) #carrotMiniHud { display:none !important; }
 .chud-tlight-halo{opacity:.28}
 .chud-tlight-dot{stroke:rgba(255,255,255,.85);stroke-width:3}
 
-/* LFA 아이콘의 flex 점유 폭은 모드와 무관하게 휠 크기로 고정한다.
- * 2x 레인 날개는 absolute overflow로만 그려 옆 Wi-Fi/시계가 움직이지 않는다. */
 .chud-lfa{position:relative;display:flex;align-items:center;justify-content:center;
-  --chud-lfa-size:clamp(28px,5.6cqw,56px);--chud-lfa-lane-width:clamp(56px,11.2cqw,112px);
-  --chud-lfa-armed-opacity:.48;--chud-lfa-active-opacity:.78;
+  --chud-lfa-size:clamp(28px,5.6cqw,56px);
   width:var(--chud-lfa-size);height:var(--chud-lfa-size);flex:0 0 auto}
 .chud-lfa-img{position:relative;z-index:1;height:var(--chud-lfa-size);width:var(--chud-lfa-size);display:block;object-fit:contain;
   transform-origin:50% 50%;transition:transform .12s linear,filter .2s,opacity .2s;
   filter:drop-shadow(0 2px 5px rgba(0,0,0,.55))}
 .chud-lfa:not(.is-active) .chud-lfa-img{opacity:.5;filter:grayscale(.7) drop-shadow(0 2px 5px rgba(0,0,0,.55))}
-/* 레인 초록 날개(carrot_wheel_lane 실루엣). 폭 2x·높이=휠(cluster LFA_LANE_ICON_WIDTH_SCALE=2),
- * 휠 뒤에 깔리고 좌우로 삐져나온다. 색=배경(활성 초록/비활성 muted), 모양=mask(JS가 URL 주입). */
-.chud-lfa-lane{position:absolute;left:50%;top:50%;
-  transform:translate(-50%,-56%);pointer-events:none;z-index:0;
-  width:var(--chud-lfa-lane-width);height:var(--chud-lfa-size);
-  background-color:var(--chud-muted);opacity:0;visibility:hidden;
-  -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
-  -webkit-mask-position:center;mask-position:center;
-  -webkit-mask-size:contain;mask-size:contain;
-  filter:drop-shadow(0 2px 5px rgba(0,0,0,.5));
-  transition:opacity .18s ease-out,background-color .18s ease-out,visibility 0s linear .18s}
-.chud-lfa.has-lane .chud-lfa-lane{opacity:var(--chud-lfa-armed-opacity);visibility:visible;transition-delay:0s}
-.chud-lfa.is-lane-active .chud-lfa-lane{opacity:var(--chud-lfa-active-opacity)}
-.chud-lfa.is-lane-active.is-active .chud-lfa-lane{background-color:var(--chud-carrot);opacity:1}
-@media (prefers-reduced-motion:reduce){.chud-lfa-lane{transition:none}}
 
 /* WiFi */
 .chud-wifi{height:clamp(24px,4.8cqw,48px);width:clamp(24px,4.8cqw,48px);display:block;color:#fff;
@@ -173,12 +155,6 @@ html:not([data-carrot-mini-hud="1"]) #carrotMiniHud { display:none !important; }
 .chud-t-ev{font-weight:var(--chud-weight);fill:var(--chud-carrot);stroke-width:3}
 .chud-t-override{font-weight:var(--chud-weight);stroke-width:2}
 .chud-t-override-label{font-weight:800;stroke-width:2}
-/* 주행모드 배지(연비/안전/일반/고속) — 색은 위젯이 mode별 인라인(fill), 배경 α는 여기서(200/255) */
-.chud-drive-mode-box{fill-opacity:.784;stroke:#fff;stroke-width:2;stroke-linejoin:round}
-/* 흰 글자 + 두꺼운 어두운 외곽선으로 어느 배경(흰 '일반' 포함)에서도 또렷·강조. */
-.chud-drive-mode-label{font-family:var(--chud-font);font-weight:var(--chud-weight);fill:#fff;
-  paint-order:stroke;stroke:var(--chud-stroke);stroke-width:3;stroke-linejoin:round;
-  letter-spacing:.02em}
 .chud-gear-box{fill:rgba(5,9,12,.82);stroke:#fff;stroke-width:3}
 .chud-gear-box.is-muted{stroke:var(--chud-muted)}
 .chud-speed-traffic{overflow:visible}
@@ -201,7 +177,7 @@ html:not([data-carrot-mini-hud="1"]) #carrotMiniHud { display:none !important; }
  * 커진 결과가 다른 존을 침범하면 layout.js가 낮은 우선순위부터 제거한다. */
 @container chud (max-width:520px){
   .chud-gauge,.chud-level{width:clamp(44px,16cqw,64px)}
-  .chud-lfa{--chud-lfa-size:clamp(32px,12cqw,46px);--chud-lfa-lane-width:clamp(64px,24cqw,92px)}
+  .chud-lfa{--chud-lfa-size:clamp(32px,12cqw,46px)}
   .chud-wifi{width:clamp(28px,10cqw,40px);height:clamp(28px,10cqw,40px)}
   .chud-clock{font-size:clamp(28px,10cqw,40px);height:clamp(28px,10cqw,40px)}
   .chud-limit{width:clamp(52px,16cqw,68px)}

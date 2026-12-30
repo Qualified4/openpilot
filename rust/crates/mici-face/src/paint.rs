@@ -860,8 +860,6 @@ fn eye_floor(xn: f32, tp: f32, bt: f32, o: &Lids, min_t: f32) -> (f32, f32) {
 pub(super) enum EyeTone {
     Mint,
     /// Eco and Safe keep their own hue under the top light.
-    Mode,
-    High,
     Warm,
     Other,
 }
@@ -869,10 +867,6 @@ pub(super) enum EyeTone {
 pub(super) fn eye_tone_for(pal: &Palette, eye: Rgb) -> EyeTone {
     if eye == pal.eye_on {
         EyeTone::Mint
-    } else if eye == pal.eye_high {
-        EyeTone::High
-    } else if [pal.eye_eco, pal.eye_safe].contains(&eye) {
-        EyeTone::Mode
     } else if eye == pal.eye {
         EyeTone::Warm
     } else {
@@ -902,7 +896,6 @@ fn panel_body(c: Rgb, tone: EyeTone, lower: f32, height: f32) -> Rgb {
             let edge = clamp((height - 0.75) / 0.25, 0.0, 1.0);
             mix(lit, emerald_edge(lit), edge)
         }
-        EyeTone::Mode => mix(c, WHITE, 0.12 * (1.0 - 0.5 * lower)),
         EyeTone::Warm => {
             let base = mix(c, LOWER_ORANGE, 0.25 * lower);
             let hi = c[0].max(c[1]).max(c[2]);
@@ -913,7 +906,7 @@ fn panel_body(c: Rgb, tone: EyeTone, lower: f32, height: f32) -> Rgb {
             let beige = [low + span, low + span * (43.3 / 60.0), low];
             mix(base, beige, 1.0 - lower)
         }
-        EyeTone::High | EyeTone::Other => c,
+        EyeTone::Other => c,
     }
 }
 
@@ -1343,11 +1336,8 @@ fn eye_mesh(
         point
     };
     let lower = |y: f32| clamp((y - cy) / (h * 0.40), 0.0, 1.0);
-    // Fade the white core and lemon halo in with the rig colour (R - B = 186 at #FFEA45).
-    let strength = clamp((eye[0] - eye[2]) / 186.0, 0.0, 1.0);
     let rim = match tone {
         EyeTone::Mint => emerald_edge(eye),
-        EyeTone::High => [eye[0], eye[1] + 12.0 * strength, eye[2] - 10.0 * strength],
         _ => eye,
     };
     let glow = |y: f32, outside: f32| {
@@ -1360,16 +1350,10 @@ fn eye_mesh(
     };
     // body: shaded by height
     let (g0, gh) = (cy - h / 2.0 - 4.0, h + 8.0);
-    let body = |(x, y): (f32, f32)| {
+    let body = |(_, y): (f32, f32)| {
         let (white, black) = shade((y - g0) / gh);
         let c = mix(mix(eye, [255.0 / BLOOM; 3], white), BLACK, black);
         let lit = c.map(|channel| (channel * BLOOM).min(255.0));
-        if tone == EyeTone::High {
-            let dx = (x - cx) / (w * 0.5 + 4.0);
-            let dy = (y - cy) / (h * 0.5 + 4.0);
-            let core = (1.0 - dx * dx - dy * dy).max(0.0);
-            return rgba(mix(lit, WHITE, 0.65 * strength * core), alpha);
-        }
         let own = panel_body(lit, tone, lower(y), (y - g0) / gh);
         if o.heat <= 0.0 {
             return rgba(own, alpha);
@@ -3231,10 +3215,6 @@ impl Painter {
                     e_a,
                     if tg.colors[EYE] == pal.eye_on {
                         EyeTone::Mint
-                    } else if tg.colors[EYE] == pal.eye_high {
-                        EyeTone::High
-                    } else if [pal.eye_eco, pal.eye_safe].contains(&tg.colors[EYE]) {
-                        EyeTone::Mode
                     } else if tg.colors[EYE] == pal.eye {
                         EyeTone::Warm
                     } else {

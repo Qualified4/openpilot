@@ -2,15 +2,6 @@ use arrayvec::ArrayString;
 
 use crate::Sides;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DrivingMode {
-    Eco,
-    Safe,
-    #[default]
-    Normal,
-    High,
-}
-
 /// 당근 크루즈가 지금 하는 일.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CarrotCruiseState {
@@ -54,8 +45,6 @@ pub struct Car {
     pub brake_hold: bool,
     pub soft_hold: bool,
     pub carrot_cruise_state: CarrotCruiseState,
-    /// 아직 정해지지 않았으면 없다
-    pub driving_mode: Option<DrivingMode>,
     /// 차간 단계 1 ~ 4
     pub gap: Option<u8>,
     pub tires: Option<TirePressure>,

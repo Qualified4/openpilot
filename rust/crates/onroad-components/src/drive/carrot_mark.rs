@@ -3,9 +3,9 @@
 use scene::{ImageId, Painter, Point, Rgba};
 
 use super::steer_load::SteerLoad;
-use crate::Ui;
 use crate::layout::CarrotCorner;
 use crate::tokens::carrot_mark;
+use crate::Ui;
 
 #[derive(Debug, Default)]
 pub struct CarrotMark {
@@ -59,11 +59,6 @@ fn draw_wheel(ui: &Ui<'_>, load: f32, p: &mut Painter<'_>) {
     let center = Point::new(carrot_mark::c4::CENTER_X, carrot_mark::C4.center_y);
     let turn = -ui.now.car.steering_angle_deg.to_radians();
     let tint = resolve_wheel(ui, load);
-    if ui.now.road.lane_mode {
-        // 양옆 차선 두 줄. 핸들과 함께 돌지 않는다.
-        let center = Point::new(center.x, center.y - size * carrot_mark::c4::LANE_LIFT);
-        Picture { image: ImageId::WheelLane, tint, center, width: size * 2.0, turn: 0.0 }.draw(p);
-    }
     Picture { image: ImageId::Wheel, tint, center, width: size, turn }.draw(p);
     p.image(ImageId::WheelCap, center, size, size).rotated(turn).draw();
 }

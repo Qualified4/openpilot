@@ -1,6 +1,5 @@
 use crate::{
     car_state::CarState,
-    driving_mode::{DrivingMode, DrivingModeDetector},
     following::{FollowingTime, GapParameters},
     lane_change_gap::{Plan, Tracker},
     model::Model,
@@ -92,7 +91,6 @@ pub struct Input<'a> {
     pub personality: Personality,
     pub navigation: Option<&'a Navigation>,
     pub navigation_receive_time: Option<f64>,
-    pub mode_checks: bool,
     pub lane_valid: bool,
     pub model_ns: u64,
     pub radar_ns: u64,
@@ -106,12 +104,6 @@ pub struct CarrotPlanner {
     pub config: Config,
     pub frame: u64,
     params_count: u32,
-    pub driving_mode: DrivingMode,
-    driving_mode_last: DrivingMode,
-    disable_auto: bool,
-    detector: DrivingModeDetector,
-    pub safe_factor: f64,
-    pub follow_factor: f64,
     pub lead_response: i32,
     pub following: FollowingTime,
     pub traffic_state: TrafficState,
@@ -160,22 +152,11 @@ pub struct CarrotPlanner {
 }
 
 impl CarrotPlanner {
-    pub fn new(parameters: &mut impl Parameters) -> Result<Self, Error> {
-        let driving_mode = DrivingMode::from_setting(parameters.integer("MyDrivingMode")?);
-        let config = Config {
-            automatic_mode: parameters.integer("MyDrivingModeAuto")?,
-            ..Config::default()
-        };
+    pub fn new(_parameters: &mut impl Parameters) -> Result<Self, Error> {
         Ok(Self {
-            config,
+            config: Config::default(),
             frame: 0,
             params_count: 0,
-            driving_mode,
-            driving_mode_last: driving_mode,
-            disable_auto: false,
-            detector: DrivingModeDetector::default(),
-            safe_factor: 1.,
-            follow_factor: 1.,
             lead_response: 0,
             following: FollowingTime::default(),
             traffic_state: TrafficState::Off,
@@ -276,7 +257,6 @@ mod signal_refresh_tests {
     impl Parameters for Settings {
         fn integer(&mut self, key: &'static str) -> Result<i32, Error> {
             Ok(match key {
-                "MyDrivingMode" => 3,
                 "TrafficLightDetectMode" => 2,
                 _ => 0,
             })
@@ -327,7 +307,6 @@ mod stop_release_tests {
     impl Parameters for Settings {
         fn integer(&mut self, key: &'static str) -> Result<i32, Error> {
             Ok(match key {
-                "MyDrivingMode" => 3,
                 "TrafficLightDetectMode" => 2,
                 _ => 0,
             })
@@ -347,7 +326,6 @@ mod stop_release_tests {
             personality: Personality::Standard,
             navigation: None,
             navigation_receive_time: None,
-            mode_checks: false,
             lane_valid: false,
             model_ns: 0,
             radar_ns: 0,
@@ -399,7 +377,6 @@ mod stop_release_tests {
             personality: Personality::Standard,
             navigation: None,
             navigation_receive_time: None,
-            mode_checks: false,
             lane_valid: false,
             model_ns: 0,
             radar_ns: 0,
@@ -556,7 +533,6 @@ mod stop_release_tests {
                     personality: Personality::Standard,
                     navigation: None,
                     navigation_receive_time: None,
-                    mode_checks: false,
                     lane_valid: false,
                     model_ns: 0,
                     radar_ns: 0,
@@ -699,11 +675,8 @@ mod stop_release_tests {
 
         struct DetectionOff;
         impl Parameters for DetectionOff {
-            fn integer(&mut self, key: &'static str) -> Result<i32, Error> {
-                Ok(match key {
-                    "MyDrivingMode" => 3,
-                    _ => 0,
-                })
+            fn integer(&mut self, _key: &'static str) -> Result<i32, Error> {
+                Ok(0)
             }
             fn float(&mut self, _: &'static str) -> Result<f64, Error> {
                 Ok(0.)
@@ -736,7 +709,6 @@ mod stop_release_tests {
             personality: Personality::Standard,
             navigation: None,
             navigation_receive_time: None,
-            mode_checks: false,
             lane_valid: false,
             model_ns: 0,
             radar_ns: 0,
@@ -801,7 +773,6 @@ mod stop_release_tests {
                 personality: Personality::Standard,
                 navigation: None,
                 navigation_receive_time: None,
-                mode_checks: false,
                 lane_valid: false,
                 model_ns: 0,
                 radar_ns: 0,
@@ -824,6 +795,7 @@ mod stop_release_tests {
             step(&mut planner, &red)?;
         }
         assert_eq!(planner.x_state, XState::E2eStop);
+        assert_eq!(planner.comfort_brake, 2.4 * 0.9);
         let mut since_red = 0_u64;
         let mut released = false;
         for _ in 0..80 {
@@ -842,6 +814,9 @@ mod stop_release_tests {
         assert!(released);
         for _ in 0..40 {
             step(&mut planner, &go)?;
+            if planner.x_state == XState::E2eCruise {
+                assert_eq!(planner.comfort_brake, 2.4);
+            }
             assert_eq!(planner.stop_distance, 1000.);
         }
         assert_eq!(planner.x_state, XState::E2eCruise);
@@ -876,7 +851,6 @@ mod stop_release_tests {
                 personality: Personality::Standard,
                 navigation: None,
                 navigation_receive_time: None,
-                mode_checks: false,
                 lane_valid: false,
                 model_ns: 0,
                 radar_ns: 0,
@@ -902,6 +876,7 @@ mod stop_release_tests {
         assert!(planner.stop_distance <= update::SLOW_ROLL_LINE);
         for _ in 0..80 {
             step(&mut planner, &go)?;
+            assert_eq!(planner.comfort_brake, 2.4 * 0.9);
             assert_eq!(planner.x_state, XState::E2eStop);
             assert!(planner.stop_distance <= update::SLOW_ROLL_LINE);
         }

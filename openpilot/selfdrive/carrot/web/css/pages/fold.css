@@ -60,7 +60,6 @@ body { font-family: Pretendard, Roboto, "DejaVu Sans", "Noto Sans KR", "Apple SD
 .fold-bell, #btnToolsNotifications { --icon: var(--fold-bell); }
 .fold-model, #foldModelName { --icon: var(--fold-chip); }
 .fold-egpu { --icon: var(--fold-gpu); }
-[data-name="MyDrivingMode"] { --icon: var(--fold-gauge); }
 [data-name="StopDistanceCarrot"], #foldHardware { --icon: var(--fold-car); }
 [data-name="LanelessCentering"] { --icon: var(--fold-road); }
 [data-name="CanfdBlinkerHoldChange"] { --icon: var(--fold-arrow); }

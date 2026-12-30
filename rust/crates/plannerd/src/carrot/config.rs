@@ -1,11 +1,10 @@
-use super::{CarrotPlanner, DrivingMode, GapParameters};
+use super::{CarrotPlanner, GapParameters};
 use crate::following::LEAD_DECELS;
 use crate::{parameters::Parameters, Error};
 use openpilot_control_policy::math::interp;
 
 #[derive(Debug)]
 pub struct Config {
-    pub automatic_mode: i32,
     pub traffic_light_mode: i32,
     pub gaps: GapParameters,
     pub lead_decel: [f64; 4],
@@ -26,7 +25,6 @@ pub const CRUISE_MAX_VALS: [f64; 7] = [2.0, 1.9, 1.7, 1.2, 0.9, 0.75, 0.7];
 impl Default for Config {
     fn default() -> Self {
         Self {
-            automatic_mode: 0,
             traffic_light_mode: 2,
             gaps: GapParameters::default(),
             lead_decel: LEAD_DECELS,
@@ -51,19 +49,6 @@ impl CarrotPlanner {
     ) -> Result<(), Error> {
         self.frame += 1;
         self.params_count += 1;
-        if self.params_count.is_multiple_of(10) {
-            let selected = DrivingMode::from_setting(parameters.integer("MyDrivingMode")?);
-            if selected != self.driving_mode_last {
-                self.disable_auto = true;
-            }
-            self.driving_mode_last = selected;
-            self.config.automatic_mode = parameters.integer("MyDrivingModeAuto")?;
-            self.driving_mode = if self.config.automatic_mode > 0 && !self.disable_auto {
-                self.detector.mode(self.config.automatic_mode)
-            } else {
-                selected
-            };
-        }
         match self.params_count {
             10 => self.config.traffic_light_mode = parameters.integer("TrafficLightDetectMode")?,
             20 => {
@@ -84,11 +69,6 @@ impl CarrotPlanner {
     }
 
     pub fn acceleration(&self, speed: f64) -> Result<f64, Error> {
-        let factor = if self.driving_mode == DrivingMode::High {
-            1.2
-        } else {
-            self.safe_factor
-        };
         Ok(interp(
             speed,
             &[
@@ -101,7 +81,7 @@ impl CarrotPlanner {
                 140. * (1. / 3.6),
             ],
             &self.config.cruise_maximum,
-        )? * factor)
+        )?)
     }
 }
 

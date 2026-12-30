@@ -105,7 +105,6 @@ impl Decoded {
                 )))?,
                 navigation: self.navigation.as_ref(),
                 navigation_receive_time: Some(views.0.topic("carrotMan")?.receive_time),
-                mode_checks: radar_valid && views.0.all_checks(&["carState", "radarState"])?,
                 lane_valid: radar_valid && views.available(&["carState", "modelV2"])?,
                 model_ns: views.0.topic("modelV2")?.log_mono_time,
                 radar_ns: views.0.topic("radarState")?.log_mono_time,

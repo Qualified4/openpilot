@@ -58,8 +58,7 @@ pub fn input(
         desire: model.desire,
         standstill: cs.get_standstill(),
         accel: f64::from(cs.get_a_ego()),
-        drive_mode: (cs.get_gear_shifter().ok() == Some(car_state::GearShifter::Drive))
-            .then_some(settings.drive_mode),
+        in_drive: cs.get_gear_shifter().ok() == Some(car_state::GearShifter::Drive),
         stop_intent: false,
         lane_marking: None,
         lane_marking_now: 0,

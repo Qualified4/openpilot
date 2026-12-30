@@ -1,14 +1,11 @@
 use core::fmt::Write;
 
-use model::DrivingMode;
-
 use crate::layout::Row;
 
 /// 화면 문구. 기능 이름(vturn, cam, APN …)은 번역하지 않고 그대로 쓴다.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Words {
     days: [&'static str; 7],
-    modes: [&'static str; 4],
     hours: &'static str,
     minutes: &'static str,
     pub destination: &'static str,
@@ -28,7 +25,6 @@ pub struct PlotWords {
 
 const KO: Words = Words {
     days: ["일", "월", "화", "수", "목", "금", "토"],
-    modes: ["연비", "안전", "일반", "고속"],
     hours: "시간 ",
     minutes: "분",
     destination: "도착",
@@ -49,7 +45,6 @@ const KO: Words = Words {
 
 const EN: Words = Words {
     days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
-    modes: ["Eco", "Safe", "Norm", "High"],
     hours: "h ",
     minutes: "m",
     destination: "DEST",
@@ -70,7 +65,6 @@ const EN: Words = Words {
 
 const ZH: Words = Words {
     days: ["日", "一", "二", "三", "四", "五", "六"],
-    modes: ["节能", "安全", "标准", "高速"],
     hours: "时",
     minutes: "分",
     destination: "到达",
@@ -91,7 +85,6 @@ const ZH: Words = Words {
 
 const ZH_TW: Words = Words {
     days: ["日", "一", "二", "三", "四", "五", "六"],
-    modes: ["節能", "安全", "標準", "高速"],
     hours: "時",
     minutes: "分",
     destination: "到達",
@@ -124,10 +117,6 @@ impl Words {
 
     pub fn day(&self, weekday: u8) -> &'static str {
         self.days[usize::from(weekday) % 7]
-    }
-
-    pub fn mode(&self, mode: DrivingMode) -> &'static str {
-        self.modes[mode as usize]
     }
 
     /// 설정 `ShowPlotMode`의 1 ~ 8.

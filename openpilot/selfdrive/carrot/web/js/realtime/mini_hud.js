@@ -12,9 +12,6 @@
     limitLabel: root.querySelector("[data-mini-hud-limit-label]"),
     limitBadge: root.querySelector("[data-mini-hud-limit-badge]"),
     alertBadge: root.querySelector("[data-mini-hud-alert-badge]"),
-    stockMode: root.querySelector("[data-mini-hud-stock-mode]"),
-    driveMode: root.querySelector("[data-mini-hud-drive-mode]"),
-    driveModeFrame: root.querySelector(".carrot-mini-hud__drive-mode"),
     alertZone: root.querySelector("[data-mini-hud-alert-zone]"),
     countdownZone: root.querySelector("[data-mini-hud-countdown-zone]"),
     countdownLabel: root.querySelector("[data-mini-hud-countdown-zone] .carrot-mini-hud__chip-label"),
@@ -123,17 +120,6 @@
     return typeof value === "string" && value ? value : fallback;
   }
 
-  function localizedDriveMode(model) {
-    const kind = String(model?.driveMode?.kind || "normal").toLowerCase();
-    // driveModes is published globally by translations/registry.js
-    // (normal/eco/safe/sport → 일반/연비/안전/고속 등). Mirror hud_card's big-HUD
-    // label so the compact HUD is localized the same way instead of raw English.
-    const table = window.CarrotTranslations?.driveModes || {};
-    const lang = currentLang();
-    const labels = table[lang] || table.en || {};
-    return labels[kind] || model?.driveMode?.name || (kind ? kind.toUpperCase() : "NORMAL");
-  }
-
   function syncDetailLabels(model, maxLength = DETAIL_LABEL_LENGTH) {
     setText(elements.countdownLabel, "TIM");
     setText(elements.distanceLabel, "DST");
@@ -209,9 +195,6 @@
     }
     setHidden(elements.alertBadge, !alertBadgeKind);
 
-    setHidden(elements.stockMode, !stock);
-    setText(elements.driveMode, localizedDriveMode(model));
-    if (elements.driveModeFrame) elements.driveModeFrame.dataset.miniHudDriveKind = model.driveMode?.kind || "normal";
 
     const tempVisible = Boolean(model.temp?.visible);
     setHidden(elements.alertZone, false);
@@ -351,11 +334,6 @@
     const detailFontW = (detailWidth * 0.90) / detailLineUnit;
     const detailFont = Math.max(16 * layoutScale, Math.min(78, detailFontW, detailFontH));
 
-    const modeFamily = getComputedStyle(elements.driveMode).fontFamily;
-    const modeUnit = Math.max(1, measure("NORMAL", 100, modeFamily) / 100);
-    const modeSize = limitSize;
-    const modeFont = Math.max(1, Math.min(72, modeSize * 0.80 / modeUnit, modeSize * 0.25));
-
     style.setProperty("--runtime-mini-top-font", `${Math.min(tempFont, sourceFont).toFixed(1)}px`);
     style.setProperty("--runtime-mini-speed-slot-width", `${speedColWidth.toFixed(1)}px`);
     style.setProperty("--runtime-mini-set-slot-width", `${cruiseColWidth.toFixed(1)}px`);
@@ -384,8 +362,6 @@
     const labelFont = Math.max(1, Math.min(detailFont * 0.78, labelChipInner / labelUnit));
     style.setProperty("--runtime-mini-alert-label-font", `${labelFont.toFixed(1)}px`);
     style.setProperty("--runtime-mini-alert-label-width", `${(detailFont * detailLabelUnit).toFixed(1)}px`);
-    style.setProperty("--runtime-mini-mode-size", `${modeSize.toFixed(1)}px`);
-    style.setProperty("--runtime-mini-mode-font", `${modeFont.toFixed(1)}px`);
   }
 
   function scheduleLayout() {
@@ -425,7 +401,6 @@
         scheduleLayout();
       }
     });
-    // Re-localize the drive-mode label when the user switches language.
     window.addEventListener("carrot:languagechange", () => {
       if (latestModel) render(latestModel);
     });

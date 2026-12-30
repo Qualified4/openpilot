@@ -103,10 +103,6 @@ pub(super) struct CruiseState {
     pub unused_auto_speed_upto_road_speed_limit: f64,
     #[serde(rename = "autoGasCancelSpeed")]
     pub auto_gas_cancel_speed: f64,
-    #[serde(rename = "useLaneLineSpeed")]
-    pub use_lane_line_speed: f64,
-    #[serde(rename = "useLaneLineSpeedApply")]
-    pub use_lane_line_speed_apply: f64,
     #[serde(rename = "autoGasTokSpeed")]
     pub auto_gas_tok_speed: f64,
     #[serde(rename = "autoGasSyncSpeed")]
@@ -129,7 +125,7 @@ pub(super) struct CruiseState {
     pub _cruise_speed_table: [f64; 5],
 }
 impl CruiseState {
-    pub fn new(auto_engage: i32, lane_speed: i32, disengage: bool, soft_hold: bool) -> Self {
+    pub fn new(auto_engage: i32, disengage: bool, soft_hold: bool) -> Self {
         Self {
             frame: 0,
             toyota_pcm_speed_sync: super::toyota_pcm::ToyotaPcmSetSpeedSync::default(),
@@ -207,8 +203,6 @@ impl CruiseState {
             auto_cruise_control_cancel_timer: 0,
             unused_auto_speed_upto_road_speed_limit: 0.,
             auto_gas_cancel_speed: 30.,
-            use_lane_line_speed: f64::from(lane_speed),
-            use_lane_line_speed_apply: f64::from(lane_speed),
             auto_gas_tok_speed: 0.,
             auto_gas_sync_speed: 0,
             apply_model_speed: 0.,

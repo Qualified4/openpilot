@@ -15,9 +15,7 @@ use super::{
     },
     rig::{Rig, Spring, F},
     scene::Scene,
-    signals::{
-        read_camera_limit, resolve_valid_road_limit, DriveMode, Events, Gear, Signals, Source, Wifi,
-    },
+    signals::{read_camera_limit, resolve_valid_road_limit, Events, Gear, Signals, Source, Wifi},
     targets::{p, targets, wake_yaw, DAY},
     FaceView, Tap,
 };
@@ -1208,7 +1206,7 @@ fn visuals() {
         lead_v: -4.0,
         ..base
     };
-    let cases: [(&str, Scene, Signals, f32, Overlays); 12] = [
+    let cases: [(&str, Scene, Signals, f32, Overlays); 10] = [
         (
             "01_cruise_lat_long",
             Scene::Cruise,
@@ -1318,26 +1316,6 @@ fn visuals() {
             },
             1.0,
             ov(false, Corner::None),
-        ),
-        (
-            "11_drive_mode_safe",
-            Scene::Cruise,
-            Signals {
-                drive_mode: DriveMode::Safe,
-                ..base
-            },
-            1.5,
-            ov(true, Corner::Speed { slowing: false }),
-        ),
-        (
-            "12_drive_mode_high",
-            Scene::Cruise,
-            Signals {
-                drive_mode: DriveMode::High,
-                ..base
-            },
-            1.5,
-            ov(true, Corner::Speed { slowing: false }),
         ),
     ];
     std::fs::create_dir_all(&dir).expect("dir");
@@ -3112,129 +3090,8 @@ fn overrides_together_and_under_higher_priority_scenes() {
     }
 }
 
-const MODES: [(DriveMode, [f32; 3]); 4] = [
-    (DriveMode::Normal, DAY.eye_on),
-    (DriveMode::Safe, DAY.eye_safe),
-    (DriveMode::High, DAY.eye_high),
-    (DriveMode::Eco, DAY.eye_eco),
-];
-
 #[test]
-fn driving_mode_follows_the_planner_numbering_and_falls_back_to_normal() {
-    // plannerd::driving_mode: 1 Eco, 2 Safe, 3 Normal, 4 High; 0 is an unset field
-    for (value, mode) in [
-        (2, DriveMode::Safe),
-        (3, DriveMode::Normal),
-        (4, DriveMode::High),
-        (1, DriveMode::Eco),
-        (0, DriveMode::Normal),
-        (5, DriveMode::Normal),
-        (-1, DriveMode::Normal),
-    ] {
-        assert_eq!(DriveMode::from_plan(value), mode, "{value}");
-    }
-    assert_eq!(Signals::NEUTRAL.drive_mode, DriveMode::Normal);
-}
-
-#[test]
-fn driving_mode_colours_only_the_automatic_steering_eyes() {
-    let base = driving();
-    let atc = Signals {
-        source: Source::Atc,
-        atc_active: true,
-        turn_dir: 1,
-        ..base
-    };
-    let lead = Signals {
-        lead: true,
-        lead_d: 12.0,
-        ..base
-    };
-    let stop = Signals {
-        standstill: true,
-        v_ego: 0.0,
-        ..base
-    };
-    let gas = axes(true, false, Events::GAS_OVERRIDE);
-    let off = axes(false, false, 0);
-    let long_only = axes(false, true, 0);
-    let held = axes(true, true, Events::STEER_OVERRIDE);
-    let phone = Signals {
-        dm_vision: true,
-        dm_phone: true,
-        dm_level: 1,
-        ..base
-    };
-    let distracted = Signals {
-        dm_vision: true,
-        dm_level: 2,
-        ..base
-    };
-    // None: the mode colour; Some: the same colour in every mode
-    for (s, fixed) in [
-        (base, None),
-        (atc, None),
-        (lead, None),
-        (stop, None),
-        (gas, None),
-        (off, Some(DAY.eye)),
-        (long_only, Some(DAY.eye)),
-        (held, Some(DAY.eye)),
-        (phone, Some(DAY.amber)),
-        (distracted, Some(DAY.bad)),
-    ] {
-        let play = |drive_mode| {
-            let (mut d, mut now) = settled();
-            let o = last(&run(&mut d, &mut now, Signals { drive_mode, ..s }, 4.0));
-            (o.scene, targets(&o, &DAY))
-        };
-        let (scene, normal) = play(DriveMode::Normal);
-        for (mode, colour) in MODES {
-            let (same, mut tg) = play(mode);
-            assert_eq!(same, scene);
-            assert_eq!(tg.colors[0], fixed.unwrap_or(colour), "{scene:?} {mode:?}");
-            // expression, gauges and the corner speed do not depend on the mode
-            tg.colors[0] = normal.colors[0];
-            assert_eq!(tg, normal, "{scene:?} {mode:?}");
-        }
-    }
-}
-
-#[test]
-fn driving_mode_change_fades_at_once_and_override_release_uses_the_current_mode() {
-    let with = |drive_mode, s| Signals { drive_mode, ..s };
-    let (mut d, mut now) = settled();
-    let mut rig = Rig::new();
-    let mut show = |d: &mut Director, s: Signals, secs: f64| {
-        let mut eyes = Vec::new();
-        for o in run(d, &mut now, s, secs) {
-            rig.update(DT as f32, o.t, targets(&o, &DAY));
-            eyes.push(rig.colors[0]);
-        }
-        eyes
-    };
-    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0);
-    let mut from = DAY.eye_on;
-    show(&mut d, driving(), 1.0);
-    for (mode, to) in [MODES[1], MODES[2], MODES[3], MODES[0]] {
-        let eyes = show(&mut d, with(mode, driving()), 1.0);
-        assert!(!near(eyes[0], from) && !near(eyes[0], to), "{mode:?} fades");
-        assert!(near(eyes[eyes.len() - 1], to), "{mode:?}");
-        from = to;
-    }
-
-    let held = axes(true, true, Events::STEER_OVERRIDE);
-    show(&mut d, with(DriveMode::Safe, driving()), 1.0);
-    for mode in [DriveMode::Safe, DriveMode::High] {
-        let eyes = show(&mut d, with(mode, held), 1.0);
-        assert!(near(eyes[eyes.len() - 1], DAY.eye), "{mode:?}");
-    }
-    let eyes = show(&mut d, with(DriveMode::High, driving()), 1.0);
-    assert!(near(eyes[eyes.len() - 1], DAY.eye_high));
-}
-
-#[test]
-fn rendered_driving_mode_eyes_keep_distinct_bodies_and_glows() {
+fn rendered_steering_eyes_keep_their_body_and_glow() {
     let pixels = |name: &str, signals: Signals, scene, expected| {
         let out = Output {
             scene,
@@ -3267,27 +3124,9 @@ fn rendered_driving_mode_eyes_keep_distinct_bodies_and_glows() {
         println!("{name} centre, edge, glow {samples:?}");
         samples
     };
-    let auto = |name, drive_mode, expected| {
-        pixels(
-            name,
-            Signals {
-                drive_mode,
-                ..driving()
-            },
-            Scene::Cruise,
-            expected,
-        )
-    };
-    let normal = auto("normal", DriveMode::Normal, [134., 242., 214.]);
-    let eco = auto("eco", DriveMode::Eco, [120., 203., 255.]);
-    let safe = auto("safe", DriveMode::Safe, [128., 237., 114.]);
-    let high = auto("high", DriveMode::High, [255., 234., 69.]);
-    let high_mode = |s| Signals {
-        drive_mode: DriveMode::High,
-        ..s
-    };
-    let off = high_mode(axes(false, false, 0));
-    let held = high_mode(axes(true, true, Events::STEER_OVERRIDE));
+    let normal = pixels("normal", driving(), Scene::Cruise, DAY.eye_on);
+    let off = axes(false, false, 0);
+    let held = axes(true, true, Events::STEER_OVERRIDE);
     let warm = pixels("inactive", off, Scene::Cruise, DAY.eye);
     assert_eq!(warm, pixels("override", held, Scene::Cruise, DAY.eye));
     let warning = pixels("fcw", Signals { fcw: true, ..held }, Scene::Fcw, DAY.bad);
@@ -3295,15 +3134,6 @@ fn rendered_driving_mode_eyes_keep_distinct_bodies_and_glows() {
     for (v, reference) in normal[0].iter().zip([194.0, 255.0, 239.0]) {
         assert!((v - reference).abs() < 8.0, "{normal:?}");
     }
-    for [r, g, b, _] in eco {
-        assert!(b > g && g > r, "ice blue {r} {g} {b}");
-    }
-    for [r, g, b, _] in safe {
-        assert!(g > r * 1.4 && g > b * 1.5, "lime {r} {g} {b}");
-    }
-    let [centre, edge, [r, g, b, _]] = high;
-    assert!(centre[2] > edge[2] + 40.0 && centre[2] > 165.0);
-    assert!(r > 0.0 && g > r * 0.94 && b < r * 0.26, "lemon {r} {g} {b}");
 }
 
 #[test]

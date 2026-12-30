@@ -44,7 +44,6 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         softHoldActive: { kind: "int16", offset: 42 },    // @60 int16 slot 42
         carrotCruise: { kind: "int16", offset: 60 },      // @73 int16 slot 60
         gearStep: { kind: "int16", offset: 45 },          // @66 int16 slot 45
-        useLaneLineSpeed: { kind: "float32", offset: 25 },// @68 32-bit slot 25
         brakeLights: { kind: "bool", offset: 68 },        // @19 bool bit 68
         gasPressed: { kind: "bool", offset: 64 },
         brakePressed: { kind: "bool", offset: 65 },
@@ -104,7 +103,6 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         // capnp slot offsets (not ordinals) — verified via slot allocation algorithm
         enabled: { kind: "bool", offset: 704 },
         vCruiseCluster: { kind: "float32", offset: 46 },
-        activeLaneLine: { kind: "bool", offset: 716 },    // @67 bool bit 716
         curvature: { kind: "float32", offset: 34 },       // @37 32-bit slot 34
         desiredCurvature: { kind: "float32", offset: 44 },// @61 32-bit slot 44
         forceDecel: { kind: "bool", offset: 713 },
@@ -212,7 +210,6 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         jerks: { kind: "list<float32>", offset: 5 },
         tFollow: { kind: "float32", offset: 26 },
         desiredDistance: { kind: "float32", offset: 27 },
-        myDrivingMode: { kind: "int32", offset: 28 },
         xState: { kind: "int32", offset: 21 },
         trafficState: { kind: "int32", offset: 22 },
         longitudinalPlanSource: { kind: "enum", offset: 1 },
@@ -388,7 +385,6 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
     },
     lateralPlan: {
       fields: {
-        useLaneLines: { kind: "bool", offset: 166 }, // @29 bool bit 166 (capnp slot, not ordinal)
         latDebugText: { kind: "text", offset: 9 },
         position: { kind: "struct", offset: 10, schema: XYZT_SCHEMA },
         distances: { kind: "list<float32>", offset: 11 },
@@ -1071,14 +1067,6 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
     return { service, logMonoTime, valid, decoded };
   }
 
-  function rawHudDriveMode(state) {
-    const mode = Number(state?.longitudinalPlan?.myDrivingMode);
-    if (mode === 1) return { name: "Eco", kind: "eco" };
-    if (mode === 2) return { name: "Safe", kind: "safe" };
-    if (mode === 4) return { name: "Sport", kind: "sport" };
-    return { name: "Normal", kind: "normal" };
-  }
-
   function rawHudGap(state) {
     const personality = Number(state?.selfdriveState?.personality);
     if (!isFinite(personality)) return null;
@@ -1176,7 +1164,6 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
       rightBlinker: Boolean(carState?.rightBlinker),
       trafficState: Number(carrotMan?.trafficState),         // 신호등 1=red 2=green
       gpsOk: gpsLocationExternal?.latitude != null || gpsLocationExternal?.longitude != null,
-      driveMode: rawHudDriveMode(state),
       speedLimitKph,
       speedLimitOver: isFinite(vEgo) && isFinite(speedLimitKph) ? (vEgo * 3.6) > speedLimitKph : false,
       speedLimitBlink: isFinite(Number(carrotMan?.xSpdLimit)) && Number(carrotMan.xSpdLimit) > 0 && Number(carrotMan?.xSpdType) !== 22 && Number(carrotMan?.xSpdType) !== 4,

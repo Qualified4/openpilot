@@ -1,10 +1,10 @@
 use core::fmt::Write;
 
 use arrayvec::ArrayString;
-use model::{Car, CarrotCruiseState, ControlState, Drive, DrivingMode, Lateral, Plan, Sides, TirePressure};
+use model::{Car, CarrotCruiseState, ControlState, Drive, Lateral, Plan, Sides, TirePressure};
 
 use super::Frame;
-use crate::decode::{CarState, Gear, finite};
+use crate::decode::{finite, CarState, Gear};
 use crate::service::Service as S;
 
 const KPH: f32 = 3.6;
@@ -30,7 +30,7 @@ pub(crate) fn drive(out: &mut Drive, frame: &Frame) {
 
 /// `onroad/hud_renderer.py` `_update_state` · `_get_gear_text` · `_draw_tpms`
 pub(crate) fn update(out: &mut Car, frame: &Frame) {
-    let (car, plan) = (&frame.msg.car, &frame.msg.plan);
+    let car = &frame.msg.car;
     let heard = frame.this_drive(S::CarState);
     out.speed_kph = if heard { shown_speed(car, frame.session.cluster_speed) } else { 0.0 };
     out.set_speed_kph = set_speed(frame);
@@ -44,7 +44,6 @@ pub(crate) fn update(out: &mut Car, frame: &Frame) {
     out.brake_hold = car.brake_hold;
     out.soft_hold = car.soft_hold;
     out.carrot_cruise_state = carrot_cruise(frame);
-    out.driving_mode = driving_mode(plan.driving_mode);
     // selfdrived 가 설정(LongitudinalPersonality)을 그대로 실어 보내므로 파일을 따로 읽지 않는다.
     out.gap = frame.link.seen(S::SelfdriveState).then(|| frame.msg.selfdrive.personality as u8 + 1);
     out.tires = tires(car.tires);
@@ -85,22 +84,15 @@ fn gear_text(gear: Gear, step: i16) -> ArrayString<4> {
     text
 }
 
-/// `onroad/hud_renderer.py` `_get_driving_mode_text`
-const fn driving_mode(raw: i32) -> Option<DrivingMode> {
-    match raw {
-        1 => Some(DrivingMode::Eco),
-        2 => Some(DrivingMode::Safe),
-        3 => Some(DrivingMode::Normal),
-        4 => Some(DrivingMode::High),
-        _ => None,
-    }
-}
-
 /// `mici/onroad/hud_renderer.py` `_get_driving_mode_text_and_color`
 fn carrot_cruise(frame: &Frame) -> CarrotCruiseState {
     let car = &frame.msg.car;
     let shown = frame.link.healthy(S::CarState) && !car.brake_hold && !car.soft_hold && car.carrot_cruise;
-    if shown { CarrotCruiseState::Active } else { CarrotCruiseState::None }
+    if shown {
+        CarrotCruiseState::Active
+    } else {
+        CarrotCruiseState::None
+    }
 }
 
 /// 하나라도 모르면 모두 비운다.

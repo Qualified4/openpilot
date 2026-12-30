@@ -549,8 +549,6 @@ function drivingHudUpdateFromCarPayload(j) {
     gear: j.gear,
     gearStep: j.gearStep,
     lfaActive: j.lfaActive,
-    laneModeRequested: j.laneModeRequested,
-    laneModePlanned: j.laneModePlanned,
     steeringAngleDeg: j.steeringAngleDeg,
     aEgo: j.aEgo,
     steerOutput: j.steerOutput,
@@ -561,7 +559,6 @@ function drivingHudUpdateFromCarPayload(j) {
     tpms: j.tpms,
     trafficState: j.trafficState,
     gpsOk: j.gpsOk,
-    driveMode: j.driveMode,
     speedLimitKph: j.speedLimitKph,
     speedLimitOver: j.speedLimitOver,
     speedLimitBlink: j.speedLimitBlink,
@@ -570,10 +567,6 @@ function drivingHudUpdateFromCarPayload(j) {
   const payload = window.CarrotHudDataBridge?.withVehicleHudFields?.(basePayload, j) || {
     ...basePayload,
     evActive: j.evActive === true,
-    activeLaneLine: j.activeLaneLine == null ? null : j.activeLaneLine === true,
-    laneModeRequested: j.laneModeRequested == null ? null : j.laneModeRequested === true,
-    laneModePlanned: j.laneModePlanned == null ? null : j.laneModePlanned === true,
-    laneModePresentation: j.laneModePresentation ?? null,
     cruiseOverride: j.cruiseOverride && typeof j.cruiseOverride === "object"
       ? j.cruiseOverride
       : null,
@@ -619,7 +612,6 @@ function drivingHudUpdateFromCarPayload(j) {
     payload.gearStep ?? "-",
     window.CarrotHudDataBridge?.vehicleHudSignature?.(payload) || [
       payload.evActive ? 1 : 0,
-      payload.activeLaneLine == null ? "-" : (payload.activeLaneLine ? 1 : 0),
       payload.cruiseOverride?.kph ?? "-",
       payload.cruiseOverride?.label ?? "-",
       payload.cruiseOverride?.mode ?? "-",
@@ -638,8 +630,6 @@ function drivingHudUpdateFromCarPayload(j) {
     Math.round(Number(payload.tpms?.rr) || 0),
     payload.trafficState ?? "-",
     payload.gpsOk ?? "-",
-    payload.driveMode?.name ?? "-",
-    payload.driveMode?.kind ?? "-",
     payload.speedLimitKph ?? "-",
     payload.speedLimitOver ? 1 : 0,
     payload.speedLimitBlink ? 1 : 0,
@@ -785,14 +775,6 @@ function deriveNormalizedHudVehicleMetrics(rawHudState) {
   };
 }
 
-function compactHudDriveMode(state) {
-  const mode = Number(state?.longitudinalPlan?.myDrivingMode);
-  if (mode === 1) return { name: "Eco", kind: "eco" };
-  if (mode === 2) return { name: "Safe", kind: "safe" };
-  if (mode === 4) return { name: "Sport", kind: "sport" };
-  return { name: "Normal", kind: "normal" };
-}
-
 function compactHudGap(state) {
   const personality = Number(state?.selfdriveState?.personality);
   return Number.isFinite(personality) ? personality + 1 : null;
@@ -886,7 +868,6 @@ function deriveCompactHudPayload(state) {
     ureaGauge: vehiclePayload.ureaGauge,
     tpms: vehiclePayload.tpms,
     gpsOk: state?.gpsLocationExternal?.latitude != null || state?.gpsLocationExternal?.longitude != null,
-    driveMode: compactHudDriveMode(state),
     speedLimitKph,
     speedLimitOver: Number.isFinite(vEgo) && Number.isFinite(speedLimitKph) ? (vEgo * 3.6) > speedLimitKph : false,
     speedLimitBlink: Number.isFinite(Number(carrotMan?.xSpdLimit)) && Number(carrotMan.xSpdLimit) > 0
@@ -894,7 +875,7 @@ function deriveCompactHudPayload(state) {
     apm: Number(carrotMan?.activeCarrot) >= 2 ? "APN" : (Number(carrotMan?.activeCarrot) >= 1 ? "APM" : ""),
   };
 
-  // 클러스터 전용 필드(evActive/activeLaneLine/cruiseOverride/trafficState/drivingMode)를
+  // 클러스터 전용 필드(evActive/cruiseOverride/trafficState)를
   // 한 곳에서 채워 "한 필드만 누락" 회귀를 원천 차단한다(이전 trafficState 누락처럼).
   // 브리지 미로드 시(부팅 극초기) 동등한 폴백으로 채운다.
   const withVehicleHudFields = window.CarrotHudDataBridge?.withVehicleHudFields;
@@ -902,13 +883,8 @@ function deriveCompactHudPayload(state) {
   return {
     ...payload,
     evActive: vehiclePayload.evActive === true,
-    activeLaneLine: vehiclePayload.activeLaneLine == null ? null : vehiclePayload.activeLaneLine === true,
-    laneModeRequested: vehiclePayload.laneModeRequested ?? null,
-    laneModePlanned: vehiclePayload.laneModePlanned ?? null,
-    laneModePresentation: vehiclePayload.laneModePresentation ?? null,
     cruiseOverride: vehiclePayload.cruiseOverride ?? null,
     trafficState: Number.isFinite(trafficState) ? trafficState : 0,
-    drivingMode: vehiclePayload.drivingMode ?? null,
   };
 }
 

@@ -34,8 +34,6 @@
         "en": "Following gap & acceleration",
         "zh": "车距与加速",
         "params": [
-          "MyDrivingMode",
-          "MyDrivingModeAuto",
           "CruiseGapLevels",
           "LeadVisionDecel",
           "StopDistanceCarrot",
@@ -150,15 +148,6 @@
         "en": "Steering",
         "zh": "转向",
         "groups": [
-          {
-            "id": "GENERAL_STEER_CENTER",
-            "ko": "중앙 보정",
-            "en": "Centering",
-            "zh": "居中校正",
-            "params": [
-              "PathOffset"
-            ]
-          },
           {
             "id": "GENERAL_STEER_LANECHANGE",
             "ko": "차로 변경 (자동 턴)",
@@ -726,15 +715,6 @@
           "OnnxBsdThreshold",
           "OnnxBsdSmoothingMs",
           "OnnxBsdIntervalMs",
-          "LatMpcPathCost",
-          "LatMpcMotionCost",
-          "LatMpcAccelCost",
-          "LatMpcJerkCost",
-          "LatMpcSteeringRateCost",
-          "LatMpcInputOffset",
-          "UseLaneLineSpeed",
-          "UseLaneLineCurveSpeed",
-          "AdjustLaneOffset",
           "AutoBlinkerControl",
           "ManualLaneChangeIndicator",
           "ManualTurnIndicator",
@@ -743,9 +723,24 @@
           "CommaPedalEnabled",
           "HardwareC3xLite",
           "ShowRouteInfo",
-          "ShowPathModeLane",
-          "ShowPathColorLane",
           "MapboxStyle"
+        ]
+      },
+      {
+        "id": "EXCLUDED_PLANNER",
+        "ko": "내부 경로 계산",
+        "en": "Internal path planning",
+        "zh": "内部路径规划",
+        "hidden": true,
+        "params": [
+          "PathOffset",
+          "AdjustLaneOffset",
+          "LatMpcPathCost",
+          "LatMpcMotionCost",
+          "LatMpcAccelCost",
+          "LatMpcJerkCost",
+          "LatMpcSteeringRateCost",
+          "LatMpcInputOffset"
         ]
       }
     ]

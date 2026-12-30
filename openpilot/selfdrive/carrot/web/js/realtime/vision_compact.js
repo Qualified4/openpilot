@@ -97,7 +97,7 @@ window.CarrotVisionCompact = (() => {
     [1, ["carState", [
       ["vEgo", "f32"], ["aEgo", "f32"], ["vEgoCluster", "f32"], ["vCruiseCluster", "f32"],
       ["steeringAngleDeg", "f32"], ["brakeHoldActive", "bool"], ["softHoldActive", "i16"],
-      ["carrotCruise", "i16"], ["gearStep", "i16"], ["useLaneLineSpeed", "f32"],
+      ["carrotCruise", "i16"], ["gearStep", "i16"], ["reservedSpeed", "f32"],
       ["brakeLights", "bool"], ["leftBlindspot", "bool"], ["rightBlindspot", "bool"],
       ["leftLaneLine", "i16"], ["rightLaneLine", "i16"],
       ["gearShifter", "enumname", ["unknown", "park", "drive", "neutral", "reverse", "sport", "low", "brake", "eco", "manumatic"]],
@@ -108,7 +108,7 @@ window.CarrotVisionCompact = (() => {
       ["evModeValid", "bool"], ["evModeActive", "bool"], ["stockFcw", "bool"],
     ]]],
     [2, ["controlsState", [
-      ["enabled", "bool"], ["vCruiseCluster", "f32"], ["activeLaneLine", "bool"],
+      ["enabled", "bool"], ["vCruiseCluster", "f32"], ["reservedControl", "bool"],
       ["curvature", "f32"], ["desiredCurvature", "f32"], ["actualLateralAccel", "f32"],
       ["desiredLateralAccel", "f32"], ["lateralOutput", "f32"],
     ]]],
@@ -148,7 +148,7 @@ window.CarrotVisionCompact = (() => {
     ]]],
     [8, ["longitudinalPlan", [
       ["accels", "f32list"], ["speeds", "f32list"], ["jerks", "f32list"],
-      ["tFollow", "f32"], ["desiredDistance", "f32"], ["myDrivingMode", "i32"],
+      ["tFollow", "f32"], ["desiredDistance", "f32"], ["reservedProfile", "i32"],
       ["xState", "i32"], ["trafficState", "i32"], ["longitudinalPlanSource", "u8"],
       // Appended (must match compact_state.py / native order). Eco cruise override.
       ["cruiseTarget", "f32"], ["fcw", "bool"],
@@ -171,7 +171,7 @@ window.CarrotVisionCompact = (() => {
       ["timestampEof", "u64"],
     ]]],
     [12, ["lateralPlan", [
-      ["useLaneLines", "bool"], ["latDebugText", "text"], ["position", "struct", xyz],
+      ["reservedPlan", "bool"], ["latDebugText", "text"], ["position", "struct", xyz],
       ["distances", "f32list"], ["laneChangeState", "u8"], ["laneChangeDirection", "u8"],
     ]]],
     [13, ["radarState", [

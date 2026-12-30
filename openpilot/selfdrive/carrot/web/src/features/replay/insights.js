@@ -168,7 +168,6 @@ window.CarrotReplayInsights = window.CarrotReplayInsights || (() => {
     planned_stop_end: ["replay_event_planned_stop_end", "Planned stop cleared"],
     longitudinal_stopping: ["replay_event_longitudinal_stopping", "Stopping control"],
     longitudinal_starting: ["replay_event_longitudinal_starting", "Starting control"],
-    driving_mode_changed: ["replay_event_driving_mode_changed", "Driving mode changed"],
     carrot_mode_changed: ["replay_event_carrot_mode_changed", "Cavin Pilot mode changed"],
     carrot_cruise_changed: ["replay_event_carrot_cruise_changed", "Carrot cruise state changed"],
     carrot_command_received: ["replay_event_carrot_command", "Carrot command received"],
@@ -463,12 +462,6 @@ window.CarrotReplayInsights = window.CarrotReplayInsights || (() => {
     gapadjustcruise: ["replay_value_button_gap", "Adjust following distance"],
     lkas: ["replay_value_button_lkas", "Lane assist"],
   });
-  const DRIVING_MODE_META = Object.freeze({
-    1: ["replay_value_driving_eco", "Efficiency first"],
-    2: ["replay_value_driving_safe", "Safety first"],
-    3: ["replay_value_driving_normal", "Balanced"],
-    4: ["replay_value_driving_high", "Quick response"],
-  });
   const CARROT_MODE_META = Object.freeze({
     0: ["replay_value_carrot_off", "Guidance off"],
     1: ["replay_value_carrot_ready", "Road guidance ready"],
@@ -512,9 +505,6 @@ window.CarrotReplayInsights = window.CarrotReplayInsights || (() => {
     if (event?.type === "cruise_gap_changed") {
       return text("replay_value_gap_step", "Level {value}", { value: numberText(value, 0) });
     }
-    if (event?.type === "driving_mode_changed") {
-      return translatedMetaValue(DRIVING_MODE_META[Number(value)], readableToken(value));
-    }
     if (event?.type === "carrot_mode_changed") {
       return translatedMetaValue(CARROT_MODE_META[Number(value)], readableToken(value));
     }
@@ -544,7 +534,6 @@ window.CarrotReplayInsights = window.CarrotReplayInsights || (() => {
       driving_personality_changed: ["replay_event_personality_value", "Driving style: {value}"],
       soft_hold_changed: ["replay_event_soft_hold_value", "Stop hold: {value}"],
       cruise_gap_changed: ["replay_event_cruise_gap_value", "Following distance: {value}"],
-      driving_mode_changed: ["replay_event_driving_mode_value", "Driving mode: {value}"],
       carrot_mode_changed: ["replay_event_carrot_mode_value", "Road guidance: {value}"],
       carrot_cruise_changed: ["replay_event_carrot_cruise_value", "Carrot cruise: {value}"],
     }[event?.type];

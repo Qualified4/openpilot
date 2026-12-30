@@ -273,7 +273,6 @@ class ReplayEventIndexer {
     this.transition("longPlan.hasLead", Boolean(value.hasLead), time, "carrot", "lead_acquired", "lead_lost");
     this.transition("longPlan.shouldStop", Boolean(value.shouldStop), time, "carrot", "planned_stop_start", "planned_stop_end");
     this.warningEdge(value, "fcw", "forward_collision_warning", time, "longPlan.fcw");
-    this.changed("longPlan.drivingMode", Number(value.myDrivingMode) || 0, time, "carrot", "driving_mode_changed");
   }
 
   ingestLateral(value, time) {

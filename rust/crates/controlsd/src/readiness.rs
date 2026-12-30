@@ -28,7 +28,6 @@ pub fn decode(state: &State) -> Result<StartupState, Error> {
             pose: service(state, "livePose")?,
             selfdrive: service(state, "selfdriveState")?,
             events: service(state, "onroadEvents")?,
-            lane: service(state, "lateralPlan")?,
         },
         pose: [
             pose.get_inputs_o_k(),

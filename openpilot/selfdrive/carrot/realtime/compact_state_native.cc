@@ -588,7 +588,7 @@ void encode_car_state(std::string &out, const DynamicReader &value) {
   append_i16(out, value, "softHoldActive");
   append_i16(out, value, "carrotCruise");
   append_i16(out, value, "gearStep");
-  append_f32(out, value, "useLaneLineSpeed");
+  append_scalar(out, 0.0f);  // "reservedSpeed"
   append_bool(out, value, "brakeLights");
   append_bool(out, value, "leftBlindspot");
   append_bool(out, value, "rightBlindspot");
@@ -612,7 +612,7 @@ void encode_car_state(std::string &out, const DynamicReader &value) {
 void encode_controls_state(std::string &out, const DynamicReader &value) {
   append_bool(out, value, "deprecated", "enabled");
   append_f32(out, value, "deprecated", "vCruiseCluster");
-  append_bool(out, value, "activeLaneLine");
+  append_scalar(out, uint8_t{0});  // "reservedControl"
   append_f32(out, value, "curvature");
   append_f32(out, value, "desiredCurvature");
   append_f32(out, value, "lateralControlState", "torqueState", "actualLateralAccel");
@@ -698,7 +698,7 @@ void encode_longitudinal_plan(std::string &out, const DynamicReader &value) {
   append_first_f32_list(out, value, "jerks");
   append_f32(out, value, "tFollow");
   append_f32(out, value, "desiredDistance");
-  append_i32(out, value, "myDrivingMode");
+  append_scalar(out, int32_t{3});  // "reservedProfile"
   append_i32(out, value, "xState");
   append_i32(out, value, "trafficState");
   append_enum(out, value, "longitudinalPlanSource");
@@ -738,7 +738,7 @@ void encode_live_calibration(std::string &out, const DynamicReader &value) {
 }
 
 void encode_lateral_plan(std::string &out, const DynamicReader &value) {
-  append_bool(out, value, "useLaneLines");
+  append_scalar(out, uint8_t{0});  // "reservedPlan"
   append_text(out, value, "latDebugText");
   append_xyz_field(out, value, "position");
   append_f32_list(out, value, "distances");

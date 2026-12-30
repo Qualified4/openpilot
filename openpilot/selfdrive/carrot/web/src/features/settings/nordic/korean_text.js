@@ -45,7 +45,6 @@ export const koreanSummaries = Object.freeze({
   LateralTorqueKd: "조향 오차 변화율에 곱하는 계수입니다.",
   SteerActuatorDelay: "조향 반응 지연을 보상합니다.",
   CustomSR: "핸들 각도와 바퀴 각도의 비율입니다.",
-  PathOffset: "차선 기준 경로를 왼쪽(−)이나 오른쪽(＋)으로 옮깁니다.",
   CruiseButtonMode: "크루즈 속도 버튼을 짧게 누를 때 증감 방식을 고릅니다.",
   CancelButtonMode: "켜면 캔슬 버튼을 짧게 눌러도 조향까지 해제합니다.",
   LfaButtonMode: "차로 유지 버튼을 짧게 눌렀을 때 실행할 기능을 고릅니다.",

@@ -14,7 +14,6 @@ function diagnosticNode(text = "") {
 test("HUD debug snapshot stays compact and separates source, derivation and display", () => {
   const nodes = {
     ".chud-t-ev": diagnosticNode("EV"),
-    ".chud-lfa-lane": diagnosticNode(),
     ".chud-t-override": diagnosticNode("77"),
     ".chud-t-override-label": diagnosticNode("cam:n"),
   };
@@ -34,10 +33,8 @@ test("HUD debug snapshot stays compact and separates source, derivation and disp
         vCruiseCluster: 88,
         evModeValid: true,
         evModeActive: true,
-        useLaneLineSpeed: 50,
       },
-      controlsState: { enabled: true, vCruiseCluster: 87, activeLaneLine: true },
-      lateralPlan: { useLaneLines: true },
+      controlsState: { enabled: true, vCruiseCluster: 87 },
       longitudinalPlan: { trafficState: 2 },
       carControl: { latActive: true },
       carrotMan: {
@@ -53,7 +50,6 @@ test("HUD debug snapshot stays compact and separates source, derivation and disp
     CarrotHudDataBridge: {
       deriveVehicleHudPayload: () => ({
         evActive: true,
-        activeLaneLine: true,
         trafficState: 2,
         cruiseOverride: { kph: 77, label: "cam:n", mode: 2 },
       }),
@@ -79,7 +75,6 @@ test("HUD debug snapshot stays compact and separates source, derivation and disp
       visible: true,
       data: {
         evActive: true,
-        activeLaneLine: true,
         cruiseOverride: { kph: 77, label: "cam:n", mode: 2 },
       },
     }),
@@ -89,16 +84,13 @@ test("HUD debug snapshot stays compact and separates source, derivation and disp
   assert.equal(report.replay.currentTime, 12.3);
   assert.deepEqual(report.replay.services, ["carState", "carrotMan", "controlsState"]);
   assert.equal(report.source.carState.evModeActive, true);
-  assert.equal(report.source.carState.useLaneLineSpeed, 50);
   assert.equal(report.source.controlsState.vCruiseCluster, 87);
-  assert.equal(report.source.lateralPlan.useLaneLines, true);
   assert.equal(report.source.carControl.latActive, true);
   assert.equal(report.source.carrotMan.xSpdDist, 420);
   assert.equal(report.source.carrotMan.trafficState, 0);
   assert.equal(report.source.longitudinalPlan.trafficState, 2);
   assert.equal(report.derived.trafficState, 2);
   assert.equal(report.derived.cruiseOverride.kph, 77);
-  assert.equal(report.presentation.overlay.data.activeLaneLine, true);
   assert.equal(report.dom.cruiseOverride.text, "77");
   assert.equal(report.dom.trafficRed.present, true);
   assert.equal(report.dom.trafficGreen.hidden, true);

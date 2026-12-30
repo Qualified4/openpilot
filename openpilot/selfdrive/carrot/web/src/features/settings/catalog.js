@@ -49,7 +49,7 @@ function projectSettingsMenu(catalog, menu) {
 
   const categories = menu.map(({ groups, ...category }) => ({
     ...category,
-    groups: groups.flatMap(({ params, groups: subsections, ...group }) => {
+    groups: groups.filter(group => !group.hidden).flatMap(({ params, groups: subsections, ...group }) => {
       const sections = (subsections || [{ id: group.id, params }]).map(({ params, ...section }) => ({
         ...section,
         items: params.filter((name) => items.has(name)),

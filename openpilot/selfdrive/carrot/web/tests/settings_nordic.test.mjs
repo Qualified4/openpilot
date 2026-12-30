@@ -8,9 +8,9 @@ import { directRulerValue, displaySetting, nordicDefault, nordicFocus, plainTitl
 const schema = JSON.parse(readFileSync(new URL("../../../carrot_settings.json", import.meta.url)));
 const definitions = new Map(schema.params.map(item => [item.name, item]));
 
-test("all 45 focus settings use the original storage schema and product labels", () => {
+test("all 43 focus settings use the original storage schema and product labels", () => {
   const focus = menu.find(category => category.id === "FOCUS").groups.flatMap(group => group.params);
-  assert.equal(focus.length, 45);
+  assert.equal(focus.length, 43);
   assert.deepEqual(new Set(focus), new Set(Object.keys(nordicFocus)));
   for (const name of focus) {
     const definition = definitions.get(name);
@@ -26,7 +26,9 @@ test("all 45 focus settings use the original storage schema and product labels",
 
 test("catalog names never reach the screen with storage defaults, scales or raw keys", () => {
   assert.equal(displaySetting(definitions.get("CustomSteerDeltaDownLC"), "ko").title, "차로 변경 중 토크 풀림 한도");
-  for (const definition of schema.params) {
+  const listed = new Set(menu.flatMap(category => category.groups.filter(group => !group.hidden).flatMap(group =>
+    group.params || group.groups.flatMap(section => section.params))));
+  for (const definition of schema.params.filter(item => listed.has(item.name))) {
     const { title } = displaySetting(definition, "ko");
     assert.match(title, /[가-힣]/, definition.name);
     assert.doesNotMatch(title, /^[_*]|x0\.|\(-?\d/, definition.name);
@@ -41,7 +43,6 @@ test("physical units and localized choices agree with the original storage value
     ["AutoTurnControl", 1, "차로 변경·회전"],
     ["AutoNaviSpeedCtrlMode", 2, "방지턱 포함"],
     ["TurnSpeedControlMode", 1, "카메라"],
-    ["MyDrivingMode", 3, "일반"],
     ["CanfdBlinkerHoldChange", false, "꺼짐"],
     ["StopDistanceCarrot", 550, "5.5 m"],
     ["CruiseOnDist", 2300, "23 m"],

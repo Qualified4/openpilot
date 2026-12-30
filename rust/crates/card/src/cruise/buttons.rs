@@ -440,18 +440,7 @@ impl CruiseCarrot {
                     speed = button_speed;
                     self.s._v_cruise_kph_at_brake = Number::int(0.);
                 }
-                Button::GapAdjustCruise => {
-                    let value = self.int("MyDrivingMode")?.rem_euclid(4) + 1;
-                    self.put("MyDrivingMode", value.to_string());
-                }
-                Button::LfaButton => {
-                    let lane = self.s.use_lane_line_speed.max(1.);
-                    self.s.use_lane_line_speed_apply = if self.s.use_lane_line_speed_apply == 0. {
-                        lane
-                    } else {
-                        0.
-                    };
-                }
+                Button::GapAdjustCruise | Button::LfaButton => {}
                 Button::Cancel => {
                     self.s._cruise_cancel_state = true;
                     self.s._lat_enabled = false;
@@ -505,6 +494,38 @@ impl CruiseCarrot {
 #[cfg(test)]
 mod tests {
     use super::{Button, Number};
+
+    #[test]
+    fn long_gap_and_lfa_consume_release_without_a_short_press() {
+        use openpilot_cereal::car_capnp::car_state;
+        for button in [Button::GapAdjustCruise, Button::LfaButton] {
+            let mut c = super::super::pedals::tests::cruise();
+            c.s._cruise_button_long_delay = 30;
+            c.s._lfa_button_mode = 0;
+            let lateral = c.s._lat_enabled;
+            let mut msg = capnp::message::Builder::new_default();
+            let mut cs = msg.init_root::<car_state::Builder>();
+            for frame in 0..=150 {
+                if frame == 0 || frame == 150 {
+                    let mut event = cs.reborrow().init_button_events(1).get(0);
+                    event.set_type(button);
+                    event.set_pressed(frame == 0);
+                } else {
+                    cs.reborrow().init_button_events(0);
+                }
+                c.update_buttons(
+                    cs.reborrow_as_reader(),
+                    true,
+                    Number::int(80.),
+                    frame as f64 * 0.01,
+                )
+                .unwrap();
+                assert_eq!(c.s.long_pressed, (60..150).contains(&frame));
+                assert_eq!(c.s._lat_enabled, lateral);
+                assert!(c.take_param_writes().is_empty());
+            }
+        }
+    }
 
     #[test]
     fn a_malformed_speed_command_is_ignored_instead_of_failing_the_frame() {

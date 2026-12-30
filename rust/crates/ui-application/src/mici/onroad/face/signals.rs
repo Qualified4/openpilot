@@ -360,13 +360,6 @@ fn plan(s: &mut Signals, sm: &State, light: &mut LightStop) -> Read {
     } else {
         *light = LightStop::Off;
     }
-    // The mode is a setting, so it stays true while the plan itself is marked invalid.
-    if sm
-        .topic("longitudinalPlan")
-        .is_ok_and(|topic| topic.seen && topic.alive)
-    {
-        s.drive_mode = DriveMode::from_plan(plan.get_my_driving_mode());
-    }
     Ok(())
 }
 

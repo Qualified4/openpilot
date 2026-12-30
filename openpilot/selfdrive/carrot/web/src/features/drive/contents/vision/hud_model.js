@@ -1,4 +1,3 @@
-import { resolveLaneModeState } from "./lane_mode.js";
 
 function finiteNumber(value, fallback = 0) {
   const number = Number(value);
@@ -35,9 +34,6 @@ function isLongActive(overlayState) {
   return Boolean(overlayState?.carControl?.longActive);
 }
 
-function isLaneMode(hudState) {
-  return resolveLaneModeState(hudState).pathActive;
-}
 
 function buildRtcPerf(perf) {
   if (!perf?.active) {
@@ -128,16 +124,12 @@ function formatRtcPerfLabel(perf) {
 
 export const DriveVisionHudModel = Object.freeze({
   isLongActive,
-  isLaneMode,
-  resolveLaneModeState,
   buildRtcPerf,
   formatRtcPerfLabel,
 });
 
 export {
   isLongActive,
-  isLaneMode,
-  resolveLaneModeState,
   buildRtcPerf,
   formatRtcPerfLabel,
 };

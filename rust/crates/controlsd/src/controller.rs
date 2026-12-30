@@ -10,7 +10,7 @@ use crate::{
     Error,
 };
 use openpilot_control_policy::{
-    drive::{self, Plan},
+    drive,
     math::{interp, maximum, smooth},
     pid::{Gain, Gains, Multiplicative, Pid, Step},
     vehicle::VehicleModel,
@@ -53,7 +53,7 @@ pub struct Controls {
     /// The curvature aimed at before controlsd's own smoothing
     /// (`controlsState.desiredCurvatureTarget`, lagd's input).
     pub target: f64,
-    /// The model's (or lane plan's) curvature after the jerk and lateral
+    /// The model’s curvature after the jerk and lateral
     /// acceleration limits, without the laneless centring correction.
     pub model_curvature: f64,
     /// The centring correction added to `model_curvature` last step.
@@ -61,7 +61,6 @@ pub struct Controls {
     pub safety_limited: bool,
     pub lateral_startup: openpilot_control_policy::lateral_readiness::Gate,
     pub lateral_started: bool,
-    pub lane_lines: bool,
     /// carrot PR580 `lat_err_frames`: angle error above 3 deg in a row.
     pub lat_err_frames: u32,
     model_centering: ModelCentering,
@@ -123,7 +122,6 @@ impl Controls {
             safety_limited: false,
             lateral_startup: Default::default(),
             lateral_started: false,
-            lane_lines: false,
             lat_err_frames: 0,
             model_centering: ModelCentering::default(),
             history: CenteringHistory::default(),
@@ -253,9 +251,6 @@ impl Controls {
         let [accel, target, jerk] =
             self.longitudinal
                 .update(&self.config, params, longitudinal, input, limits)?;
-        self.lane_lines = input.lateral.lane_lines
-            && input.carrot.turn_speed.abs() > f64::from(params.integer("UseLaneLineCurveSpeed")?);
-        let tau = params.float("LatSmoothSec")? * 0.01;
         let setting = params.float("SteerActuatorDelay")? * 0.01;
         // From the commanded curvature to the car's response: the torque
         // controller compares its P·I measurement with the target this old.
@@ -266,43 +261,13 @@ impl Controls {
         } else {
             self.config.steer_delay
         };
-        // liveDelay runs from the laneless target to the car's response, so it
-        // includes the laneless filter; the lane path below has its own (tau).
-        let delay = if setting != 0. {
-            setting
-        } else if self.config.meb() {
-            input.delay
-        } else {
-            maximum(input.delay - LANELESS_SMOOTH_S, 0.)
-        };
-        let lag = || {
-            drive::lag_adjusted(
-                cs.speed,
-                delay + tau,
-                Plan {
-                    psis: &input.lateral.psis,
-                    curvatures: &input.lateral.curvatures,
-                    distances: &input.lateral.distances,
-                },
-            )
-        };
-        let laneless = lateral && !self.lane_lines && !self.config.meb();
+        let laneless = lateral && !self.config.meb();
         let (raw, strength) = self.model_centering.correction(input, params, laneless)?;
         // (aim, smoothing time constant applied to it)
         let (aim, filter) = if !lateral {
             (self.curvature, None)
         } else if self.config.meb() {
-            if input.lateral.lane_lines && !input.lateral.curvatures.is_empty() {
-                (lag()?, Some(tau))
-            } else {
-                (input.model.desired_curvature, None)
-            }
-        } else if self.lane_lines {
-            if input.lateral.curvatures.is_empty() {
-                (self.curvature, None)
-            } else {
-                (lag()?, Some(tau))
-            }
+            (input.model.desired_curvature, None)
         } else if input.model.desired_curvature.is_finite() {
             // Base τ 0.05 s above 30 km/h and in turns; extra low-speed straight damping (carrot 4e9f9869).
             let target = input.model.desired_curvature;
@@ -1131,7 +1096,6 @@ mod startup_geometry_tests {
             pose: ready,
             selfdrive: ready,
             events: ready,
-            lane: ready,
         };
         input.startup.pose = [true; 3];
         input.car.can_valid = true;

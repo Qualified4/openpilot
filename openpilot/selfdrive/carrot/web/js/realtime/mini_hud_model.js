@@ -74,12 +74,6 @@
     return "stock";
   }
 
-  function driveMode(payload) {
-    const rawKind = String(payload?.driveMode?.kind || "normal").trim().toLowerCase();
-    const kind = ["normal", "eco", "safe", "sport"].includes(rawKind) ? rawKind : "normal";
-    return { kind, name: kind.toUpperCase() };
-  }
-
   function build(payload, rawState, liveState, { reasonExpired = false } = {}) {
     // carrotMan reaches us on two paths: the raw HUD stream (rawState, ~20Hz,
     // realtime) and the /api/live_runtime poll (liveState, slow). The raw stream
@@ -142,7 +136,6 @@
         badge: alertVisible && alert.kind === "section" ? displayDistance(alertDistance, isMetric) : "",
         section: alertVisible && alert.kind === "section",
       },
-      driveMode: driveMode(payload),
       gear: displayGear(payload?.gear),
       gearStep: gearStep != null && gearStep >= 1 && gearStep <= 7 ? gearStep : null,
     };

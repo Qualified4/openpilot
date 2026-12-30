@@ -119,11 +119,17 @@ test("commit rejects a non-object catalog", () => {
 test("presentation uses the full catalog without overwriting API definitions", () => {
   const source = { items_by_group: { original: catalogSource.params } };
   const { catalog } = createSettingsCatalogState(settingsMenu).commit(source);
-  assert.equal(source.items_by_group.original.length, 175);
+  assert.equal(source.items_by_group.original.length, 169);
   const definitions = Object.values(catalog.items_by_group).flat()
     .map(({ __section, ...rest }) => rest);
   const byName = (items) => Object.fromEntries(items.map((item) => [item.name, item]));
-  assert.deepEqual(byName(definitions), byName(catalogSource.params));
+  const hidden = ["PathOffset", "AdjustLaneOffset", "LatMpcPathCost", "LatMpcMotionCost",
+    "LatMpcAccelCost", "LatMpcJerkCost", "LatMpcSteeringRateCost", "LatMpcInputOffset"];
+  assert.deepEqual(byName(definitions), byName(catalogSource.params.filter(item => !hidden.includes(item.name))));
+  const old = createSettingsDerivedModel({ catalog, favorites: hidden,
+    profiles: [{ id: "old", values: Object.fromEntries(hidden.map(name => [name, 1])) }] });
+  assert.deepEqual(old.getFavoriteEntries(), []);
+  assert.ok(old.buildSearchEntries().every(({ name }) => !hidden.includes(name)));
   assert.deepEqual(catalog.categories.map(({ id }) => id), ["FOCUS", "GENERAL", "PROTECTED", "ADVANCED", "EXCLUDED"]);
 
   const model = createSettingsDerivedModel({
@@ -145,7 +151,7 @@ test("presentation uses the full catalog without overwriting API definitions", (
   assert.equal(model.searchItemEntries("AutoBlinkerControl").entries.some(({ item }) => item.name === "AutoBlinkerControl"), false);
   const search = model.buildSearchEntries();
   const excluded = new Set(settingsMenu.at(-1).groups[0].params);
-  assert.equal(excluded.size, 34);
+  assert.equal(excluded.size, 23);
   assert.ok(search.filter(({ source }) => source === "carrot").every(({ name }) => !excluded.has(name)));
   assert.equal(filterSettingSearchEntries(search, { query: "AutoBlinkerControl" }).some(({ name }) => name === "AutoBlinkerControl"), false);
   const scope = { type: "profile", profileId: "saved" };

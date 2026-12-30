@@ -1,5 +1,5 @@
 use super::LateralPlanner;
-use openpilot_control_policy::math::{clip, maximum};
+use openpilot_control_policy::math::maximum;
 
 #[derive(Debug, serde::Serialize)]
 pub struct Output {
@@ -18,20 +18,6 @@ pub struct Output {
 impl LateralPlanner {
     pub fn output(&self) -> Output {
         let curvature_divisor = maximum(self.ego_speed, 6.);
-        let mode = if self.lanes_active {
-            "lanemode"
-        } else {
-            "laneless"
-        };
-        let tail = if self.lanes_active {
-            format!(
-                "offset={:.1}cm turn={:.0}km/h",
-                self.lane.offset_total * 100.,
-                clip(self.curve_speed, -200., 200.)
-            )
-        } else {
-            String::new()
-        };
         Output {
             path_points: self.y.to_vec(),
             headings: std::array::from_fn(|i| self.mpc.x[i][2]),
@@ -52,7 +38,7 @@ impl LateralPlanner {
                 }
             }),
             solution_valid: self.invalid_count < 2,
-            use_lane_lines: self.lanes_active,
+            use_lane_lines: false,
             lane_width: self.lane.lane_width,
             position: [
                 self.mpc.x.iter().map(|row| row[0]).collect(),
@@ -60,7 +46,7 @@ impl LateralPlanner {
                 self.path.iter().map(|row| row[2]).collect(),
             ],
             debug_text: format!(
-                "{mode} | {:.1}m | {:.1}m | {:.1}m | {tail}",
+                "laneless | {:.1}m | {:.1}m | {:.1}m | ",
                 self.lane.side_widths[0], self.lane.lane_width, self.lane.side_widths[1]
             ),
         }

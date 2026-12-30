@@ -78,7 +78,7 @@ let calls = face.render(&mut canvas, rect, true)?; // true = 투명 배경
 | `selfdriveState` | **`enabled` `engageable` `alertStatus` `alertSound` `personality`** |
 | `radarState` | `leadOne.{status,dRel,vRel,radarTrackId}`, `leadsLeft`·`leadsRight`의 `{status,dRel,yRel,vRel,radar,radarTrackId}`와 **`vLat`** |
 | `liveTracks` | `points.{dRel,yRel,vRel,trackId,measured}`와 **`yvRel`**, **`errors.{canError,radarFault,wrongConfig,radarUnavailableTemporary}` `hasDisplayData` `displayPoints`(points와 같은 필드)** |
-| `longitudinalPlan` | `myDrivingMode` **`fcw` `signalObservationColor` `signalDetectionSuspended`** |
+| `longitudinalPlan` | **`fcw` `signalObservationColor` `signalDetectionSuspended`** |
 | `modelV2` | **`meta.laneChangeState`** |
 | `liveCalibration` | `calStatus` **`calPerc`** |
 | `carrotMan` | `desiredSource` `desiredSpeed` `atcType` `vehicleNaviSpeed` `vehicleNaviActive` `nRoadLimitSpeed` `xTurnInfo` `xDistToTurn` `vTurnSpeed` `activeCarrot` `xSpdType` `xSpdLimit` `xSpdDist` `naviOwner` `naviOwnerAgeMs` (지금은 전체를 읽음) |
@@ -119,7 +119,6 @@ let calls = face.render(&mut canvas, rect, true)?; // true = 투명 배경
 | `critical`, `refuse_sound` | `alertStatus == critical`, `alertSound == refuse` |
 | `personality` | `selfdriveState.personality`: aggressive 0, standard 1, relaxed 2 |
 | `lat_active`, `long_active` | `carControl.latActive`, `longActive` |
-| `drive_mode` | `longitudinalPlan.myDrivingMode`: 1 `Eco`, 2 `Safe`, 4 `High`, 그 밖 `Normal` (`DriveMode::from_plan`) |
 | `gear` | park `Park`; drive·sport·low·eco `Drive`; neutral `Neutral`; reverse `Reverse`; 그 밖 `Other` |
 | `standstill`, `v_ego`, `a_ego`, `brake_hold` | `standstill`, `vEgo`, `aEgo`, `brakeHoldActive` |
 | `left_/right_blinker`, `left_/right_blindspot` | `carState` 같은 이름 |

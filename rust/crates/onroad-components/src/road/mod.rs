@@ -25,7 +25,7 @@ use scene::{Lens, Point, Rect, Rgba, RoadProjection, View};
 
 use crate::layout::Layout;
 use crate::tokens::{layout, path as path_tokens};
-use crate::{Room, Shown, Taken, Ui, beside};
+use crate::{beside, Room, Shown, Taken, Ui};
 pub(crate) use band::joined;
 use lead_box::{LeadPlace, LeadText};
 pub use path_tint::{PathTint, TintMemory};
@@ -40,8 +40,6 @@ pub struct RoadScene<'a> {
     pub projection: RoadProjection,
     /// 도로 그림이 놓이는 자리. 화면보다 조금 작고 [`zoom`]만큼 키워 화면을 채운다
     pub view: Rect,
-    /// 차선을 보고 달리는 중이고 당근이 운전 중
-    pub lane_mode: bool,
     /// 당근이 운전 중인지에 따라 길에 색이 드는 정도
     pub driving: Shown,
     /// 운전자 개입과 곧 줄일 속도에 따라 길에 드는 색

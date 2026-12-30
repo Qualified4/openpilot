@@ -15,8 +15,6 @@ pub struct Settings {
     pub corner: i32,
     pub paddle: i32,
     pub ldws: bool,
-    /// MyDrivingMode, for the cluster's drive-mode lane colour.
-    pub drive_mode: i32,
 }
 
 impl Settings {
@@ -40,7 +38,6 @@ impl Settings {
             corner: 0,
             paddle: setting_int(params, "PaddleMode")?,
             ldws: false,
-            drive_mode: setting_int(params, "MyDrivingMode")?,
         })
     }
 
@@ -86,7 +83,6 @@ impl Settings {
         ];
         self.camera = setting_int(params, "HyundaiCameraSCC")?;
         self.paddle = setting_int(params, "PaddleMode")?;
-        self.drive_mode = setting_int(params, "MyDrivingMode")?;
         Ok(())
     }
 

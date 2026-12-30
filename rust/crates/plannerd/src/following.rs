@@ -28,7 +28,6 @@ pub struct FollowingInput {
     pub personality: Personality,
     pub speed: f64,
     pub acceleration: f64,
-    pub mode_factor: f64,
 }
 
 pub fn speed_factor(setting: i32, speed_kph: f64) -> f64 {
@@ -54,7 +53,6 @@ pub struct FollowingTime {
     pub value: f64,
     pub jerk_factor: f64,
     pub decel_extra: f64,
-    pub mode_factor: Option<f64>,
     pub decel_base: Option<f64>,
 }
 
@@ -64,7 +62,6 @@ impl Default for FollowingTime {
             value: 1.5,
             jerk_factor: 1.,
             decel_extra: 0.,
-            mode_factor: None,
             decel_base: None,
         }
     }
@@ -79,17 +76,11 @@ impl FollowingTime {
         self.jerk_factor = input.personality.jerk_factor();
         let base = parameters.gaps[input.personality.index()];
         let target = base * speed_factor(parameters.speed_factor, input.speed * 3.6);
-        let mode_factor = maximum(
-            input.mode_factor,
-            self.mode_factor.unwrap_or(input.mode_factor) - 0.05 * 0.05,
-        );
-        self.mode_factor = Some(mode_factor);
-        let mode_target = target * mode_factor;
-        let previous_base = self.decel_base.unwrap_or(mode_target);
+        let previous_base = self.decel_base.unwrap_or(target);
         let decel_base = if input.acceleration <= -0.2 {
-            maximum(mode_target, previous_base)
+            maximum(target, previous_base)
         } else {
-            mode_target
+            target
         };
         self.decel_base = Some(decel_base);
         let requested_extra = interp(
@@ -99,8 +90,7 @@ impl FollowingTime {
         )? * parameters.decel_boost;
         self.decel_extra = maximum(requested_extra, self.decel_extra - 0.10 * 0.05);
         let adjusted = decel_base + self.decel_extra;
-        let ceiling =
-            maximum(mode_target, decel_base) * maximum(1., 1.) + maximum(0., self.decel_extra);
+        let ceiling = maximum(target, decel_base) * maximum(1., 1.) + maximum(0., self.decel_extra);
         let target = clip(adjusted, 0.3, maximum(0.3, ceiling));
         self.value = ramp(target, self.value, self.decel_extra);
         Ok(self.value)

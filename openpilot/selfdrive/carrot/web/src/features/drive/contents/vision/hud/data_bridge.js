@@ -1,12 +1,5 @@
 "use strict";
 
-import {
-  resolveLaneModeFields,
-  resolveLaneModeState,
-} from "../lane_mode.js";
-
-export { resolveLaneModeState };
-
 function finite(value) {
   if (value === null || value === undefined || value === "") return null;
   const number = Number(value);
@@ -35,13 +28,6 @@ function pressure(value) {
 function trafficSignalState(value) {
   const state = finite(value);
   return state === 1 || state === 2 ? state : 0;
-}
-
-// Cluster driving-mode telltale: longitudinalPlan.myDrivingMode 1..4 (연비/안전/일반/고속).
-// Anything outside 1..4 means "no badge".
-function drivingModeState(value) {
-  const mode = finite(value);
-  return mode === 1 || mode === 2 || mode === 3 || mode === 4 ? mode : null;
 }
 
 function gearLabel(value) {
@@ -152,22 +138,12 @@ export function createCruiseOverrideHold(options = {}) {
 // Keep the cluster-only fields in one shared rule so live and replay cannot
 // silently drop them at that boundary.
 export function withVehicleHudFields(payload = {}, source = {}) {
-  const laneMode = resolveLaneModeFields({
-    requested: source.laneModeRequested,
-    planned: source.laneModePlanned,
-    controlled: source.activeLaneLine,
-  });
   return {
     ...payload,
     navigationLabel: String(source.navigationLabel || ""),
     evActive: source.evActive === true,
-    activeLaneLine: laneMode.controlled,
-    laneModeRequested: laneMode.requested,
-    laneModePlanned: laneMode.planned,
-    laneModePresentation: laneMode.presentation,
     cruiseOverride: cruiseOverridePayload(source.cruiseOverride),
     trafficState: trafficSignalState(source.trafficState ?? payload.trafficState),
-    drivingMode: drivingModeState(source.drivingMode ?? payload.drivingMode),
   };
 }
 
@@ -182,22 +158,16 @@ export function decelReasonExpired(sample, clock) {
     || Math.round(clock.clockMs - sample.clockMs) >= DECEL_REASON_MAX_AGE_MS;
 }
 
-// Stable fragment for the classic HUD change detector. activeLaneLine is
-// deliberately tri-state: unknown and explicitly disabled are different.
+// Stable fragment for the classic HUD change detector.
 export function vehicleHudSignature(payload = {}) {
   const override = cruiseOverridePayload(payload.cruiseOverride);
   return [
     payload.navigationLabel || "",
     payload.evActive === true ? 1 : 0,
-    payload.activeLaneLine == null ? "-" : (payload.activeLaneLine === true ? 1 : 0),
-    payload.laneModeRequested == null ? "-" : (payload.laneModeRequested === true ? 1 : 0),
-    payload.laneModePlanned == null ? "-" : (payload.laneModePlanned === true ? 1 : 0),
-    payload.laneModePresentation ?? "-",
     override?.kph ?? "-",
     override?.label ?? "-",
     override?.mode ?? "-",
     payload.cruiseOverrideExpired === true ? 1 : 0,
-    drivingModeState(payload.drivingMode) ?? "-",
   ].join(":");
 }
 
@@ -329,7 +299,6 @@ export function deriveVehicleHudPayload(state = {}) {
   // Keep user intent, planner selection and final control activation separate.
   // They update on different service clocks in both live and replay.
   const evActive = Boolean(carState.evModeValid) && Boolean(carState.evModeActive);
-  const laneMode = resolveLaneModeState(state);
   const latActive = optionalBoolean(carControl.latActive);
 
   return {
@@ -337,13 +306,8 @@ export function deriveVehicleHudPayload(state = {}) {
     gearStep,
     navigationLabel,
     evActive,
-    activeLaneLine: laneMode.controlled,
-    laneModeRequested: laneMode.requested,
-    laneModePlanned: laneMode.planned,
-    laneModePresentation: laneMode.presentation,
     cruiseOverride: deriveCruiseOverride(state),
     trafficState: resolveTrafficState(state),
-    drivingMode: drivingModeState(state.longitudinalPlan?.myDrivingMode),
     // The cluster wheel follows lateral actuation, not overall engagement.
     // Older recordings without carControl retain the legacy state fallback.
     lfaActive: latActive ?? Boolean(selfdriveState.enabled ?? controlsState.enabled),
@@ -364,7 +328,6 @@ export function deriveVehicleHudPayload(state = {}) {
 
 export const CarrotHudDataBridge = Object.freeze({
   deriveVehicleHudPayload,
-  resolveLaneModeState,
   deriveCruiseOverride,
   createCruiseOverrideHold,
   decelReasonExpired,

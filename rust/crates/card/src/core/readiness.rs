@@ -4,7 +4,7 @@ use openpilot_cereal::{
     log_capnp::{event, onroad_event::EventName},
 };
 use openpilot_control_policy::lateral_readiness::{
-    Car, Gate, Inputs, Lane, LiveParameters, Service, Services, State as StartupState,
+    Car, Gate, Inputs, LiveParameters, Service, Services, State as StartupState,
 };
 use openpilot_messaging::state::State;
 
@@ -36,7 +36,6 @@ fn update(gate: &mut Gate, state: &State, car: car_state::Reader<'_>) -> Result<
         pose: service(state, "livePose")?,
         selfdrive: service(state, "selfdriveState")?,
         events: service(state, "onroadEvents")?,
-        lane: service(state, "lateralPlan")?,
     };
     if !services.boundary.ready()
         || ![
@@ -76,23 +75,6 @@ fn update(gate: &mut Gate, state: &State, car: car_state::Reader<'_>) -> Result<
             .iter()
             .any(|e| e.get_name() == Ok(EventName::SelfdriveInitializing)),
     };
-    let plan = value!(state, "lateralPlan", LateralPlan);
-    let use_lane_lines = plan.get_use_lane_lines();
-    if use_lane_lines && (!services.lane.ready() || !plan.get_mpc_solution_valid()) {
-        return Ok(false);
-    }
-    let floats = |list: capnp::primitive_list::Reader<'_, f32>| {
-        list.iter().map(f64::from).collect::<Vec<_>>()
-    };
-    let (psis, curvatures, distances) = if use_lane_lines {
-        (
-            floats(plan.get_psis()?),
-            floats(plan.get_curvatures()?),
-            floats(plan.get_distances()?),
-        )
-    } else {
-        (Vec::new(), Vec::new(), Vec::new())
-    };
     Ok(gate.update(Inputs {
         state: &startup,
         live: &live,
@@ -113,13 +95,6 @@ fn update(gate: &mut Gate, state: &State, car: car_state::Reader<'_>) -> Result<
                 .get_action()?
                 .get_desired_curvature(),
         ),
-        lane: Lane {
-            use_lane_lines,
-            solution_valid: plan.get_mpc_solution_valid(),
-            psis: &psis,
-            curvatures: &curvatures,
-            distances: &distances,
-        },
     }))
 }
 

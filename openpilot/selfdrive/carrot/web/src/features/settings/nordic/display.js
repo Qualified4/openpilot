@@ -1,7 +1,7 @@
 import { koreanChoices, koreanSummaries } from "./korean_text.js";
 
 /* Storage units follow the server catalog. Volume defaults follow params_keys.h. */
-export const quickSettings = ["MyDrivingMode", "StopDistanceCarrot", "LanelessCentering", "CanfdBlinkerHoldChange"];
+export const quickSettings = ["StopDistanceCarrot", "LanelessCentering", "CanfdBlinkerHoldChange"];
 
 const focus = {
   AlwaysLateral: ["크루즈 없이도 조향 유지", "크루즈가 꺼져 있어도 조건이 맞으면 조향을 보조합니다."],
@@ -20,13 +20,11 @@ const focus = {
   LateralTorqueKiV: [],
   LateralTorqueKf: [],
   LateralTorqueKd: [],
-  MyDrivingMode: ["드라이브 모드", "가속과 감속의 전체 성격을 고릅니다."],
   CruiseGapLevels: ["차간 거리 단계 수", "차간 버튼으로 순환할 단계 수를 고릅니다."],
   LeadVisionDecel: ["비전 앞차 감속 미리 반영", "레이더와 주행 모델이 같은 앞차를 볼 때 모델이 감지한 더 강한 감속을 미리 반영합니다. Light Speed 2에서는 아직 검증 전입니다."],
   AutoGasTokSpeed: ["가속 페달 톡 시작 속도", "가속 페달을 짧게 밟았다 뗄 때 기능이 작동하는 최소 속도입니다.", "낮게", "높게"],
   CruiseOnDist: ["앞차 접근 시 크루즈 시작 거리", "가속 페달을 뗀 뒤 크루즈를 켤 앞차와의 거리입니다.", "가깝게", "멀리서", "gap"],
   CruiseSpeedUnitBasic: ["크루즈 버튼 속도 간격", "크루즈 버튼을 누를 때 속도가 한 번에 바뀌는 폭입니다.", "조금씩", "크게"],
-  MyDrivingModeAuto: ["드라이브 모드 자동 전환", "주행 흐름에 따라 안전 모드와 자동으로 오갈 모드를 고릅니다."],
   StopDistanceCarrot: ["정차 거리", "멈춰 선 앞차 뒤에 남기는 여유 거리입니다.", "가깝게", "여유롭게", "gap"],
   VehicleNaviCanControl: ["차량 내비 감속 연동", "차량 내비의 카메라와 과속방지턱 정보를 반영할 조건을 고릅니다."],
   VehicleNaviSectionAvgControl: ["구간 단속 평균속도 제어", "차량 내비의 구간 단속 평균속도를 유지하도록 속도를 조절합니다."],
@@ -68,10 +66,8 @@ const choiceLabels = {
   AutoTurnControl: [["끄기", "차로 변경·회전", "차로 변경·회전과 감속", "감속만"], ["Off", "Lane change and turn", "Lane change, turn and speed", "Speed only"], ["关闭", "变道和转向", "变道、转向和减速", "仅减速"]],
   AutoNaviSpeedCtrlMode: [["끄기", "과속카메라", "방지턱 포함", "이동식 단속까지"], ["Off", "Speed cameras", "Include speed bumps", "Include mobile cameras"], ["关闭", "测速摄像头", "含减速带", "含移动测速"]],
   TurnSpeedControlMode: [["끄기", "카메라", "카메라·경로", "항상 경로"], ["Off", "Camera", "Camera and route", "Always route"], ["关闭", "摄像头", "摄像头和路线", "始终按路线"]],
-  MyDrivingMode: [["에코", "안전", "일반", "고속"], ["Eco", "Safe", "Normal", "Highway"], ["节能", "安全", "普通", "高速"]],
   RecordRoadCam: [["끄기", "전방", "전방 + 광각"], ["Off", "Front", "Front + wide"], ["关闭", "前方", "前方和广角"]],
   CanfdBvmReverse: [["끄기", "왼쪽", "오른쪽"], ["Off", "Left", "Right"], ["关闭", "左侧", "右侧"]],
-  MyDrivingModeAuto: [["수동", "일반 ↔ 안전", "에코 ↔ 안전"], ["Manual", "Normal ↔ Safe", "Eco ↔ Safe"], ["手动", "普通 ↔ 安全", "节能 ↔ 安全"]],
 };
 
 export const nordicFocus = Object.freeze(focus);
@@ -83,7 +79,6 @@ export const nordicSubgroups = Object.freeze([
   [["조향 반응", "Steering response", "转向响应"], ["SteerActuatorDelay", "LatSmoothSec", "CustomSR"]],
   [["차로 변경·자동 회전", "Lane change & auto turn", "变道与自动转向"], ["LaneChangeDelay", "LaneChangeYellowSolid", "AutoTurnControl", "AutoTurnControlRightLaneChange"]],
   [["조향 토크", "Steering torque", "转向扭矩"], ["LateralTorqueAccelFactor", "LateralTorqueFriction", "LateralTorqueKpV", "LateralTorqueKiV", "LateralTorqueKf", "LateralTorqueKd"]],
-  [["주행 모드", "Driving mode", "驾驶模式"], ["MyDrivingMode", "MyDrivingModeAuto"]],
   [["차간 단계별 거리", "Following gap by level", "各档车距"], ["CruiseGapLevels"]],
   [["정차·크루즈 시작", "Stopping & cruise start", "停车与巡航启动"], ["StopDistanceCarrot", "CruiseOnDist", "AutoGasTokSpeed", "CruiseSpeedUnitBasic"]],
   [["내비·과속카메라 감속", "Navigation & camera slowing", "导航与测速减速"], ["AutoNaviSpeedCtrlMode", "VehicleNaviCanControl", "VehicleNaviSectionAvgControl", "AutoNaviSpeedDecelRate", "AutoNaviSpeedCtrlEnd", "AutoNaviSpeedBumpSpeed"]],
@@ -116,12 +111,6 @@ const additionalKoreanTitles = new Map([
   ["CustomSteerDeltaDown", "토크 풀림 한도"],
   ["CustomSteerDeltaUpLC", "차로 변경 중 토크 증가 한도"],
   ["CustomSteerDeltaDownLC", "차로 변경 중 토크 풀림 한도"],
-  ["LatMpcPathCost", "레인모드 경로 추종 가중치"],
-  ["LatMpcMotionCost", "레인모드 헤딩 가중치"],
-  ["LatMpcAccelCost", "레인모드 횡가속도 제한"],
-  ["LatMpcJerkCost", "레인모드 조향 저크 제한"],
-  ["LatMpcSteeringRateCost", "레인모드 조향 변화율 제한"],
-  ["LatMpcInputOffset", "레인모드 커브 진입 보상"],
   ["LongTuningKpV", "가감속 비례 게인 (Kp)"],
   ["LongTuningKiV", "가감속 적분 게인 (Ki)"],
   ["LongTuningKf", "가감속 피드포워드 (Kf)"],

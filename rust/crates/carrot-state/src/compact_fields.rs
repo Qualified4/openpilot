@@ -7,6 +7,8 @@ pub(super) struct Field {
     pub spec: Spec,
 }
 pub(super) enum Spec {
+    /// Preserve the byte layout for older compact readers without consulting retired inputs.
+    Fixed(&'static [u8]),
     Bool,
     I8,
     I16,
@@ -55,13 +57,18 @@ fn list(value: Reader<'_>, limit: u32) -> Vec<Reader<'_>> {
 }
 pub(super) fn fields(out: &mut Vec<u8>, value: Reader<'_>, schema: &[Field]) -> Result<(), Error> {
     for entry in schema {
-        pack(out, value::path(value, entry.path), &entry.spec)?;
+        if let Spec::Fixed(bytes) = entry.spec {
+            out.extend_from_slice(bytes);
+        } else {
+            pack(out, value::path(value, entry.path), &entry.spec)?;
+        }
     }
     Ok(())
 }
 fn pack(out: &mut Vec<u8>, value: Reader<'_>, spec: &Spec) -> Result<(), Error> {
     let integer = value::integer(value);
     match spec {
+        Spec::Fixed(bytes) => out.extend_from_slice(bytes),
         Spec::Bool => out.push(u8::from(value::truth(value))),
         Spec::I8 => out.extend(
             i8::try_from(integer.clamp(-128, 127))
@@ -201,7 +208,8 @@ fn pack_list(out: &mut Vec<u8>, value: Reader<'_>, spec: &Spec) -> Result<(), Er
                         .to_le_bytes(),
                 );
             }
-            Spec::Bool
+            Spec::Fixed(_)
+            | Spec::Bool
             | Spec::I8
             | Spec::I16
             | Spec::U16

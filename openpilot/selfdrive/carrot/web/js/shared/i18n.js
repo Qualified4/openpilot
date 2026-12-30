@@ -5,7 +5,6 @@ const TRANSLATION_REGISTRY = window.CarrotTranslations || { packs: {}, order: ["
 const UI_STRINGS = TRANSLATION_REGISTRY.strings || {};
 const ACTION_LABELS = TRANSLATION_REGISTRY.actionLabels || {};
 const ERROR_MESSAGES = TRANSLATION_REGISTRY.errorMessages || {};
-const DRIVE_MODES = TRANSLATION_REGISTRY.driveModes || {};
 const CARROT_WEB_LANGUAGE_CODES = Object.freeze(["en", "ko", "zh"]);
 window.CARROT_WEB_LANGUAGE_CODES = CARROT_WEB_LANGUAGE_CODES;
 

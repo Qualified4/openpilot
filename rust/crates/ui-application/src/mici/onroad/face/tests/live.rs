@@ -102,12 +102,6 @@ fn engaged() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-fn plan(mode: i32, valid: bool) -> Vec<u8> {
-    message(valid, |e| {
-        e.init_longitudinal_plan().set_my_driving_mode(mode)
-    })
-}
-
 #[test]
 fn manual_steering_alerts_use_the_amber_yoke_and_respect_driver_monitoring() {
     use super::super::{
@@ -207,63 +201,6 @@ fn manual_steering_alerts_use_the_amber_yoke_and_respect_driver_monitoring() {
     assert_eq!(draw.props[p::I_CURVE], 1.0);
 }
 
-fn receive_modes() {
-    let mut sub = SubMaster::isolated(&SERVICES, Default::default()).expect("subscribe");
-    let base = engaged();
-    let mut names: Vec<_> = base.iter().map(|(name, _)| *name).collect();
-    names.push("longitudinalPlan");
-    let mut publisher = PubMaster::isolated(&names).expect("publish");
-    let mut ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui state");
-    let mut light = Default::default();
-    let mut director = Director::new();
-    let mut now = 0.0;
-    let mut frame = |plan: Option<Vec<u8>>| {
-        for (name, bytes) in &base {
-            publisher.send(name, bytes).expect("send");
-        }
-        if let Some(bytes) = plan {
-            publisher.send("longitudinalPlan", &bytes).expect("send");
-        }
-        sub.update(Duration::from_millis(100)).expect("receive");
-        now += super::DT;
-        let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).expect("input");
-        ui.update(&input, &NoParams, Default::default())
-            .expect("ui update");
-        let signals = read(&ui, &sub.state, &mut light);
-        // a reader joins each queue at its newest position, so the very first messages may be missed
-        assert!(now < 1.0 || (signals.started && signals.enabled && signals.lat_active));
-        let out = director.step(now, signals);
-        (
-            out.scene,
-            targets(&out, &DAY).colors[super::super::targets::EYE],
-        )
-    };
-
-    // past the wake, gear and engage reactions
-    for _ in 0..120 {
-        frame(Some(plan(3, true)));
-    }
-    for (mode, colour) in [
-        (3, DAY.eye_on),
-        (2, DAY.eye_safe),
-        (4, DAY.eye_high),
-        (1, DAY.eye_eco),
-    ] {
-        // the first frame that receives the mode already aims at its colour
-        for _ in 0..5 {
-            let (scene, eye) = frame(Some(plan(mode, true)));
-            println!("myDrivingMode={mode} scene={scene:?} eye={eye:?}");
-            assert_eq!(scene, super::Scene::Cruise, "mode {mode}");
-            assert_eq!(eye, colour, "mode {mode}");
-        }
-    }
-    // an invalid plan still carries the setting; a silent planner falls back to the default
-    assert_eq!(frame(Some(plan(4, false))).1, DAY.eye_high);
-    std::thread::sleep(Duration::from_millis(600));
-    assert_eq!(frame(None).1, DAY.eye_on);
-}
-
-/// `carState`, `carrotMan` and `livePose` over msgq until the face bounces.
 fn receive_bump() {
     let mut sub = SubMaster::isolated(&SERVICES, Default::default()).expect("subscribe");
     let mut base = engaged();
@@ -608,11 +545,6 @@ fn planner_light_stop_reaches_the_traffic_light_icon() {
         ]),
         0
     );
-}
-
-#[test]
-fn planner_driving_mode_reaches_the_eyes() {
-    isolated("planner_driving_mode_reaches_the_eyes", receive_modes);
 }
 
 #[test]

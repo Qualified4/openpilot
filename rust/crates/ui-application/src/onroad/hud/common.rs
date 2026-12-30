@@ -75,13 +75,7 @@ pub fn driving_mode(context: &Context) -> Result<(String, u32), crate::Error> {
     } else if car.get_carrot_cruise() != 0 {
         ("carrot", GREEN)
     } else {
-        match messages::longitudinal_plan(&messages.state)?.get_my_driving_mode() {
-            1 => ("eco", color(0, 255, 0, 200)),
-            2 => ("safe", color(255, 165, 0, 200)),
-            3 => ("norm", color(255, 255, 255, 200)),
-            4 => ("high", color(255, 0, 0, 200)),
-            _ => ("", color(255, 255, 255, 200)),
-        }
+        return Ok((String::new(), WHITE));
     };
     Ok((context.tr(text), tint))
 }

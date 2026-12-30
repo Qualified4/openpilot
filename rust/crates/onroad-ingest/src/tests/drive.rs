@@ -1,12 +1,11 @@
 use model::{
-    AlertSize, AlertStatus, CarrotCruiseState, ControlState, Device, DrivingMode, SpeedOverrideKind,
-    SystemAlert,
+    AlertSize, AlertStatus, CarrotCruiseState, ControlState, Device, SpeedOverrideKind, SystemAlert,
 };
 
-use super::{Bench, FRAME_NS, apply, encode};
+use super::{apply, encode, Bench, FRAME_NS};
 use crate::car_capnp::car_control::h_u_d_control::VisualAlert;
-use crate::log_capnp::LongitudinalPersonality;
 use crate::log_capnp::selfdrive_state as ss;
+use crate::log_capnp::LongitudinalPersonality;
 use crate::{DecodeError, Service};
 
 fn selfdrive(bench: &mut Bench, state: ss::OpenpilotState, enabled: bool) {
@@ -102,25 +101,13 @@ fn speed_override_prefers_eco_over_slowdown() {
     bench.send(Service::LongitudinalPlan, |e| {
         let mut m = e.init_longitudinal_plan();
         m.set_cruise_target(84.0);
-        m.set_my_driving_mode(4);
     });
     let snapshot = bench.next();
     let shown = snapshot.navigation.speed_override.as_ref().unwrap();
     assert_eq!((shown.label.as_str(), shown.kind), ("eco", SpeedOverrideKind::Eco));
-    assert_eq!(snapshot.car.driving_mode, Some(DrivingMode::High));
 
     bench.car_state(|mut m| m.set_v_cruise_cluster(255.0));
     assert_eq!(bench.next().navigation.speed_override, None);
-}
-
-#[test]
-fn an_unset_driving_mode_is_unknown() {
-    let mut bench = Bench::driving();
-    assert_eq!(bench.next().car.driving_mode, None);
-    for (raw, shown) in [(3, Some(DrivingMode::Normal)), (1, Some(DrivingMode::Eco)), (0, None), (5, None)] {
-        bench.send(Service::LongitudinalPlan, |e| e.init_longitudinal_plan().set_my_driving_mode(raw));
-        assert_eq!(bench.next().car.driving_mode, shown);
-    }
 }
 
 #[test]

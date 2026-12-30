@@ -8,6 +8,9 @@ const root = new URL("../", import.meta.url);
 const executablePath = process.env.CHROMIUM_PATH || chromium.executablePath();
 const skip = !existsSync(executablePath) && "Set CHROMIUM_PATH to run browser checks";
 const params = JSON.parse(readFileSync(new URL("../../carrot_settings.json", root))).params;
+const menu = JSON.parse(readFileSync(new URL("src/features/settings/menu.json", root)));
+const hidden = new Set(menu.flatMap(category => category.groups.filter(group => group.hidden).flatMap(group => group.params)));
+const visibleParams = params.filter(p => !hidden.has(p.name));
 const values = Object.fromEntries(params.map(p => [p.name, p.default]));
 
 async function open(browser, width, height, reducedMotion = "no-preference") {
@@ -155,7 +158,7 @@ test("every segmented setting fits its card and moves the key to the chosen opti
     for (const [width, height] of [[390, 844], [680, 840], [1200, 900]]) {
       const { page, errors } = await open(browser, width, height);
       await visit(page, "setting");
-      const names = await page.evaluate(items => items.filter(p => getSettingControlConfig(p).kind === "segmented").map(p => p.name), params);
+      const names = await page.evaluate(items => items.filter(p => getSettingControlConfig(p).kind === "segmented").map(p => p.name), visibleParams);
       assert.ok(names.includes("AutoNaviSpeedCtrlMode"));
       let count = 0;
       for (const name of names) {
@@ -230,7 +233,7 @@ test("every Korean setting page has one line on its first card, a filled overvie
           if (document.documentElement.scrollWidth > innerWidth) failures.push(p.name + " page width");
         }
         return { failures, pages, tallest };
-      }, params);
+      }, visibleParams);
       t.diagnostic(`${width}: ${result.pages} pages, at most ${result.tallest} lines`);
       assert.deepEqual(result.failures, []);
       assert.deepEqual(errors, []);

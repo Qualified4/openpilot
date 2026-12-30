@@ -137,14 +137,6 @@ impl Default for LongPlan {
     }
 }
 #[derive(Default)]
-pub struct LateralPlan {
-    pub lane_lines: bool,
-    pub solution_valid: bool,
-    pub psis: Vec<f64>,
-    pub curvatures: Vec<f64>,
-    pub distances: Vec<f64>,
-}
-#[derive(Default)]
 pub struct Lead {
     pub status: bool,
     pub distance: f64,
@@ -191,7 +183,6 @@ pub struct Inputs {
     pub selfdrive: Selfdrive,
     pub model: Model,
     pub longitudinal: LongPlan,
-    pub lateral: LateralPlan,
     pub radar: Radar,
     pub carrot: Carrot,
     pub output_torque: f64,
@@ -224,7 +215,7 @@ pub struct Inputs {
 
 impl Inputs {
     pub fn startup_inputs(&self) -> openpilot_control_policy::lateral_readiness::Inputs<'_> {
-        use openpilot_control_policy::lateral_readiness::{Car, Inputs as StartupInputs, Lane};
+        use openpilot_control_policy::lateral_readiness::{Car, Inputs as StartupInputs};
         StartupInputs {
             state: &self.startup,
             live: &self.live,
@@ -240,13 +231,6 @@ impl Inputs {
                 ],
             },
             desired_curvature: self.model.desired_curvature,
-            lane: Lane {
-                use_lane_lines: self.lateral.lane_lines,
-                solution_valid: self.lateral.solution_valid,
-                psis: &self.lateral.psis,
-                curvatures: &self.lateral.curvatures,
-                distances: &self.lateral.distances,
-            },
         }
     }
 }

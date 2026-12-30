@@ -5,7 +5,6 @@ use crate::{
     lateral_mpc::{LateralInput, LateralMpc},
     model::{Model, Trajectory},
     parameters::Parameters,
-    path_geometry::yaw_from_path,
     Error,
 };
 use openpilot_cereal::log_capnp::Desire;
@@ -45,10 +44,7 @@ pub struct LateralPlanner {
     pub ego_speed: f64,
     pub lane: LanePlanner,
     params_countdown: i32,
-    pub lanes_active: bool,
-    lane_speed: f64,
     path_offset: f64,
-    lane_mode: bool,
     pub yaw: [f64; 33],
     pub yaw_rate: [f64; 33],
     pub times: Vec<f64>,
@@ -85,7 +81,6 @@ impl LateralPlanner {
             vehicle.center_to_front * vehicle.mass,
             vehicle.wheelbase * vehicle.tire_stiffness_rear,
         )?;
-        let lane_speed = f64::from(parameters.integer("UseLaneLineSpeed")?);
         let path_offset = f64::from(parameters.integer("PathOffset")?) * 0.01;
         let mut mpc = LateralMpc::load(directory)?;
         mpc.reset([0.; 4])?;
@@ -106,10 +101,7 @@ impl LateralPlanner {
             ego_speed: 1.,
             lane: LanePlanner::default(),
             params_countdown: 0,
-            lanes_active: false,
-            lane_speed,
             path_offset,
-            lane_mode: false,
             yaw: [0.; 33],
             yaw_rate: [0.; 33],
             times: (0..33).map(f64::from).collect(),
@@ -140,7 +132,6 @@ impl LateralPlanner {
         self.params_countdown -= 1;
         if self.params_countdown <= 0 {
             self.params_countdown = 10;
-            self.lane_speed = input.car.use_lane_line_speed;
             self.path_offset = f64::from(parameters.integer("PathOffset")?) * 0.01;
             self.weights = [
                 parameters.float("LatMpcPathCost")? * 0.01,
@@ -151,7 +142,6 @@ impl LateralPlanner {
             ];
         }
         let speed = maximum(input.car.v_ego, 1.);
-        let speed_kph = speed * 3.6;
         self.ego_speed = speed;
         self.curve_speed = input.curve_speed;
         let model = input.model;
@@ -177,19 +167,12 @@ impl LateralPlanner {
             self.laneless_only = true;
         }
         self.lane.parse_model(model)?;
-        if self.lane_speed == 0. || self.laneless_only {
-            self.lane_mode = false;
-        } else if speed_kph >= self.lane_speed + 2. {
-            self.lane_mode = true;
-        } else if speed_kph < self.lane_speed - 2. {
-            self.lane_mode = false;
-        }
-        self.lanes_active = self.lane.apply(
+        self.lane.apply(
             LanePathInput {
                 speed,
                 times: &self.times,
                 curve_speed: self.curve_speed,
-                lane_mode: self.lane_mode,
+                lane_mode: false,
                 change_multiplier: if model.meta.desire != Desire::None || input.atc_active {
                     0.
                 } else {
@@ -200,11 +183,6 @@ impl LateralPlanner {
             parameters,
             &mut self.path,
         )?;
-        if self.lanes_active {
-            let yaw = yaw_from_path(&self.path, &self.planned_speed)?;
-            self.yaw = yaw.yaw;
-            self.yaw_rate = yaw.rate;
-        }
         for point in &mut self.path {
             point[1] += self.path_offset;
         }

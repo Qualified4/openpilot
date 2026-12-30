@@ -25,7 +25,6 @@ pub struct Services {
     pub pose: Service,
     pub selfdrive: Service,
     pub events: Service,
-    pub lane: Service,
 }
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 pub struct State {
@@ -77,20 +76,11 @@ pub struct Car {
     /// vEgo, steeringAngleDeg, steeringRateDeg, steeringTorque.
     pub values: [f64; 4],
 }
-#[derive(Clone, Copy)]
-pub struct Lane<'a> {
-    pub use_lane_lines: bool,
-    pub solution_valid: bool,
-    pub psis: &'a [f64],
-    pub curvatures: &'a [f64],
-    pub distances: &'a [f64],
-}
 pub struct Inputs<'a> {
     pub state: &'a State,
     pub live: &'a LiveParameters,
     pub car: Car,
     pub desired_curvature: f64,
-    pub lane: Lane<'a>,
 }
 impl Inputs<'_> {
     pub fn ready(&self) -> bool {
@@ -115,14 +105,7 @@ impl Inputs<'_> {
         {
             return false;
         }
-        !self.lane.use_lane_lines
-            || (services.lane.ready()
-                && self.lane.solution_valid
-                && [self.lane.psis, self.lane.curvatures, self.lane.distances]
-                    .into_iter()
-                    .all(|values| {
-                        values.len() == 17 && values.iter().all(|value| value.is_finite())
-                    }))
+        true
     }
 }
 #[derive(Clone, Copy, Debug, Default)]

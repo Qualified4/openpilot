@@ -1,12 +1,9 @@
 use capnp::Result;
-use model::{AlertStatus, Line};
+use model::AlertStatus;
 
-use super::model::read_line;
 use super::{finite, number_at, read_text};
 use crate::car_capnp::car_control::h_u_d_control::{AudibleAlert, VisualAlert};
-use crate::log_capnp::{
-    controls_state, lateral_plan, live_parameters_data, longitudinal_plan, selfdrive_state,
-};
+use crate::log_capnp::{controls_state, live_parameters_data, longitudinal_plan, selfdrive_state};
 
 #[derive(Debug, Default)]
 pub(crate) struct ControlsState {
@@ -14,7 +11,6 @@ pub(crate) struct ControlsState {
     pub desired_curvature: Option<f32>,
     /// 차가 따로 알리지 않을 때 쓰는 설정속도
     pub v_cruise: f32,
-    pub active_lane_line: bool,
     pub angle_control: bool,
 }
 
@@ -24,7 +20,6 @@ impl ControlsState {
         self.curvature = finite(m.get_curvature());
         self.desired_curvature = finite(m.get_desired_curvature());
         self.v_cruise = finite(m.get_deprecated().get_v_cruise()).unwrap_or_default();
-        self.active_lane_line = m.get_active_lane_line();
         self.angle_control = matches!(m.get_lateral_control_state().which()?, Which::AngleState(_));
         Ok(())
     }
@@ -82,7 +77,6 @@ pub(crate) struct LongitudinalPlan {
     pub traffic_state: i32,
     pub cruise_target: f32,
     pub desired_distance: f32,
-    pub driving_mode: i32,
     pub signal_suspended: bool,
     /// 0 없음 · 1 출발 막기 · 2 준비 · 3 초록 확인
     pub assist_action: u8,
@@ -99,22 +93,10 @@ impl LongitudinalPlan {
         self.traffic_state = m.get_traffic_state();
         self.cruise_target = finite(m.get_cruise_target()).unwrap_or_default();
         self.desired_distance = finite(m.get_desired_distance()).unwrap_or_default();
-        self.driving_mode = m.get_my_driving_mode();
         self.signal_suspended = m.get_signal_detection_suspended();
         self.assist_action = m.get_signal_assist_action();
         self.speed_ahead = number_at(m.get_speeds()?, AHEAD);
         Ok(())
-    }
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct LateralPlan {
-    pub path: Line,
-}
-
-impl LateralPlan {
-    pub fn read(&mut self, m: lateral_plan::Reader) -> Result<()> {
-        read_line(&mut self.path, m.get_position()?)
     }
 }
 
