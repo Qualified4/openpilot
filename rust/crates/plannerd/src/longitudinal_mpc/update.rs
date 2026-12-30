@@ -598,6 +598,7 @@ impl LongitudinalMpc {
         // Without a lead the boundary is far out of reach.
         let mut nearest = [1e4_f64; 13];
         self.urgent = 0.;
+        self.jump = 0.;
         // Share of full braking that the car does not have yet.
         let idle = (1. + input.measured_acceleration / 4.).clamp(0., 1.);
         for (index, lead) in leads.into_iter().enumerate() {
@@ -614,6 +615,7 @@ impl LongitudinalMpc {
                 [speed, idle, stop],
             );
             self.urgent = self.urgent.max(self.accel_forecasts[index].urgent);
+            self.jump = self.jump.max(self.accel_forecasts[index].jump);
             let mut path = reference::forecast(lead, accel, speed, stop, spare);
             let edge = reference::boundary_path(lead, speed, stop, room, spare);
             for (node, row) in edge.into_iter().enumerate() {

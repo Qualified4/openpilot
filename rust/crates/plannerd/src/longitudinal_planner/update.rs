@@ -94,6 +94,8 @@ impl LongitudinalPlanner {
             ([-4., 2.5], [-4., 2.5])
         };
         let turn_blocked = turn_limits[1] < limits[1] - 0.05;
+        // A slight bend lowers the ceiling, too. Only a turn that is too fast already needs a brake.
+        let turn_brakes = turn_limits[1] <= 0.;
         if reset {
             self.set_speed_filter(speed);
             self.desired_acceleration = clip(car.a_ego, limits[0], limits[1]);
@@ -143,7 +145,7 @@ impl LongitudinalPlanner {
             super::bump_release::Now {
                 radar: vision_radar.as_ref().unwrap_or(input.carrot.radar),
                 cruise,
-                blocked: reset || turn_blocked,
+                blocked: reset || turn_brakes,
             },
             mono_clock,
         )?;

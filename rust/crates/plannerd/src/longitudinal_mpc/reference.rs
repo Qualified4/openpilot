@@ -8,7 +8,7 @@ use crate::lead::Lead;
 use openpilot_control_policy::math::smoothstep;
 
 /// Closing speed is shed at a constant rate on the way to the goal: what it takes, in this range.
-const APPROACH_DECEL: [f64; 2] = [0.6, 1.];
+const APPROACH_DECEL: [f64; 2] = [0.5, 0.8];
 /// The reference may brake this hard for comfort, and up to `MAX_BRAKE` if the goal needs it.
 const COMFORT_BRAKE: f64 = 1.;
 const MAX_BRAKE: f64 = 4.;
@@ -29,11 +29,24 @@ const FAR_SPARE: [f64; 2] = [1.5, 3.];
 /// time, s: the first value when the closing speed needs `REGAIN_NEED`, both when there is none.
 const BOUNDARY_REGAIN: [f64; 2] = [1.2, 2.];
 const REGAIN_NEED: f64 = 3.;
-/// Lead acceleration from which full braking is prepared, and the range up to all of it, m/s2.
-const URGENT_ACCEL: [f64; 2] = [-2., 1.];
+/// Filters whose difference tells how fast a lead brakes harder, s.
 const TREND_FILTER: f64 = 0.2;
+const SLOW_TREND_FILTER: f64 = 0.3;
+/// How far ahead a brake that gets harder is followed, in units of its lead over the trend. A slow
+/// one stays below `URGENT_ACCEL` until the car brakes, too.
+const HEADING_GAIN: f64 = 2.;
+/// Where the lead acceleration is heading when full braking is prepared, up to 1 m/s2 more.
+const URGENT_ACCEL: f64 = -2.9;
 /// Braking for the stop from which it is urgent, up to 1 m/s2 more.
 const URGENT_NEED: f64 = 2.5;
+/// Braking for the stop from which the request may jump, up to 1 m/s2 more.
+const JUMP_NEED: f64 = 3.1;
+/// The same for a lead that needs it without braking any harder: as good as a step.
+const NO_WAIT: f64 = 4.;
+/// Time after which the acceleration of a new track tells something, s.
+const NEW_TRACK: f64 = 0.3;
+/// Share of a brake that gets harder which the comfort forecast adds.
+const DEEPENING_GAIN: f64 = 3.;
 /// Time from a full brake request to its effect, as if the car did nothing until then, s.
 const BRAKE_LAG: f64 = 0.8;
 const MAX_SAMPLE_GAP_NS: u64 = 500_000_000;
@@ -61,9 +74,13 @@ pub(super) struct AccelForecast {
     /// Time the same radar track has been followed, s.
     age: f64,
     trend: f64,
+    slow_trend: f64,
     /// 0 to 1: the lead is on its way to hard braking. It leads the measured value by the trend, as
     /// 0.1 s is worth 2 m at highway speed. A new track, such as a cut-in, starts at 0.
     pub urgent: f64,
+    /// How fast the request may get harder, from 0 to `NO_WAIT`. Only a stop that takes nearly all
+    /// the braking there is lets it jump.
+    pub jump: f64,
 }
 
 /// Braking it takes to stop behind a lead that goes on to a stop at `accel`, m/s2. `idle` is the
@@ -102,11 +119,22 @@ impl AccelForecast {
             let dt = elapsed as f64 * 1e-9;
             self.trend + dt / (TREND_FILTER + dt) * (raw - self.trend)
         });
-        let heading = raw + (raw - self.trend);
-        self.urgent = smoothstep(self.age - 1.)
-            * smoothstep((URGENT_ACCEL[0] - heading) / URGENT_ACCEL[1])
+        self.slow_trend = elapsed.map_or(raw, |elapsed| {
+            let dt = elapsed as f64 * 1e-9;
+            self.slow_trend + dt / (SLOW_TREND_FILTER + dt) * (self.trend - self.slow_trend)
+        });
+        let ahead = raw - self.trend;
+        let heading = raw + ahead * if ahead < 0. { HEADING_GAIN } else { 1. };
+        let need = stopping_need(lead, heading, speed, idle, stop);
+        self.urgent = smoothstep(self.age / NEW_TRACK)
+            * smoothstep(URGENT_ACCEL - heading)
             * (1. - far(spare))
-            * smoothstep(stopping_need(lead, heading, speed, idle, stop) - URGENT_NEED);
+            * smoothstep(need - URGENT_NEED);
+        let closing = (speed - lead.v_lead).max(0.);
+        let room = lead.d_rel - stop - BRAKE_LAG * idle * closing;
+        // A lead that needs it even if it kept its speed leaves nothing to wait for.
+        self.jump = smoothstep(need - JUMP_NEED)
+            .max(NO_WAIT * smoothstep(closing.powi(2) / (2. * room.max(0.1)) - JUMP_NEED));
         self.track = Some((lead.radar_track_id, stamp));
         let hard = smoothstep((-raw - 1.) / 0.5);
         // Stops and launches need every bit of evidence there is.
@@ -121,7 +149,11 @@ impl AccelForecast {
         } else {
             (self.value - ACCEL_BAND).max(0.)
         };
-        direct * raw + (1. - direct) * calm
+        // Go along with a brake that gets harder, or the car has to catch up at the end. The two
+        // filters keep noise out, which would lengthen the gap behind a steady lead.
+        let deepening =
+            (self.trend - self.slow_trend).min(0.) * smoothstep((-self.trend - 0.2) / 0.6);
+        direct * raw + (1. - direct) * calm + DEEPENING_GAIN * deepening
     }
 }
 
@@ -353,7 +385,7 @@ pub(super) struct Boundary {
 impl Boundary {
     pub fn new(stop: f64) -> Self {
         Self {
-            delay: 0.3,
+            delay: 0.35,
             decel: 4.,
             margin: stop,
         }
@@ -496,7 +528,8 @@ mod tests {
             let wobble = if tick % 2 == 0 { 0.2 } else { -0.2 };
             assert!(run(wobble, tick, 1.).abs() < 0.01);
         }
-        assert_eq!(run(-2., 100, 1.), -2.);
+        // A sudden one counts for a little more.
+        assert!((-2.5..=-2.).contains(&run(-2., 100, 1.)));
         // A steady mild brake is taken in full, or the car would have to catch up.
         for tick in 101..150 {
             run(-0.5, tick, 1.);
@@ -591,18 +624,60 @@ mod tests {
         // A brake that deepens slowly is left to the normal plan.
         for step in 0..14 {
             assert!(run(&mut other, -0.12 * f64::from(step), 0.7) < 0.1);
+            assert_eq!(other.jump, 0.);
         }
         let mut far_away = followed;
         // One that deepens fast is seen before the lead itself has reached -2 m/s2.
         run(&mut followed, -1.1, 0.7);
         assert!(run(&mut followed, -1.9, 0.7) > 0.5);
+        assert!(followed.jump > 0.5);
         assert!(stopping_need(&lead(60., 20., -4.), -4., 21., 1., STOP) < URGENT_NEED);
         run(&mut far_away, -1.1, 4.);
         assert_eq!(run(&mut far_away, -1.9, 4.), 0.);
         // A car that has just cut in.
         let mut new = AccelForecast::default();
-        run(&mut new, 0., 0.7);
         assert_eq!(run(&mut new, -4., 0.7), 0.);
+        // It is believed after a few samples.
+        for _ in 0..6 {
+            run(&mut new, -4., 0.7);
+        }
+        assert!(new.urgent > 0.9);
+    }
+
+    #[test]
+    fn a_standing_car_that_appears_close_may_make_the_request_jump() {
+        let jump = |distance: f64, speed: f64| {
+            let mut filter = AccelForecast::default();
+            filter.update(&lead(distance, speed, 0.), 1, 1., [20., 1., STOP]);
+            filter.jump
+        };
+        assert_eq!(jump(50., 0.), NO_WAIT);
+        // A car that cuts in and only drives slower does not.
+        assert_eq!(jump(40., 10.), 0.);
+    }
+
+    #[test]
+    fn a_deepening_brake_is_followed_but_noise_is_not() {
+        let run = |filter: &mut AccelForecast, accel: f64| {
+            let stamp = filter.track.map_or(0, |(_, last)| last) + 50_000_000;
+            filter.update(&lead(20., 12., accel), stamp, 0.7, CAR)
+        };
+        let mut deepening = AccelForecast::default();
+        let mut last = 0.;
+        for step in 0..40 {
+            last = run(&mut deepening, -0.05 * f64::from(step));
+        }
+        // 1 m/s3 is 0.3 m/s2 between the two filters.
+        assert!((last + 1.95 + 0.3 * DEEPENING_GAIN).abs() < 0.05, "{last}");
+        for _ in 0..60 {
+            last = run(&mut deepening, -1.95);
+        }
+        assert!((last + 1.95).abs() < 0.01);
+        let mut noisy = AccelForecast::default();
+        for step in 0..200 {
+            let accel = [0.3, -0.3, 0.1, -0.2][step % 4];
+            assert!(run(&mut noisy, accel).abs() < 0.05);
+        }
     }
 
     #[test]

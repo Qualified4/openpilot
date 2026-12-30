@@ -441,7 +441,7 @@ fn one_bump_is_announced_once() {
 #[test]
 fn a_hit_before_the_bump_is_in_reach_is_no_part_of_the_impact() {
     // Each car comes within reach between the two hits: by distance, by a new bump, by speed.
-    let mut distance = Drive::new(15.4);
+    let mut distance = Drive::new(35.4);
     let mut bump = Drive::new(0.);
     let mut speed = Drive::new(12.);
     speed.car.v_ego = 1.9;
@@ -565,4 +565,45 @@ fn a_pedal_over_a_curve_or_a_camera_keeps_independent_limits_after_release() {
     lifted.run(&[FLAT]);
     lifted.car.gas_pressed = false;
     assert_eq!(speeds(&lifted.run(&[FLAT])), [(80., "gas")]);
+}
+
+/// Hits the bump while the navigation still shows `distance`.
+fn hit_at(distance: f64) -> (Drive, Vec<Decision>) {
+    let mut drive = Drive::new(distance);
+    let over = drive.run(&[FRONT, FRONT, FLAT, FLAT, FLAT, REAR, REAR]);
+    (drive, over)
+}
+
+#[test]
+fn an_impact_far_from_the_announced_place_only_releases_the_brake() {
+    // Route 4fc: the wheels hit with 26 to 33 m left on the navigation.
+    for distance in [26.4, 32.5, 32.7] {
+        let (mut drive, over) = hit_at(distance);
+        assert!(over[0].bump_released.is_none());
+        assert!(over[1..].iter().all(|d| d.bump_released == Some(1)));
+        // Never below the present 36 km/h, and the rear wheels do not end it.
+        assert_eq!(speeds(&over[1..]), [(36., "hda_bump"); 6]);
+        // The distance does.
+        let rest = drive.run(&[FLAT; 80]);
+        assert_eq!(rest[0].source, "hda_bump");
+        assert_eq!(rest[79].source, "road");
+    }
+    assert_eq!(hit_at(18.).1[6].source, "road");
+}
+
+#[test]
+fn the_real_bump_after_a_far_impact_is_a_new_crossing() {
+    // Route 4fc, 15:29: a junction edge with 33.5 m left, then the bump itself with 6.6 m.
+    let (mut drive, _) = hit_at(33.5);
+    drive.run(&[FLAT; 40]);
+    drive.odometer = drive.bump - 6.6;
+    let over = drive.run(&[FRONT, FRONT, FLAT, FLAT, FLAT, REAR, REAR]);
+    assert_eq!(over[1].bump_released, Some(2));
+    assert_eq!(over[6].source, "road");
+}
+
+#[test]
+fn an_impact_out_of_reach_is_ignored() {
+    let (_, over) = hit_at(59.6);
+    assert!(over.iter().all(|d| d.bump_released.is_none()));
 }

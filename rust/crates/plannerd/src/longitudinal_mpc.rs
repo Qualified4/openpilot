@@ -67,6 +67,8 @@ pub struct LongitudinalMpc {
     pub two_layer: bool,
     /// 0 to 1: a followed lead starts to brake hard. Zero without `two_layer`.
     pub(crate) urgent: f64,
+    /// How fast the request may get harder, 0 for the usual rate. Zero without `two_layer`.
+    pub(crate) jump: f64,
     pub diagnostics: Diagnostics,
     /// Lines for the log. The caller takes them after each update.
     pub notes: Vec<String>,
@@ -140,6 +142,7 @@ impl LongitudinalMpc {
             mode,
             two_layer: false,
             urgent: 0.,
+            jump: 0.,
             diagnostics: Diagnostics::default(),
             notes: Vec::new(),
             accel_forecasts: Default::default(),

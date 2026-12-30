@@ -285,7 +285,7 @@ At 36 km/h (10 m/s), 1 second aims to reach target about 10 m before the bump; 3
 
 The speed-bump limit is released when remaining distance is at or below this setting. The stored and displayed unit is cm, so the default `200` releases the limit 2 m before the received bump position. `0` preserves the former behavior through the received point.
 
-A stock-navigation bump (`hda_bump`) can end earlier on wheel impacts (Rust runtime). Within 15 m of the reported position, the front wheels' impact releases only the braking caused by the bump, and the rear wheels' impact then ends that bump's deceleration whatever distance is left. Braking for a lead car, curve, camera, or anything else is kept. If a gentle bump causes no detectable impact, the distance in this setting still ends it.
+A stock-navigation bump (`hda_bump`) can end earlier on wheel impacts (Rust runtime). Within 20 m of the reported position, the front wheels' impact releases only the braking caused by the bump, and the rear wheels' impact then ends that bump's deceleration whatever distance is left. An impact with 20–35 m left only releases the braking: the speed limit stays until the distance runs out or another impact comes within 20 m. Braking for a lead car, curve, camera, or anything else is kept. If a gentle bump causes no detectable impact, the distance in this setting still ends it.
 
 This does not move the bump or change its approach curve. Normal longitudinal control restores speed after the bump limit is removed, and the countdown may continue to the received position. Raise the value in 10–50 cm steps when a mapped bump lies behind the physical bump and recovery starts late. Lower it if the vehicle begins accelerating before the actual bump.
 

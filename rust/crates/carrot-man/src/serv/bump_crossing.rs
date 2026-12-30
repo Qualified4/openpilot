@@ -2,12 +2,16 @@
 //!
 //! The navigation distance runs out up to 12 m after the wheels reach the bump, so the wheels decide:
 //! the front wheels' impact releases the brake, the rear wheels' impact ends the deceleration.
+//! After a long announcement the distance can still show 33 m on the bump. An impact that far out
+//! may be another bump, so it only releases the brake.
 //! Without an impact nothing changes and the distance still ends it.
 //! Thresholds come from the owner's routes 4b6 and 4bb (`livePose`, 20 Hz).
 use serde::Deserialize;
 
-/// The bump must be this close before an impact counts.
-const NEAR_M: f64 = 15.;
+/// Within this distance an impact is the bump's own: the rear wheels end the deceleration.
+const NEAR_M: f64 = 20.;
+/// The distance can run out this late. An impact this far out only releases the brake.
+const REACH_M: f64 = 35.;
 const MIN_SPEED: f64 = 2.;
 const ACC_Z: f64 = 1.3;
 const GYRO_Y: f64 = 0.08;
@@ -80,6 +84,8 @@ enum Phase {
         hold_kph: f64,
         /// Cleared once something else sets the speed, so that the release is not announced twice.
         announce: bool,
+        /// The impact was beyond `NEAR_M`: the rear wheels do not end this bump.
+        far: bool,
     },
     Over,
 }
@@ -139,7 +145,7 @@ impl BumpCrossing {
             return Limit::Full;
         };
         self.target = bump;
-        if distance <= NEAR_M && s.v_ego > MIN_SPEED {
+        if distance <= REACH_M && s.v_ego > MIN_SPEED {
             if self.armed_ns.is_none() {
                 // A hit from before, on another bump or on none, is no half of this impact.
                 self.pause();
@@ -149,7 +155,7 @@ impl BumpCrossing {
             self.armed_ns = None;
         }
         if let Some(pose) = self.hit(s) {
-            self.impact(s, pose);
+            self.impact(s, distance, pose);
         }
         match &mut self.phase {
             Phase::Approaching => Limit::Full,
@@ -179,9 +185,11 @@ impl BumpCrossing {
         announce.then_some(self.crossing)
     }
 
-    fn impact(&mut self, s: &Sample, pose: PoseSample) {
+    fn impact(&mut self, s: &Sample, distance: f64, pose: PoseSample) {
+        let near = distance <= NEAR_M;
         match self.phase {
-            Phase::Approaching => {
+            Phase::FrontOver { far: true, .. } if !near => return,
+            Phase::Approaching | Phase::FrontOver { far: true, .. } => {
                 self.crossing = self.crossing.wrapping_add(1);
                 self.phase = Phase::FrontOver {
                     at_ns: pose.mono_ns,
@@ -189,6 +197,7 @@ impl BumpCrossing {
                     impact: Some(pose.gyro_y > 0.),
                     hold_kph: 0.,
                     announce: true,
+                    far: !near,
                 };
             }
             Phase::FrontOver {
@@ -230,7 +239,7 @@ impl BumpCrossing {
         }
         // Until the front wheels hit, what is left of the last bump does not count either.
         let settled = match self.phase {
-            Phase::Approaching => self.settled_ns,
+            Phase::Approaching | Phase::FrontOver { far: true, .. } => self.settled_ns,
             _ => 0,
         };
         let hit = pose.hits()
