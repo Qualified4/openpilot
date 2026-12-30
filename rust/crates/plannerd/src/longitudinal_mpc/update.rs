@@ -578,6 +578,8 @@ impl LongitudinalMpc {
             self.notes.push(note);
         }
         let mut goals = [None; 3];
+        // Without a lead the boundary is far out of reach.
+        let mut nearest = [1e4_f64; 13];
         for (index, lead) in leads.into_iter().enumerate() {
             if !lead.status {
                 self.accel_forecasts[index] = Default::default();
@@ -586,7 +588,11 @@ impl LongitudinalMpc {
             let room = boundary.obstacle(follow.physical[index][0]) - boundary.distance(speed);
             let spare = room / speed.max(1.);
             let accel = self.accel_forecasts[index].update(lead, input.sample_ns, spare);
-            let mut path = reference::forecast(lead, accel, speed, stop);
+            let mut path = reference::forecast(lead, accel, speed, stop, spare);
+            let edge = reference::boundary_path(lead, speed, stop, room, spare);
+            for (node, row) in edge.into_iter().enumerate() {
+                nearest[node] = nearest[node].min(boundary.obstacle(row));
+            }
             if index == 0 {
                 // Room granted for a lane change or for a lead that leaves the lane.
                 for (node, row) in path.iter_mut().enumerate() {
@@ -632,7 +638,7 @@ impl LongitudinalMpc {
         self.response_active = false;
         self.response_level = 0;
         self.set_tracking_weights()?;
-        for i in 0..13 {
+        for (i, obstacle) in nearest.into_iter().enumerate() {
             self.reference[i] = [0., path.x[i], path.v[i], 0., 0., 0.];
             let row = &self.reference[i];
             self.solver.set(
@@ -640,11 +646,6 @@ impl LongitudinalMpc {
                 Field::Reference,
                 if i < 12 { &row[..] } else { &row[..5] },
             )?;
-            // Without a lead the boundary is far out of reach.
-            let obstacle = (0..2)
-                .filter(|index| leads[*index].status)
-                .map(|index| boundary.obstacle(follow.physical[index][i]))
-                .fold(1e4, f64::min);
             self.parameters[i][2..].copy_from_slice(&[
                 obstacle,
                 self.previous_acceleration[i],

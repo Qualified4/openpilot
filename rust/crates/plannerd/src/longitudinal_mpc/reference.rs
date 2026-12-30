@@ -14,10 +14,20 @@ const COMFORT_BRAKE: f64 = 1.;
 const MAX_BRAKE: f64 = 4.;
 /// Time in which a distance that is already missing is regained, s.
 const REGAIN_TIME: f64 = 6.;
-const ACCEL_FILTER: f64 = 0.4;
+const ACCEL_FILTER: f64 = 0.2;
 const ACCEL_BAND: f64 = 0.25;
+/// Lead braking is taken in full from here, and in part below. A dead band would hide half of a
+/// steady -0.5 m/s2 and make the car catch up later.
+const BRAKE_DOUBT: f64 = 0.4;
 /// Upper limit on `aLeadTau` for a braking lead.
 const BRAKE_TAU: f64 = 0.2;
+/// Lower limit on `aLeadTau` for a braking lead with time to spare. radarState sets zero for hard
+/// braking, which says that a pulse 70 m ahead goes on until the lead stands.
+const FAR_BRAKE_TAU: f64 = 0.4;
+/// Time gap above the boundary at which the lower limit starts and at which it is in full, s.
+const FAR_SPARE: [f64; 2] = [1.5, 3.];
+/// Room missing to the boundary behind a lead that does not brake hard comes back this fast, s.
+const BOUNDARY_REGAIN: f64 = 1.2;
 const MAX_SAMPLE_GAP_NS: u64 = 500_000_000;
 
 /// Time in which a small error to a goal moving at `speed` is closed, s.
@@ -64,22 +74,34 @@ impl AccelForecast {
         if direct >= 1. {
             self.value = raw;
         }
-        let band = if self.value < 0. {
-            ACCEL_BAND * smoothstep(spare / 0.5)
+        let calm = if self.value < 0. {
+            let doubt = (BRAKE_DOUBT * smoothstep(spare / 0.5)).max(1e-3);
+            self.value * smoothstep(-self.value / doubt)
         } else {
-            ACCEL_BAND
+            (self.value - ACCEL_BAND).max(0.)
         };
-        let calm = self.value.signum() * (self.value.abs() - band).max(0.);
         direct * raw + (1. - direct) * calm
     }
 }
 
+/// `tau`, raised for a lead that is far away: its braking counts, but not all the way to a stop.
+fn far_tau(tau: f64, spare: f64) -> f64 {
+    let far = smoothstep((spare - FAR_SPARE[0]) / (FAR_SPARE[1] - FAR_SPARE[0]));
+    tau + far * (FAR_BRAKE_TAU - tau).max(0.)
+}
+
 /// The lead path for comfort, with the filtered acceleration.
-pub(super) fn forecast(lead: &Lead, accel: f64, speed: f64, stop: f64) -> [[f64; 2]; 13] {
+pub(super) fn forecast(
+    lead: &Lead,
+    accel: f64,
+    speed: f64,
+    stop: f64,
+    spare: f64,
+) -> [[f64; 2]; 13] {
     // radarState lets a mild brake fade within a second. The filter has already seen it last, and
     // a forecast that keeps ending it makes the car catch up with one hard brake later.
     let a_lead_tau = if accel < 0. {
-        lead.a_lead_tau.min(BRAKE_TAU)
+        far_tau(lead.a_lead_tau.min(BRAKE_TAU), spare)
     } else {
         lead.a_lead_tau
     };
@@ -89,6 +111,33 @@ pub(super) fn forecast(lead: &Lead, accel: f64, speed: f64, stop: f64) -> [[f64;
         ..*lead
     };
     trajectory::lead(&lead, speed, stop).2
+}
+
+/// The lead path for the boundary. Distance, speed and acceleration are the radar's own.
+/// `room` is the distance left to the boundary now, m, and `spare` the same as time, s.
+pub(super) fn boundary_path(
+    lead: &Lead,
+    speed: f64,
+    stop: f64,
+    room: f64,
+    spare: f64,
+) -> [[f64; 2]; 13] {
+    let mut radar = *lead;
+    if lead.a_lead_k < 0. {
+        radar.a_lead_tau = far_tau(lead.a_lead_tau, spare);
+    }
+    let mut path = trajectory::lead(&radar, speed, stop).0;
+    // A car that cuts in puts the boundary behind us at once. Only a lead that brakes hard, or is
+    // about to stand, is worth full braking to get the whole margin back.
+    let missing = (-room).max(0.)
+        * (1. - smoothstep(-lead.a_lead_k - 1.5))
+        * smoothstep((lead.v_lead - 2.) / 4.);
+    if missing > 0. {
+        for (row, time) in path.iter_mut().zip(TIMES) {
+            row[0] += missing * (-time / BOUNDARY_REGAIN).exp();
+        }
+    }
+    path
 }
 
 /// Matched-speed distance to a lead moving at `speed`. The car's own speed is not an input.
@@ -302,7 +351,7 @@ mod tests {
     }
 
     fn goal(distance: f64, speed: f64, accel: f64, ego: f64) -> Goal {
-        let path = forecast(&lead(distance, speed, accel), accel, ego, STOP);
+        let path = forecast(&lead(distance, speed, accel), accel, ego, STOP, 1.);
         Goal::lead(&path, STOP, |u| steady_gap(setting(4.25), u, STOP))
     }
 
@@ -379,13 +428,20 @@ mod tests {
         let mut run = |accel, tick: u64, spare| {
             filter.update(&lead(20., 15., accel), tick * 50_000_000, spare)
         };
-        for tick in 1..100 {
+        // The first sample of a track is taken as it is.
+        run(0., 1, 1.);
+        for tick in 2..100 {
             let wobble = if tick % 2 == 0 { 0.2 } else { -0.2 };
-            assert_eq!(run(wobble, tick, 1.), 0.);
+            assert!(run(wobble, tick, 1.).abs() < 0.01);
         }
         assert_eq!(run(-2., 100, 1.), -2.);
+        // A steady mild brake is taken in full, or the car would have to catch up.
+        for tick in 101..150 {
+            run(-0.5, tick, 1.);
+        }
+        assert!((run(-0.5, 150, 1.) + 0.5).abs() < 1e-3);
         // With no spare room even a mild brake counts in full once the filter has settled.
-        for tick in 101..200 {
+        for tick in 151..200 {
             run(-0.2, tick, 0.);
         }
         assert!((run(-0.2, 200, 0.) + 0.2).abs() < 1e-3);
@@ -401,6 +457,55 @@ mod tests {
         assert!((seen + 0.8).abs() < 1e-9);
         assert_eq!(filter.update(&lead(6., 1.5, -0.4), 150_000_000, 1.), -0.4);
         assert_eq!(filter.update(&lead(6., 1.5, 0.3), 200_000_000, 1.), 0.3);
+    }
+
+    #[test]
+    fn far_braking_counts_but_does_not_last_to_a_stop() {
+        // Hard braking 70 m ahead, as radarState reports it.
+        let mut pulse = lead(70., 12., -2.);
+        pulse.a_lead_tau = 0.;
+        let final_speed = |spare| {
+            [
+                forecast(&pulse, -2., 13., STOP, spare)[12][1],
+                boundary_path(&pulse, 13., STOP, 13. * spare, spare)[12][1],
+            ]
+        };
+        // Close to the boundary the lead is still expected to stop.
+        assert!(final_speed(1.).iter().all(|speed| *speed < 1.));
+        assert!(final_speed(4.)
+            .iter()
+            .all(|speed| (6. ..10.).contains(speed)));
+        // What the radar says about now is never touched.
+        assert_eq!(boundary_path(&pulse, 13., STOP, 52., 4.)[0], [70., 12.]);
+        // A lead that speeds up is left alone.
+        pulse.a_lead_k = 1.;
+        assert_eq!(
+            boundary_path(&pulse, 13., STOP, 52., 4.),
+            boundary_path(&pulse, 13., STOP, 13., 1.)
+        );
+    }
+
+    #[test]
+    fn a_cut_in_gets_the_margin_back_over_time_but_a_braking_lead_does_not() {
+        let boundary = Boundary::new(STOP);
+        let short = |accel, speed, node: usize| {
+            let lead = lead(16., speed, accel);
+            let room = boundary.obstacle([16., speed]) - boundary.distance(15.);
+            assert!(room < 0.);
+            let path = boundary_path(&lead, 15., STOP, room, room / 15.);
+            let raw = trajectory::lead(&lead, 15., STOP).0;
+            (path[node][0] - raw[node][0]) / -room
+        };
+        assert!((short(0., 10., 0) - 1.).abs() < 1e-9);
+        assert!((0. ..0.1).contains(&short(0., 10., 7)));
+        assert_eq!(short(-3., 10., 0), 0.);
+        assert_eq!(short(0., 1.5, 0), 0.);
+        // With room left nothing is added.
+        let clear = lead(60., 10., 0.);
+        assert_eq!(
+            boundary_path(&clear, 15., STOP, 40., 2.7),
+            trajectory::lead(&clear, 15., STOP).0
+        );
     }
 
     #[test]

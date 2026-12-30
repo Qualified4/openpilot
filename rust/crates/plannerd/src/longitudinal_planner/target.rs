@@ -48,7 +48,11 @@ impl LongitudinalPlanner {
             && !tesla_active;
         let request = preview::request(PreviewInput {
             // The reference path already looks ahead.
-            lead_status: preview_enabled && !self.mpc.two_layer && lead.status && lead.radar && lead.radar_track_id >= 0,
+            lead_status: preview_enabled
+                && !self.mpc.two_layer
+                && lead.status
+                && lead.radar
+                && lead.radar_track_id >= 0,
             lead_acceleration: lead.a_lead_k,
             ego_acceleration: car.a_ego,
         });
