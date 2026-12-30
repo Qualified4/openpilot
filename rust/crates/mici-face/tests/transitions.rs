@@ -430,3 +430,25 @@ fn light_joins_the_driving_face_and_yields_to_warnings() {
     d.run(20);
     assert_eq!(d.player.rig.prop(p::I_LIGHT), 0.);
 }
+
+#[test]
+fn stopped_red_cannot_survive_a_gear_or_control_change() {
+    for (gear, long_active) in [
+        (Gear::Park, true),
+        (Gear::Neutral, true),
+        (Gear::Reverse, true),
+        (Gear::Drive, false),
+    ] {
+        let mut d = Drive::new(true);
+        d.s.standstill = true;
+        d.s.v_ego = 0.;
+        d.s.traffic = 1;
+        assert_eq!(d.run(20).scene, Scene::TrafficLight);
+        d.s.gear = gear;
+        d.s.long_active = long_active;
+        d.s.traffic = 0;
+        assert_ne!(d.run(1).scene, Scene::TrafficLight);
+        d.s.traffic = 1;
+        assert_ne!(d.run(1).scene, Scene::TrafficLight);
+    }
+}

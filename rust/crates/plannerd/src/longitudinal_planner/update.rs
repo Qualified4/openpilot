@@ -238,7 +238,26 @@ impl LongitudinalPlanner {
             },
             mono_clock,
         )?;
-        self.targets(input, reset)?;
+        let departing = (car.standstill || !self.should_stop)
+            && self.vehicle.safety_distance
+            && lead_tuning_enabled
+            && input.safety_sample_ns != 0
+            && !input.emergency
+            && !self.fcw
+            && !input.carrot.radar.lead_two.status
+            && self.track_frames[0] >= 3
+            && cutin.is_none()
+            && carrot.stop_distance >= 1000.
+            && carrot.cruise_speed > 0.5
+            && self.mpc.mode == PlannerMode::Acc
+            && !self.tesla_blended
+            && standstill_planning::departing_lead(
+                &input.carrot.radar.lead_one,
+                carrot.config.stop_distance,
+                speed,
+                input.pitch_rad,
+            );
+        self.targets(input, reset, departing)?;
         self.update_coasting(
             input,
             carrot,

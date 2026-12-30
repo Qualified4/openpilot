@@ -1970,7 +1970,10 @@ impl Director {
             self.motion.stopped_since = None;
         }
         // Bridge missing observations only. Never carry green or delay a colour change.
-        if continuous && signals.standstill && s.traffic == 0 && p.traffic == 1 {
+        if !s.traffic_allowed(s.traffic) {
+            s.traffic = 0;
+            self.red.set(false);
+        } else if continuous && signals.standstill && s.traffic == 0 && p.traffic == 1 {
             if self.red.step(now, false, 0.0, LEAD_FALL) {
                 s.traffic = 1;
             }

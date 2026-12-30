@@ -39,20 +39,14 @@ pub enum LightStop {
 
 impl LightStop {
     /// `Signals::traffic` for one fresh plan: 1 while the planner stops for a light, 2 once it reads go.
-    fn step(
-        &mut self,
-        plan: longitudinal_plan::Reader<'_>,
-        now: f64,
-        standstill: bool,
-        soft: bool,
-    ) -> u8 {
+    fn step(&mut self, plan: longitudinal_plan::Reader<'_>, now: f64, standstill: bool) -> u8 {
         // publication/longitudinal.rs: xState 2 E2eCruise, 3 E2eStop, 5 E2eStopped; trafficState 1 red, 2 green.
         let (state, light) = (plan.get_x_state(), plan.get_traffic_state());
         let stopping = matches!(state, 3 | 5);
         *self = match *self {
             // Soft hold and a stop distance set by hand report the same states without a light. trafficState
             // alone is the model's stop guess and is also red behind a stopped car.
-            _ if stopping && light == 1 && !soft => Self::Red,
+            _ if stopping && light == 1 => Self::Red,
             Self::Red if light == 2 && (stopping || state == 2) => Self::Green { since: now },
             Self::Red if stopping => Self::Red,
             Self::Green { since }
@@ -94,7 +88,10 @@ pub fn read(ui: &UiState, sm: &State, light: &mut LightStop, now: f64) -> Signal
     let _ = radar(&mut s, sm);
     let _ = passing(&mut s, sm);
     let _ = live_tracks(&mut s, sm);
-    let _ = plan(&mut s, sm, light, now);
+    if plan(&mut s, sm, light, now).is_err() {
+        *light = LightStop::Off;
+        s.traffic_blocked = true;
+    }
     let _ = model(&mut s, sm);
     let _ = monitoring(&mut s, sm);
     let _ = driver_gaze(&mut s, sm);
@@ -384,16 +381,26 @@ fn plan(s: &mut Signals, sm: &State, light: &mut LightStop, now: f64) -> Read {
             }
         }
     }
-    let fresh = sm
-        .topic("longitudinalPlan")
-        .ok()
-        .filter(|topic| topic.seen && topic.valid && topic.alive);
-    if let Some(topic) = fresh.filter(|_| s.car_fresh && !plan.get_signal_detection_suspended()) {
-        let soft = messages::car_state(sm)?.get_soft_hold_active() > 0;
-        s.traffic = light.step(plan, topic.receive_time, s.standstill, soft);
-    } else {
-        *light = LightStop::Off;
+    let fresh = |name| sm.topic(name).is_ok_and(|t| t.seen && t.valid && t.alive);
+    s.traffic_blocked = !s.car_fresh
+        || !fresh("longitudinalPlan")
+        || !fresh("carControl")
+        || !fresh("selfdriveState")
+        || plan.get_signal_detection_suspended()
+        || messages::car_state(sm)?.get_soft_hold_active() > 0;
+    if !s.traffic_blocked && s.gear == Gear::Drive {
+        // A real red may turn green on the same frame the pedal drops longActive.
+        let color = light.step(
+            plan,
+            sm.topic("longitudinalPlan")?.receive_time,
+            s.standstill,
+        );
+        if s.traffic_allowed(color) {
+            s.traffic = color;
+            return Ok(());
+        }
     }
+    *light = LightStop::Off;
     Ok(())
 }
 

@@ -392,6 +392,10 @@ fn planner_light_stop_reaches_the_traffic_light_icon() {
         valid: bool,
         suspended: bool,
         soft: i16,
+        gear: GearShifter,
+        long: bool,
+        enabled: bool,
+        control_valid: bool,
     }
     const RED: Frame = Frame {
         x: 5,
@@ -400,6 +404,10 @@ fn planner_light_stop_reaches_the_traffic_light_icon() {
         valid: true,
         suspended: false,
         soft: 0,
+        gear: GearShifter::Drive,
+        long: true,
+        enabled: true,
+        control_valid: true,
     };
 
     let drive = |frames: &[(Frame, u32)]| -> Vec<(u8, Scene)> {
@@ -414,12 +422,23 @@ fn planner_light_stop_reaches_the_traffic_light_icon() {
                 now += super::DT;
                 let mut batch: Vec<_> = engaged()
                     .into_iter()
-                    .filter(|(name, _)| *name != "carState")
+                    .filter(|(name, _)| {
+                        !matches!(*name, "carState" | "carControl" | "selfdriveState")
+                    })
                     .map(|(_, bytes)| bytes)
                     .collect();
+                batch.push(message(f.control_valid, |e| {
+                    let mut cc = e.init_car_control();
+                    cc.set_enabled(f.enabled);
+                    cc.set_lat_active(f.enabled);
+                    cc.set_long_active(f.long);
+                }));
+                batch.push(message(true, |e| {
+                    e.init_selfdrive_state().set_enabled(f.enabled)
+                }));
                 batch.push(message(true, |e| {
                     let mut car = e.init_car_state();
-                    car.set_gear_shifter(GearShifter::Drive);
+                    car.set_gear_shifter(f.gear);
                     car.set_can_valid(true);
                     car.set_v_ego(f.v);
                     car.set_standstill(f.v == 0.);
@@ -446,6 +465,56 @@ fn planner_light_stop_reaches_the_traffic_light_icon() {
     let last = |frames: &[(Frame, u32)]| drive(frames).last().unwrap().0;
 
     const GREEN: Frame = Frame { x: 2, tl: 2, ..RED };
+
+    for blocked in [
+        Frame {
+            gear: GearShifter::Park,
+            ..RED
+        },
+        Frame {
+            gear: GearShifter::Neutral,
+            ..RED
+        },
+        Frame {
+            gear: GearShifter::Reverse,
+            ..RED
+        },
+        Frame {
+            enabled: false,
+            long: false,
+            ..RED
+        },
+        Frame { long: false, ..RED },
+        Frame {
+            control_valid: false,
+            ..RED
+        },
+        Frame {
+            suspended: true,
+            ..RED
+        },
+        Frame { soft: 1, ..RED },
+    ] {
+        let seen = drive(&[(RED, 20), (blocked, 1), (GREEN, 1)]);
+        assert_eq!(seen[19].0, 1);
+        assert!(seen[20..]
+            .iter()
+            .all(|&(lit, scene)| lit == 0 && scene != Scene::TrafficLight));
+    }
+    assert_eq!(
+        last(&[
+            (RED, 20),
+            (
+                Frame {
+                    long: false,
+                    ..GREEN
+                },
+                1
+            )
+        ]),
+        2
+    );
+    assert_eq!(last(&[(Frame { long: false, ..RED }, 20), (GREEN, 1)]), 0);
 
     // cruise, braking for the light, stop, a one-frame gap in the model's reading, green, departure
     let seen = drive(&[

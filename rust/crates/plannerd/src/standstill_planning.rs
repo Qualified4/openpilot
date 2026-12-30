@@ -1,5 +1,19 @@
 use crate::lead::Lead;
 
+/// Only relax the plan-speed threshold after the stationary-track filter has
+/// observed separation. Relative speed alone can also come from rolling back.
+pub(crate) fn departing_lead(lead: &Lead, stop: f64, ego: f64, pitch: f64) -> bool {
+    lead.valid_for_tuning()
+        && lead.radar
+        && lead.radar_track_id >= 0
+        && lead.d_rel > stop.max(0.5)
+        && lead.v_lead > 0.3
+        && lead.v_rel > 0.3
+        && lead.a_lead_k > 0.
+        && (0. ..0.1).contains(&ego)
+        && pitch.abs() < 0.05
+}
+
 fn smoothstep(u: f64) -> f64 {
     let t = u.clamp(0., 1.);
     t * t * (3. - 2. * t)
@@ -97,6 +111,40 @@ pub(crate) fn stopping_queue_settle_cap(
 #[cfg(test)]
 mod tests {
     use super::low_speed_lead_creep_suppress;
+
+    #[test]
+    fn early_departure_requires_clearance_and_forward_motion() {
+        use crate::lead::Lead;
+        let lead = Lead {
+            status: true,
+            radar: true,
+            radar_track_id: 7,
+            d_rel: 5.,
+            v_rel: 0.4,
+            v_lead: 0.4,
+            a_lead_k: 0.2,
+            ..Lead::default()
+        };
+        let allowed = |l: Lead, v, pitch| super::departing_lead(&l, 3.5, v, pitch);
+        assert!(allowed(lead, 0., 0.));
+        assert!(!allowed(lead, -0.1, 0.));
+        assert!(!allowed(lead, 0., 0.06));
+        for blocked in [
+            Lead { d_rel: 0.5, ..lead },
+            Lead { v_lead: 0., ..lead },
+            Lead { v_rel: 0., ..lead },
+            Lead {
+                a_lead_k: -0.1,
+                ..lead
+            },
+            Lead {
+                radar: false,
+                ..lead
+            },
+        ] {
+            assert!(!allowed(blocked, 0., 0.));
+        }
+    }
 
     #[test]
     fn rolling_queue_attenuates_opening_lead_but_preserves_launch_and_braking() {

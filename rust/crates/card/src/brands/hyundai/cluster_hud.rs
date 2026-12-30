@@ -214,7 +214,15 @@ pub(super) fn hud(
                     0.
                 },
             ),
-            ("DISTANCE_SPACING", if i.enabled { 1. } else { 0. }),
+            (
+                "DISTANCE_SPACING",
+                match (hdp, i.gap) {
+                    (true, 2. | 3.) => 3.,
+                    (true, 4.) => 5.,
+                    _ if i.enabled => 1.,
+                    _ => 0.,
+                },
+            ),
             (
                 "BACKGROUND",
                 ccnc_display::traffic_background(traffic_state)

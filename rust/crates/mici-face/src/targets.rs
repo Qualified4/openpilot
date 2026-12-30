@@ -2208,11 +2208,9 @@ fn traffic_light(x: &mut T, out: &Output) {
     let speed = out.scene == Scene::Speedup;
     // Without longitudinal control the planner's stop is only a guess and slows nothing. The pedal drops
     // that control too, so green after a real stop needs the engagement only.
-    let ours = s.long_active || (s.enabled && s.traffic == 2);
     if !matches!(s.traffic, 1 | 2)
-        || !ours
+        || !s.traffic_allowed(s.traffic)
         || !(speed || out.scene == Scene::Go || (!s.standstill && out.scene.layer() == Layer::P3))
-        || s.gear != Gear::Drive
         || out.scene == Scene::Hazard
     {
         return;

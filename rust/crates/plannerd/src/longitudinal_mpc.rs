@@ -82,6 +82,7 @@ pub struct LongitudinalMpc {
     pub response_level: i32,
     response_state: LeadResponseState,
     stop_grace: stop_gap::StopGrace,
+    highway_following: bool,
     stop_gap: stop_gap::StopGapWeight,
     pub hdp_active: bool,
     pub hdp_level: u8,
@@ -147,6 +148,7 @@ impl LongitudinalMpc {
             response_level: 0,
             response_state: LeadResponseState::default(),
             stop_grace: stop_gap::StopGrace::default(),
+            highway_following: false,
             stop_gap: stop_gap::StopGapWeight::default(),
             hdp_active: false,
             hdp_level: 0,
@@ -194,6 +196,7 @@ impl LongitudinalMpc {
     pub fn reset(&mut self) -> Result<(), Error> {
         self.weight_cache = cost::WeightCache::default();
         self.stop_grace.reset();
+        self.highway_following = false;
         self.comfort_states =
             std::array::from_fn(|_| crate::braking_gap::LeadComfortState::default());
         self.solver.reset()?;

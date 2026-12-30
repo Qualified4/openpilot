@@ -232,6 +232,9 @@ pub struct Signals {
     /// The planner brakes or stands for a light (1 red) or read go within such a stop (2 green, also for
     /// a moment after the car left). Not trafficState alone: that guess is also red behind a stopped car.
     pub traffic: u8,
+    /// Invalid inputs or suspended detection must also cancel the director's red grace period.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub traffic_blocked: bool,
     pub set_kph: f32,
     pub lane_change: bool,
     pub face_detected: bool,
@@ -339,6 +342,12 @@ impl Signals {
         kph.is_finite().then_some(kph)
     }
 
+    pub fn traffic_allowed(&self, color: u8) -> bool {
+        !self.traffic_blocked
+            && self.gear == Gear::Drive
+            && (self.long_active || (color == 2 && self.enabled))
+    }
+
     /// A missing or ambiguous blinker supplies no direction.
     pub(crate) fn blinker_side(&self) -> i8 {
         i8::from(self.right_blinker) - i8::from(self.left_blinker)
@@ -420,6 +429,7 @@ impl Signals {
         lead_v: 0.0,
         fcw: false,
         traffic: 0,
+        traffic_blocked: false,
         set_kph: 0.,
         lane_change: false,
         face_detected: true,

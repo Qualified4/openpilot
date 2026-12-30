@@ -1312,7 +1312,7 @@ fn rear_catches_up_only_when_the_front_gap_requires_outward_motion() {
 }
 
 #[test]
-fn hdp_preserves_real_bars_and_lateral_interlock_on_encoded_161() {
+fn hdp_auto_spacing_keeps_fixed_first_gap_and_lateral_interlock_on_encoded_161() {
     let fields = &[
         "SETSPEED",
         "SETSPEED_HUD",
@@ -1357,7 +1357,10 @@ fn hdp_preserves_real_bars_and_lateral_interlock_on_encoded_161() {
             &[],
         );
         assert_eq!(rows[1][..6], [6., 5., 5., 5., 3., 2.]);
-        assert_eq!(rows[1][6..], [n as f64, 1.]);
+        let spacing = [1., 3., 3., 5.][n as usize - 1];
+        assert_eq!(rows[1][6..], [n as f64, spacing]);
+        assert_eq!(rows[2][6..], [n as f64, spacing]);
+        assert_eq!(rows[0][6..], [n as f64, 1.]);
         assert_eq!(rows[0], rows[3]);
         assert_eq!(rows[2][3], 0.);
     }

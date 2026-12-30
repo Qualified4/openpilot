@@ -13,6 +13,43 @@ use crate::{
 };
 use openpilot_control_policy::math::{interp, maximum, uphill_gravity};
 
+// A brief slowdown from highway speed must not spend braking distance before
+// the next acceleration. Ease recovery back in only on return to city speed.
+fn city_reentry(highway: &mut bool, speed: f64) -> f64 {
+    if speed >= 65. / 3.6 {
+        *highway = true;
+    } else if speed <= 50. / 3.6 {
+        *highway = false;
+    }
+    if *highway {
+        1. - openpilot_control_policy::math::smoothstep((speed * 3.6 - 50.) / 5.)
+    } else {
+        1.
+    }
+}
+
+fn recovery_weight(speed: f64, leads: [&crate::lead::Lead; 2], desired: [f64; 2]) -> f64 {
+    use openpilot_control_policy::math::smoothstep;
+    if !(2.5..65. / 3.6).contains(&speed) {
+        return 0.;
+    }
+    let mut weight: Option<f64> = None;
+    for (lead, base) in leads.into_iter().zip(desired) {
+        if !lead.status {
+            continue;
+        }
+        if !lead.valid_for_tuning() || !base.is_finite() || base <= 0. {
+            return 0.;
+        }
+        let far = smoothstep((lead.d_rel / base - 1.2) / 0.3);
+        let calm = 1. - smoothstep((-lead.a_lead_k - 0.2) / 0.6);
+        let steady = 1. - smoothstep((speed - lead.v_lead - 0.5) / 1.5);
+        weight = Some(weight.unwrap_or(1.).min(far * calm * steady));
+    }
+    let slow = 1. - smoothstep((speed - 13.89) / 4.17);
+    weight.unwrap_or(0.) * smoothstep((speed - 2.5) / 2.5) * slow
+}
+
 impl LongitudinalMpc {
     pub fn update(
         &mut self,
@@ -20,6 +57,7 @@ impl LongitudinalMpc {
         clock: &mut impl FnMut() -> f64,
     ) -> Result<Option<i32>, Error> {
         let speed = self.initial[1];
+        let reentry = city_reentry(&mut self.highway_following, speed);
         let acceleration = self.initial[2];
         self.status = input.radar.has_lead();
         let following = input
@@ -336,7 +374,14 @@ impl LongitudinalMpc {
         let lift = if safety_response && per_lead[lead_index].is_some() {
             let margin =
                 physical[0][lead_index] - geometry.danger(lead_index, speed, self.danger_factor);
-            weights.tune_lead(&input, lead_index, speed, acceleration, margin)
+            let lift = weights.tune_lead(&input, lead_index, speed, acceleration, margin);
+            if weights.jerk_factor > 1. {
+                let rho = reentry * recovery_weight(speed, leads, self.base_desired_distances);
+                if rho > 0. {
+                    weights.jerk_factor = 1. + (weights.jerk_factor - 1.) * (1. - rho);
+                }
+            }
+            lift
         } else {
             0.
         };
@@ -517,5 +562,66 @@ impl LongitudinalMpc {
             self.reset()?;
         }
         Ok(warning)
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::{city_reentry, recovery_weight};
+
+    #[test]
+    fn brief_highway_slowdown_does_not_restart_recovery() {
+        let mut highway = false;
+        for (kph, expected) in [
+            (56., 1.),
+            (70., 0.),
+            (56., 0.),
+            (52.5, 0.5),
+            (50., 1.),
+            (56., 1.),
+        ] {
+            assert!((city_reentry(&mut highway, kph / 3.6) - expected).abs() < 1e-9);
+        }
+    }
+    use crate::lead::Lead;
+
+    #[test]
+    fn all_active_leads_must_allow_recovery() {
+        let far = Lead {
+            status: true,
+            d_rel: 20.,
+            v_lead: 10.,
+            ..Lead::default()
+        };
+        let none = Lead::default();
+        let weight = |speed, a: &Lead, b: &Lead| recovery_weight(speed, [a, b], [10., 10.]);
+        assert_eq!(weight(10., &far, &none), 1.);
+        assert_eq!(weight(10., &none, &far), 1.);
+        assert_eq!(weight(10., &none, &none), 0.);
+        for speed in [0., 2.4, 2.5, 65. / 3.6, 22.] {
+            assert_eq!(
+                weight(
+                    speed,
+                    &Lead {
+                        v_lead: speed,
+                        ..far
+                    },
+                    &none
+                ),
+                0.
+            );
+        }
+        for blocked in [
+            Lead { d_rel: 12., ..far },
+            Lead { v_lead: 8., ..far },
+            Lead {
+                a_lead_k: -0.8,
+                ..far
+            },
+        ] {
+            assert_eq!(weight(10., &far, &blocked), 0.);
+            assert_eq!(weight(10., &blocked, &none), 0.);
+        }
+        assert!((weight(16., &Lead { v_lead: 16., ..far }, &none) - 0.5).abs() < 0.02);
     }
 }

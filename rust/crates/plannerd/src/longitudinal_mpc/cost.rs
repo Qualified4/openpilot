@@ -88,7 +88,19 @@ impl Weights {
         let departure = smoothstep((2.5 - speed) / 2.)
             * smoothstep((lead.v_lead - speed + 0.15) / 0.55)
             * smoothstep((lead.a_lead_k + 0.3) / 0.6);
-        let mut gain = 1. + 6. * departure;
+        // Keep the full creep damping until a tracked lead pulls away decisively.
+        let opening = if lead.radar
+            && input.track_frames[index] >= 3
+            && !input.predecel
+            && lead.d_rel > input.carrot.config.stop_distance
+            && lead.a_lead_k > 0.
+            && !leads[1 - index].status
+        {
+            smoothstep((lead.v_rel - 0.5) / 1.) * smoothstep(lead.a_lead_k / 0.5)
+        } else {
+            0.
+        };
+        let mut gain = 1. + (6. - 3. * opening) * departure;
         let mut lift = 0.;
         if input.gap_enabled
             && !input.predecel

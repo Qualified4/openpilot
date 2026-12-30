@@ -8,7 +8,12 @@ use crate::{
 use openpilot_control_policy::math::{interp, minimum};
 
 impl LongitudinalPlanner {
-    pub(super) fn targets(&mut self, input: &Input<'_>, reset: bool) -> Result<(), Error> {
+    pub(super) fn targets(
+        &mut self,
+        input: &Input<'_>,
+        reset: bool,
+        departing: bool,
+    ) -> Result<(), Error> {
         for (i, time) in TIMES[..17].iter().enumerate() {
             self.speed_trajectory[i] = interp(*time, &longitudinal_mpc::TIMES, &self.mpc.speed)?;
             self.accel_trajectory[i] =
@@ -66,7 +71,11 @@ impl LongitudinalPlanner {
         if self.mpc.mode == PlannerMode::Acc && !self.tesla_blended {
             self.target_acceleration = acceleration;
             self.target_speed = speed;
-            self.should_stop = should_stop;
+            self.should_stop = if should_stop && departing && acceleration > 0. {
+                self.acceleration_from_plan(action_time, 0.15)?.1
+            } else {
+                should_stop
+            };
         } else {
             self.target_acceleration =
                 minimum(acceleration, input.carrot.model.action.desired_acceleration);
