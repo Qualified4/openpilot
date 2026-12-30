@@ -63,7 +63,7 @@ pub struct LongitudinalMpc {
     weight_cache: cost::WeightCache,
     comfort_states: [crate::braking_gap::LeadComfortState; 2],
     pub mode: PlannerMode,
-    /// Separate the reference path from the tracking MPC. Off in the product.
+    /// Separate the reference path from the tracking MPC. On in the product.
     pub two_layer: bool,
     /// 0 to 1: a followed lead starts to brake hard. Zero without `two_layer`.
     pub(crate) urgent: f64,
@@ -140,7 +140,7 @@ impl LongitudinalMpc {
                 crate::braking_gap::LeadComfortState::default()
             }),
             mode,
-            two_layer: false,
+            two_layer: true,
             urgent: 0.,
             jump: 0.,
             diagnostics: Diagnostics::default(),
