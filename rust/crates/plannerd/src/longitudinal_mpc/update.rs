@@ -612,7 +612,12 @@ impl LongitudinalMpc {
                 lead,
                 input.sample_ns,
                 spare,
-                [speed, idle, stop],
+                [
+                    speed,
+                    idle,
+                    stop,
+                    steady_gap(follow.setting, lead.v_lead, stop),
+                ],
             );
             self.urgent = self.urgent.max(self.accel_forecasts[index].urgent);
             self.jump = self.jump.max(self.accel_forecasts[index].jump);
@@ -627,8 +632,10 @@ impl LongitudinalMpc {
                     row[0] += follow.obstacles.rows[node][0] - follow.raw[node][0];
                 }
             }
+            let filter = self.accel_forecasts[index];
             goals[index] = Some(Goal::lead(&path, stop, |lead_speed| {
-                let gap = steady_gap(follow.setting, lead_speed, stop);
+                let gap = steady_gap(follow.setting, lead_speed, stop)
+                    + filter.extra_gap(lead, lead_speed);
                 match follow.elastic.filter(|_| index == 0) {
                     Some((lower, seconds)) => {
                         (gap - seconds * lead_speed).max(steady_gap(lower, lead_speed, stop))
@@ -648,10 +655,7 @@ impl LongitudinalMpc {
             &Bounds {
                 cruise: follow.cruise,
                 minimum_accel: self.cruise_minimum_accel,
-                maximum_accel: reference::eased_maximum(
-                    self.maximum_accel,
-                    self.accel_forecasts[0].ease,
-                ),
+                maximum_accel: self.maximum_accel,
             },
         );
         self.source = match path.source {
