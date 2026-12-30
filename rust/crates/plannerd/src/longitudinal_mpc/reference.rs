@@ -29,6 +29,10 @@ const FAR_SPARE: [f64; 2] = [1.5, 3.];
 /// time, s: the first value when the closing speed needs `REGAIN_NEED`, both when there is none.
 const BOUNDARY_REGAIN: [f64; 2] = [1.2, 2.];
 const REGAIN_NEED: f64 = 3.;
+/// The same time right behind a car that is not faster: closer than the standstill distance and
+/// this time gap, s, and in full 2 m below that.
+const CLOSE_REGAIN: f64 = 0.8;
+const CLOSE_GAP: f64 = 0.25;
 /// Filters whose difference tells how fast a lead brakes harder, s.
 const TREND_FILTER: f64 = 0.2;
 const SLOW_TREND_FILTER: f64 = 0.3;
@@ -60,17 +64,33 @@ const EXTRA_GAP: f64 = 6.;
 const LOSING_ACCEL: f64 = -0.25;
 const RECENT: f64 = 5.;
 const FORGET: f64 = 0.2;
+/// The room does not grow while the lead brakes harder than this, m/s2, up to 0.4 more: the car
+/// would have to brake for the room as well.
+const LOSING_LIMIT: f64 = -0.8;
 /// All of this is for town speeds: in full up to here and gone 5 m/s above.
 const TOWN_SPEED: f64 = 12.;
+/// On the road a small error to the goal is closed this much more slowly, s. The speed of a lead
+/// wavers there all the time, and following that is what makes the ride restless.
+const ROAD_CLOSE_TIME: f64 = 4.;
+/// A lead that brakes harder than this, m/s2, up to 0.5 more, does more than waver.
+const WAVER_LIMIT: f64 = -0.6;
+/// On the road nothing is added to lead braking from here on, m/s2, up to 0.5 more: it is taken in
+/// full already, and more only makes the peak higher.
+const DEEPENING_LIMIT: f64 = -1.8;
 /// Share of a brake that gets harder which the comfort forecast adds.
 const DEEPENING_GAIN: f64 = 3.;
 /// Time from a full brake request to its effect, as if the car did nothing until then, s.
 const BRAKE_LAG: f64 = 0.8;
 const MAX_SAMPLE_GAP_NS: u64 = 500_000_000;
 
+/// 0 in town, 1 at road speeds.
+fn road(speed: f64) -> f64 {
+    smoothstep((speed - TOWN_SPEED) / 5.)
+}
+
 /// Time in which a small error to a goal moving at `speed` is closed, s.
 fn close_time(speed: f64) -> f64 {
-    (1.7 + 0.1 * speed).min(3.5)
+    (1.7 + 0.1 * speed).min(3.5) + ROAD_CLOSE_TIME * road(speed)
 }
 
 /// Time in which the car takes up a higher speed limit, s. Short for a launch.
@@ -95,6 +115,8 @@ pub(super) struct AccelForecast {
     /// 0 to 1: the lead is on its way to hard braking. It leads the measured value by the trend, as
     /// 0.1 s is worth 2 m at highway speed. A new track, such as a cut-in, starts at 0.
     pub urgent: f64,
+    /// 0 to 1: at road speed behind a lead that does not brake for anything. It allows a calm plan.
+    pub wavers: f64,
     /// Lead braking as the forecast takes it, let go slowly.
     held: f64,
     /// 1 while the lead brakes, then down to 0 over `RECENT`.
@@ -148,6 +170,7 @@ impl AccelForecast {
             let dt = elapsed as f64 * 1e-9;
             self.slow_trend + dt / (SLOW_TREND_FILTER + dt) * (self.trend - self.slow_trend)
         });
+        self.wavers = road(speed) * (1. - smoothstep((WAVER_LIMIT - self.trend) / 0.5));
         let ahead = raw - self.trend;
         let heading = raw + ahead * if ahead < 0. { HEADING_GAIN } else { 1. };
         let need = stopping_need(lead, heading, speed, idle, stop);
@@ -178,7 +201,8 @@ impl AccelForecast {
         // filters keep noise out, which would lengthen the gap behind a steady lead.
         let deepening =
             (self.trend - self.slow_trend).min(0.) * smoothstep((-self.trend - 0.2) / 0.6);
-        let taken = direct * raw + (1. - direct) * calm + DEEPENING_GAIN * deepening;
+        let extra = 1. - road(speed) * smoothstep((DEEPENING_LIMIT - raw) / 0.5);
+        let taken = direct * raw + (1. - direct) * calm + DEEPENING_GAIN * extra * deepening;
         self.let_go(lead, elapsed, taken, speed, gap)
     }
 
@@ -212,11 +236,15 @@ impl AccelForecast {
             (self.memory - dt / RECENT).max(0.)
         };
         self.peak = (self.peak - FORGET * dt).max(lead.v_lead);
-        let town = 1. - smoothstep((speed - TOWN_SPEED) / 5.);
+        let town = 1. - road(speed);
         let slower = smoothstep((self.peak - lead.v_lead - 1.) / 1.5);
         let faster = smoothstep((lead.v_lead - speed - 1.5) / 1.5);
         let losing = town * smoothstep(2. * self.memory) * slower * (1. - faster);
-        self.losing += dt / (1. + dt) * (losing - self.losing);
+        let mut change = losing - self.losing;
+        if change > 0. {
+            change *= 1. - smoothstep((LOSING_LIMIT - self.trend) / 0.4);
+        }
+        self.losing += dt / (1. + dt) * change;
         let near = 1. - smoothstep((lead.d_rel - gap - LET_GO_ROOM + 4.) / 4.);
         taken + town * self.losing * near * (self.held.max(-LET_GO_LIMIT) - taken).min(0.)
     }
@@ -289,6 +317,10 @@ pub(super) fn boundary_path(
         let need = closing.powi(2) / (2. * (lead.d_rel - stop).max(0.5));
         let regain =
             BOUNDARY_REGAIN[0] + BOUNDARY_REGAIN[1] * (1. - smoothstep(need / REGAIN_NEED));
+        // There is no comfort in staying right behind a car. Go on until the gap opens.
+        let close = smoothstep((stop + CLOSE_GAP * speed - lead.d_rel) / 2.)
+            * smoothstep((speed - lead.v_lead + 0.5) / 0.5);
+        let regain = regain + close * (CLOSE_REGAIN - regain);
         for (row, time) in path.iter_mut().zip(TIMES) {
             // Flat at the start, so that the braking builds up.
             row[0] += missing * (-(time / regain).powi(2)).exp();
@@ -739,15 +771,15 @@ mod tests {
         };
         let mut deepening = AccelForecast::default();
         let mut last = 0.;
-        for step in 0..40 {
+        for step in 0..35 {
             last = run(&mut deepening, -0.05 * f64::from(step));
         }
         // 1 m/s3 is 0.3 m/s2 between the two filters.
-        assert!((last + 1.95 + 0.3 * DEEPENING_GAIN).abs() < 0.05, "{last}");
+        assert!((last + 1.7 + 0.3 * DEEPENING_GAIN).abs() < 0.05, "{last}");
         for _ in 0..60 {
-            last = run(&mut deepening, -1.95);
+            last = run(&mut deepening, -1.7);
         }
-        assert!((last + 1.95).abs() < 0.01);
+        assert!((last + 1.7).abs() < 0.01);
         let mut noisy = AccelForecast::default();
         for step in 0..200 {
             let accel = [0.3, -0.3, 0.1, -0.2][step % 4];
@@ -759,7 +791,7 @@ mod tests {
     fn slowed() -> AccelForecast {
         let mut filter = AccelForecast::default();
         for tick in 0..100 {
-            follow(&mut filter, 14., 14. - 0.05 * f64::from(tick), -1.);
+            follow(&mut filter, 14., 14. - 0.05 * f64::from(tick), -0.7);
         }
         filter
     }
@@ -816,6 +848,58 @@ mod tests {
         assert!(filter.extra_gap(&ahead, 9.) > 0.9 * EXTRA_GAP);
         assert!(filter.extra_gap(&ahead, 20.) <= EXTRA_GAP);
         assert_eq!(filter.extra_gap(&ahead, 0.), 0.);
+    }
+
+    #[test]
+    fn a_hard_brake_adds_no_room() {
+        let mut filter = AccelForecast::default();
+        for tick in 0..100 {
+            follow(&mut filter, 20., 14. - 0.1 * f64::from(tick), -2.);
+        }
+        assert_eq!(filter.losing, 0.);
+        // Room that is there already stays.
+        let mut filter = slowed();
+        let before = filter.losing;
+        follow(&mut filter, 14., 9., -2.);
+        assert!(filter.losing > 0.9 * before);
+    }
+
+    #[test]
+    fn a_wavering_lead_on_the_road_is_followed_calmly() {
+        let feed = |speed: f64, accel: f64| {
+            let mut filter = AccelForecast::default();
+            let mut taken = 0.;
+            for tick in 1..60 {
+                let car = [speed, 1., STOP, 25.];
+                let lead = lead(25., speed, accel);
+                taken = filter.update(&lead, tick * 50_000_000, 1., car);
+            }
+            (filter.wavers, taken)
+        };
+        assert_eq!(feed(22., -0.4).0, 1.);
+        assert_eq!(feed(22., -1.2).0, 0.);
+        assert_eq!(feed(12., -0.4).0, 0.);
+        assert!((feed(22., -2.5).1 + 2.5).abs() < 1e-3);
+        assert_eq!(close_time(22.) - 3.5, ROAD_CLOSE_TIME);
+        assert!((close_time(12.) - 2.9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_margin_right_behind_a_car_comes_back_soon() {
+        let boundary = Boundary::new(STOP);
+        // Share of the missing margin that is still granted after 1 s.
+        let granted = |distance, speed| {
+            let lead = lead(distance, speed, 0.);
+            let room = boundary.obstacle([distance, speed]) - boundary.distance(11.);
+            let path = boundary_path(&lead, 11., STOP, room, room / 11.);
+            let raw = trajectory::lead(&lead, 11., STOP).0;
+            let node = TIMES.iter().position(|time| *time >= 1.).unwrap();
+            (path[node][0] - raw[node][0]) / -room
+        };
+        assert!(granted(3., 9.7) < 0.3);
+        assert!(granted(8., 9.7) > 0.8);
+        // Once the gap opens there is no hurry.
+        assert!(granted(3., 11.6) > 0.8);
     }
 
     #[test]

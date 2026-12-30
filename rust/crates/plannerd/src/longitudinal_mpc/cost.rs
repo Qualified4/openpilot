@@ -188,11 +188,13 @@ impl LongitudinalMpc {
     pub(super) fn set_tracking_weights(&mut self, stopping: f64, urgent: f64) -> Result<(), Error> {
         let light = 1. - 0.7 * urgent;
         let position = 0.1 + 1.9 * stopping;
+        // Behind a lead whose speed only wavers a smooth ride counts more.
+        let jerk = 40. + 60. * self.accel_forecasts[0].wavers;
         self.change_cost = 80. * light;
         self.jerk_cost_factor = 1.;
         self.weight_cache.write(
             self.mode,
-            [0., position, 4., 0., self.change_cost, 40. * light],
+            [0., position, 4., 0., self.change_cost, jerk * light],
             &[0.; 12],
             BOUNDARY_SLACK,
             |stage, field, values| self.solver.set(stage, field, values),
