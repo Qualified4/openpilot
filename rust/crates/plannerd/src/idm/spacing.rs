@@ -11,7 +11,8 @@ pub fn time(level: usize, speed: f64) -> f64 {
     match level {
         0 => {
             let (flat, rising) = (0.80, 0.65 + speed / 136.);
-            0.5 * (flat + rising + (rising - flat).hypot(CORNER))
+            let apart = rising - flat;
+            0.5 * (flat + rising + (apart * apart + CORNER * CORNER).sqrt())
         }
         1 => 0.80 + speed / 40.,
         2 => 0.90 + 0.0481 * speed,

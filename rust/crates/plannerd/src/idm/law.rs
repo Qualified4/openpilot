@@ -44,7 +44,7 @@ impl Law {
             // a moving one the first metre is given away softly.
             let cushion = self.tuning.cushion * self.soft * ramp(goal_speed, CUSHIONED);
             let settle = self.tuning.settle_time;
-            let far = room.hypot(cushion);
+            let far = (room * room + cushion * cushion).sqrt();
             let slope = if far > 0. { -room / far } else { 1. };
             return (goal_speed - (far - cushion) / settle, slope / settle);
         }
