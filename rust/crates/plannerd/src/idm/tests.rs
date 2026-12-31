@@ -586,3 +586,60 @@ fn a_speed_cap_without_a_place_works_as_before() {
     };
     assert_eq!(cap(None), cap(Some(far)));
 }
+
+/// Seconds until the brake is off, and until the car drives, once the road is `lead` and 90 km/h are
+/// set. Before, something else than a lead has made the engine brake.
+fn release(engine: &mut Engine, speed: f64, brake: f64, lead: &Lead) -> [f64; 2] {
+    let none = Lead::default();
+    let mut sent = VecDeque::from(vec![brake; 6]);
+    let (mut v, mut a) = (speed, brake);
+    let rows: Vec<f64> = (0..100)
+        .map(|_| {
+            let input = frame([lead, &none], v, a, 0, 90. * KPH);
+            let request = engine.update(&input).request;
+            sent.push_back(request);
+            a += (sent.pop_front().unwrap() - a) * (1. - (-DT / 0.18).exp());
+            v += a * DT;
+            request
+        })
+        .collect();
+    let first = |at: f64| rows.iter().position(|r| *r >= at).unwrap() as f64 * DT;
+    [first(0.), first(0.01)]
+}
+
+#[test]
+fn a_brake_without_a_lead_is_let_go_of_within_a_second() {
+    let speed = 35. * KPH;
+    let none = Lead::default();
+    // The experimental mode has braked.
+    let after_blended = |lead: &Lead| {
+        let mut engine = Engine::new(DT);
+        engine.restart(-2.5);
+        release(&mut engine, speed, -2.5, lead)
+    };
+    // This engine has braked for a red light that is gone. The plan names that `e2e`, too.
+    let after_line = |lead: &Lead| {
+        let mut engine = Engine::new(DT);
+        let line = Input {
+            stop_line: Some(16.),
+            ..frame([lead, &none], speed, 0., 0, 90. * KPH)
+        };
+        let brake = follow(&mut engine, 12, &line).request;
+        assert!(brake < -2., "{brake}");
+        release(&mut engine, speed, brake, lead)
+    };
+    let far = lead_at(40., 15., 0., speed);
+    let seen = [
+        after_blended(&none),
+        after_blended(&far),
+        after_line(&none),
+        after_line(&far),
+    ];
+    println!("brake off and drive after, s: {seen:.2?}");
+    for [off, drive] in seen {
+        assert!(off <= 1. && drive <= off + PAUSE_AND_FRAME, "{off} {drive}");
+    }
+}
+
+/// The driveline takes up its play for this long, s.
+const PAUSE_AND_FRAME: f64 = 0.5;

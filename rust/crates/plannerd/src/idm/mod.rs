@@ -426,10 +426,20 @@ impl Engine {
             hold = Hold::Standstill;
             target = target.min(FINAL_BRAKE);
         }
+        let follows = [binding, end]
+            .into_iter()
+            .flatten()
+            .any(|goal| matches!(goal.source, Source::Lead0 | Source::Lead1));
+        let at_line = |goal: Source| goal == Source::StopLine;
+        if self.last.is_some_and(|plan| at_line(plan.goal))
+            && !binding.is_some_and(|goal| at_line(goal.source))
+        {
+            self.shaper.disown();
+        }
         let request = if input.driver {
             self.shaper.request
         } else {
-            self.shaper.step(target, need, safe, dt)
+            self.shaper.step(target, need, safe, follows, dt)
         };
         if hold == Hold::None && self.shaper.pausing() {
             hold = Hold::Pause;

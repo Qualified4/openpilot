@@ -7,6 +7,8 @@ pub const FINAL_BRAKE: f64 = -0.30;
 /// and picking up drive are gentler, or every flicker of the lead's speed is felt.
 const HARDER: f64 = 5.;
 const SOFTER: f64 = 0.9;
+/// Letting go of the brake without a lead to follow, or of one that no lead was the reason for, m/s3.
+const FREE: f64 = 4.;
 /// Pause at zero between drive and brake, s. The driveline takes up its play in it.
 const PAUSE: f64 = 0.4;
 /// Needed braking that skips the pause, m/s2.
@@ -25,6 +27,9 @@ pub(super) struct Shaper {
     /// Frames in a row that the boundary has set the request, and the plan's request before them.
     bound: u32,
     before: f64,
+    /// The brake comes from the driver, the experimental mode or a stop line that is gone, and the plan
+    /// has not agreed to it.
+    inherited: bool,
 }
 
 impl Shaper {
@@ -40,6 +45,7 @@ impl Shaper {
             paused: 0.,
             bound: 0,
             before: request,
+            inherited: request < 0.,
         };
     }
 
@@ -54,6 +60,11 @@ impl Shaper {
         }
     }
 
+    /// The reason for the brake is gone, whatever the plan follows next.
+    pub fn disown(&mut self) {
+        self.inherited = self.request < 0.;
+    }
+
     pub fn pausing(&self) -> bool {
         self.paused > 0.
     }
@@ -61,8 +72,13 @@ impl Shaper {
     /// The lower of the comfort plan and the safety boundary. The plan moves within the jerk limits.
     /// The boundary passes as it is: card limits the value that it sends to 5 m/s3 in any case, and
     /// the same limit here once more would cost the metre that a hard stop is short of.
-    pub fn step(&mut self, target: f64, needed: f64, boundary: f64, dt: f64) -> f64 {
-        let mut next = target.clamp(self.request - HARDER * dt, self.request + SOFTER * dt);
+    pub fn step(&mut self, target: f64, needed: f64, boundary: f64, follows: bool, dt: f64) -> f64 {
+        self.inherited &= self.request < 0. && target > self.request + SOFTER * dt;
+        let mut most = self.request + SOFTER * dt;
+        if self.request < 0. && (self.inherited || !follows) {
+            most = most.max((self.request + FREE * dt).min(0.));
+        }
+        let mut next = target.clamp(self.request - HARDER * dt, most);
         if boundary < 0. && boundary < next {
             if self.bound == 0 {
                 self.before = next;
@@ -132,12 +148,12 @@ mod tests {
         let mut s = Shaper::default();
         s.restart(0.1);
         // One frame to reach zero belongs to the pause.
-        let seen: Vec<f64> = (0..12).map(|_| s.step(-0.2, 0., 0., 0.05)).collect();
+        let seen: Vec<f64> = (0..12).map(|_| s.step(-0.2, 0., 0., true, 0.05)).collect();
         assert_eq!(seen.iter().filter(|r| **r == 0.).count(), 9);
         assert!((seen[11] + 0.2).abs() < 1e-9);
         s.restart(0.1);
         assert!(
-            s.step(-1., 1.2, 0., 0.05) < 0.,
+            s.step(-1., 1.2, 0., true, 0.05) < 0.,
             "a needed brake must not wait"
         );
     }
@@ -145,12 +161,18 @@ mod tests {
     #[test]
     fn one_frame_of_the_plan_never_changes_more_than_the_jerk_limits() {
         let mut s = Shaper::default();
-        assert_eq!(s.step(-4., 4., 0., 0.05), -0.25);
+        assert_eq!(s.step(-4., 4., 0., true, 0.05), -0.25);
+        // A brake of the plan's own behind a lead, the same without a lead, and one taken over.
+        s.step(-4., 4., 0., true, 0.05);
+        assert_eq!(s.step(1., 0., 0., true, 0.05), -0.5 + SOFTER * 0.05);
         s.restart(-4.);
-        assert_eq!(s.step(1., 0., 0., 0.05), -4. + SOFTER * 0.05);
+        s.step(-4., 4., 0., true, 0.05);
+        assert_eq!(s.step(1., 0., 0., false, 0.05), -4. + FREE * 0.05);
+        s.restart(-4.);
+        assert_eq!(s.step(1., 0., 0., true, 0.05), -4. + FREE * 0.05);
         s.restart(0.);
         assert_eq!(
-            s.step(-1., 3., -3., 0.05),
+            s.step(-1., 3., -3., true, 0.05),
             -3.,
             "the boundary must not wait"
         );
@@ -204,10 +226,14 @@ mod tests {
             s.restart(0.);
             for _ in 0..frames {
                 s.settle(-3.);
-                assert_eq!(s.step(0., 3., -3., 0.05), -3., "the boundary acts at once");
+                assert_eq!(
+                    s.step(0., 3., -3., true, 0.05),
+                    -3.,
+                    "the boundary acts at once"
+                );
             }
             s.settle(0.);
-            s.step(0., 0., 0., 0.05)
+            s.step(0., 0., 0., true, 0.05)
         };
         assert_eq!([after(1), after(2)], [0., 0.]);
         // Real braking is let go of gently as before.
@@ -215,7 +241,7 @@ mod tests {
         // A boundary that only weakens keeps its hold.
         let mut s = Shaper::default();
         s.restart(0.);
-        s.step(0., 3., -3., 0.05);
+        s.step(0., 3., -3., true, 0.05);
         s.settle(-1.);
         assert_eq!(s.request, -3.);
     }
