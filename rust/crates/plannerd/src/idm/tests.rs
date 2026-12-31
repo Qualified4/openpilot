@@ -643,3 +643,32 @@ fn a_brake_without_a_lead_is_let_go_of_within_a_second() {
 
 /// The release ends at zero, and the next frame drives. With room for rounding, s.
 const ONE_FRAME: f64 = DT + 1e-9;
+
+/// The rate limit around zero holds behind a lead, but not once more than 1 m/s2 is needed.
+#[test]
+fn the_engine_brakes_at_once_when_it_must() {
+    let steepest = |gap: f64, lead_speed: f64| {
+        let mut engine = Engine::new(DT);
+        let far = lead_at(200., 20., 0., 20.);
+        let none = Lead::default();
+        follow(&mut engine, 60, &frame([&far, &none], 20., 0., 0, 20.));
+        let near = lead_at(gap, lead_speed, 0., 20.);
+        let input = frame([&near, &none], 20., 0., 0, 20.);
+        let mut last = engine.shaper.request;
+        let (mut need, mut rate) = (0., 0_f64);
+        for _ in 0..4 {
+            let plan = engine.update(&input);
+            need = plan.log.need;
+            rate = rate.max((last - plan.request) / DT);
+            last = plan.request;
+        }
+        (need, rate)
+    };
+    let (need, rate) = steepest(30., 18.);
+    assert!(
+        need < 1. && rate > 0.1 && rate <= 0.55 + 1e-9,
+        "{need} {rate}"
+    );
+    let (need, rate) = steepest(35., 10.);
+    assert!(need > 1. && rate > 1., "{need} {rate}");
+}

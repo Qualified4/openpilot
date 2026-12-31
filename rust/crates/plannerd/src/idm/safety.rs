@@ -9,6 +9,8 @@ const REACTION: f64 = 0.3;
 /// Needed braking where the boundary starts to act, and the span to its full effect, m/s2.
 const ONSET: f64 = 1.5;
 const SPAN: f64 = 1.;
+/// Needed braking above which comfort no longer slows the request down, m/s2.
+pub(super) const NEEDED: f64 = 1.;
 /// Needed braking that asks the driver for help, m/s2.
 pub(super) const WARNING: f64 = 3.5;
 

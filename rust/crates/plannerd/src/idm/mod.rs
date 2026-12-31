@@ -246,6 +246,8 @@ impl Engine {
     const HARDEST: f64 = -4.;
     /// A lead seen for this long is a car that is followed, s.
     const KNOWN: f64 = 1.;
+    /// Slower than this the car starts or lands a stop, and nothing slows its request down, m/s.
+    const ROLLS: f64 = 2.;
     /// Missing room is worked off this fast, m/s.
     const OPENING: f64 = 0.5;
 
@@ -437,7 +439,17 @@ impl Engine {
         let request = if input.driver {
             self.shaper.request
         } else {
-            self.shaper.step(target, safe, follows, dt)
+            // `need` knows only the leads. A red light, a near curve or missing input must not wait.
+            let curve = input.cap.ahead.map_or(0., |ahead| {
+                (speed * speed - ahead.speed * ahead.speed) / (2. * ahead.distance.max(1.))
+            });
+            let calm = input.stop_line.is_none()
+                && curve <= safety::NEEDED
+                && need <= safety::NEEDED
+                && status == Status::Ok
+                && !self.stop.active
+                && speed > Self::ROLLS;
+            self.shaper.step(target, safe, follows, calm, dt)
         };
         self.hold_time = if hold == Hold::None {
             0.
