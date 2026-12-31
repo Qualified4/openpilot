@@ -67,6 +67,9 @@ const FORGET: f64 = 0.2;
 /// The room does not grow while the lead brakes harder than this, m/s2, up to 0.4 more: the car
 /// would have to brake for the room as well.
 const LOSING_LIMIT: f64 = -0.8;
+/// Below this speed of the lead the room is given back as it slows down, m/s. Held until the lead
+/// stands, all of it would go away at once.
+const EXTRA_GAP_SPEED: f64 = 4.;
 /// All of this is for town speeds: in full up to here and gone 5 m/s above.
 const TOWN_SPEED: f64 = 12.;
 /// On the road a small error to the goal is closed this much more slowly, s. The speed of a lead
@@ -265,7 +268,10 @@ impl AccelForecast {
 
     /// What to add to the gap behind the lead when it drives `speed`: nothing where it stands.
     pub fn extra_gap(&self, lead: &Lead, speed: f64) -> f64 {
-        EXTRA_GAP * self.losing * (speed / lead.v_lead.max(0.1)).clamp(0., 1.)
+        EXTRA_GAP
+            * self.losing
+            * (speed / lead.v_lead.max(0.1)).clamp(0., 1.)
+            * smoothstep(lead.v_lead / EXTRA_GAP_SPEED)
     }
 }
 
@@ -891,6 +897,27 @@ mod tests {
         assert!(filter.extra_gap(&ahead, 9.) > 0.9 * EXTRA_GAP);
         assert!(filter.extra_gap(&ahead, 20.) <= EXTRA_GAP);
         assert_eq!(filter.extra_gap(&ahead, 0.), 0.);
+    }
+
+    #[test]
+    fn the_room_is_given_back_while_the_lead_comes_to_a_stop() {
+        let filter = slowed();
+        let room = |speed: f64| filter.extra_gap(&lead(14., speed, -1.), speed);
+        let full = EXTRA_GAP * filter.losing;
+        // At and above the limit nothing is taken off.
+        for speed in [EXTRA_GAP_SPEED, 9., 30.] {
+            assert_eq!(room(speed), full);
+        }
+        // Below it the room shrinks all the way, in steps small enough for a noisy speed.
+        let mut last = full;
+        for tick in (0..400).rev() {
+            let next = room(f64::from(tick) * 0.01);
+            assert!(next < last && last - next < 0.004 * EXTRA_GAP, "{tick}");
+            last = next;
+        }
+        assert!(room(0.15) < 0.03);
+        assert_eq!(room(0.), 0.);
+        assert_eq!(room(-0.3), 0.);
     }
 
     #[test]
