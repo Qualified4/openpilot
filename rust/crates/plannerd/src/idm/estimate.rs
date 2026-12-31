@@ -89,6 +89,8 @@ impl Tracker {
         let expected = self.target.map(|t| Target {
             gap: t.gap + (t.speed - ego) * dt,
             speed: (t.speed + t.accel * dt).max(0.),
+            // Without news the safety boundary, too, must see the car come nearer.
+            raw: [t.raw[0] + (t.raw[1] - ego) * dt, t.raw[1], t.raw[2]],
             ..t
         });
         let Some(lead) = lead else {
@@ -293,6 +295,21 @@ mod tests {
         t.update(Some(&lead(30., false)), 10., 0.05);
         t.update(Some(&braking(12.)), 10., 0.05);
         assert_eq!(t.target.unwrap().raw[2], -4.);
+    }
+
+    #[test]
+    fn without_news_the_boundary_sees_the_car_come_nearer() {
+        let mut t = Tracker::default();
+        t.update(Some(&lead(30., true)), 20., 0.05);
+        for _ in 0..10 {
+            assert_eq!(t.update(None, 20., 0.05), Change::Same);
+        }
+        // 10 m/s faster than the lead for half a second.
+        let seen = t.target.unwrap();
+        assert!((seen.raw[0] - 25.).abs() < 1e-9 && (seen.gap - 25.).abs() < 1e-9);
+        assert_eq!(seen.raw[1..], [10., 0.]);
+        t.update(Some(&lead(24., true)), 20., 0.05);
+        assert_eq!(t.target.unwrap().raw[0], 24.);
     }
 
     #[test]

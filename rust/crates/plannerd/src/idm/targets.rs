@@ -103,8 +103,9 @@ impl SpeedAhead {
     /// Braking of the approach, m/s2, and the time before the place at which it is over, s.
     const DECEL: f64 = 0.5;
     const EARLY: f64 = 1.;
-    /// Hardest braking for a place that was seen late, m/s2.
-    const HARDEST: f64 = 2.;
+    /// Hardest braking for a place that was seen late, m/s2. Navigation sometimes announces the curve
+    /// of the other branch at a fork.
+    const HARDEST: f64 = 1.;
 
     /// `sqrt(v_min^2 + 2 * 0.5 * (x_curve - 1.0 s * v_min - x))` and how fast it falls per metre.
     fn at(&self, position: f64) -> (f64, f64) {
@@ -136,6 +137,18 @@ pub struct SpeedCap {
 }
 
 impl SpeedCap {
+    /// The driver's own lower set speed is reached gently, a curve or a camera is not. A curve that
+    /// only navigation knows yet may be the one of the other branch at a fork.
+    pub fn floor(below_set: bool, announced_curve: bool) -> f64 {
+        if announced_curve {
+            -SpeedAhead::HARDEST
+        } else if below_set {
+            -2.
+        } else {
+            -1.
+        }
+    }
+
     fn at(&self, node: usize, position: f64, now: f64) -> Wanted {
         let here = Wanted {
             speed: self.speed.max(now + self.floor * time(node)).max(0.),

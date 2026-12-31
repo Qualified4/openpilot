@@ -83,5 +83,6 @@ mod tests {
         assert!(!params.directory().join("LeadDecelGap1").exists());
         assert!(!params.directory().join("VEgoStopping").exists());
         assert!(!params.directory().join("CruiseMaxVals0").exists());
+        assert!(!params.directory().join("StopDistanceCarrot").exists());
     }
 }

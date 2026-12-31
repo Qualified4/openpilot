@@ -370,7 +370,15 @@ fn missing_input_is_carried_on_then_slowed_down() {
     assert_eq!(follow(&mut engine, 6, &blind).log.status, Status::Held);
     let plan = follow(&mut engine, 12, &blind);
     assert!(plan.log.status == Status::Lost && plan.request <= 0.);
-    assert!((follow(&mut engine, 30, &blind).request + 0.5).abs() < 0.2);
+    assert!(!plan.warning, "no alarm before the car slows down");
+    let plan = follow(&mut engine, 30, &blind);
+    assert!((plan.request + 0.5).abs() < 0.2 && plan.warning);
+    assert!(!follow(&mut engine, 1, &seen).warning);
+    let driver = Input {
+        driver: true,
+        ..blind
+    };
+    assert!(!follow(&mut engine, 60, &driver).warning);
 }
 
 #[test]
@@ -534,16 +542,34 @@ fn a_curve_on_the_route_is_reached_gently_and_with_the_braking_done() {
 }
 
 #[test]
-fn a_curve_seen_late_takes_the_braking_that_it_needs_and_no_more() {
-    // 80 to 60 km/h over the 65 m that are left before the last second.
+fn a_curve_seen_late_is_never_braked_for_harder_than_1() {
+    // 80 to 60 km/h over the 65 m that are left before the last second would need 1.65 m/s2.
     let rows = approach(80. * KPH, 60. * KPH, 82.);
     let least = rows.iter().map(|r| r[2]).fold(0., f64::min);
-    let enough = (80_f64.powi(2) - 60_f64.powi(2)) * KPH * KPH / 2. / (82. - 60. * KPH);
-    assert!(
-        least > -1.5 * enough && least < -0.8 * enough,
-        "{least} {enough}"
-    );
-    assert!(rows.last().unwrap()[1] < 63. * KPH);
+    assert!((-1.1..-0.9).contains(&least), "{least}");
+    assert!(rows.last().unwrap()[1] < 69. * KPH);
+    // The curve of the other branch, seen at the fork.
+    let least = approach(100. * KPH, 40. * KPH, 60.)
+        .iter()
+        .map(|r| r[2])
+        .fold(0., f64::min);
+    assert!(least > -1.1, "{least}");
+    // carrot-man lowers the set speed for the same curve. That way must not brake harder either.
+    let least = |announced: bool| {
+        let none = Lead::default();
+        let mut input = frame([&none, &none], 100. * KPH, 0., 0, 50. * KPH);
+        input.cap.floor = SpeedCap::floor(true, announced);
+        input.cap.ahead = Some(SpeedAhead {
+            distance: 60.,
+            speed: 40. * KPH,
+        });
+        let mut engine = Engine::new(DT);
+        (0..40)
+            .map(|_| engine.update(&input).request)
+            .fold(0., f64::min)
+    };
+    assert!(least(true) > -1.1, "{}", least(true));
+    assert!(least(false) < -1.5, "{}", least(false));
 }
 
 #[test]

@@ -2,12 +2,18 @@
 use super::Tuning;
 use openpilot_control_policy::math::smoothstep;
 
-/// Goal speed from which the cushion below the wanted gap is full, m/s (14 km/h). Behind a standing
-/// goal there is none: a stop must not creep closer.
-const CUSHIONED: f64 = 14. / 3.6;
-/// Closing speeds between which the cushion goes, m/s. What a car gives away while it closes in is
-/// missing when the lead brakes hard: with a full cushion a logged hard stop touched.
-const CLOSING: [f64; 2] = [0.3, 0.4];
+/// Goal speeds between which the cushion below the wanted gap grows from none to full, m/s (10 and
+/// 50 km/h). Behind a slow goal there is none: a stop must not creep closer.
+const CUSHIONED: [f64; 2] = [10. / 3.6, 50. / 3.6];
+/// Closing speeds between which the cushion goes, m/s (0.5 and 2.5 km/h). What a car gives away while
+/// it closes in is missing when the lead brakes hard: with a full cushion a logged hard stop touched.
+/// A narrower span switches the cushion on and off with the noise of the lead's speed.
+const CLOSING: [f64; 2] = [0.5 / 3.6, 2.5 / 3.6];
+
+/// Smooth rise from 0 to 1 between two values.
+fn ramp(x: f64, [from, to]: [f64; 2]) -> f64 {
+    smoothstep((x - from) / (to - from))
+}
 
 /// The closing law towards one goal for this frame.
 #[derive(Clone, Copy, Debug)]
@@ -26,7 +32,7 @@ impl Law {
         let bend = tuning.gentle(goal_speed).0 * tuning.settle_time;
         Self {
             needed: (closing * closing + 2. * bend * closing) / (2. * room.max(0.) + 4.),
-            soft: 1. - smoothstep((closing - CLOSING[0]) / (CLOSING[1] - CLOSING[0])),
+            soft: 1. - ramp(closing, CLOSING),
             tuning,
         }
     }
@@ -36,7 +42,7 @@ impl Law {
         if room <= 0. {
             // Below zero behind a standing goal: the car is too close, so it stops the sooner. Behind
             // a moving one the first metre is given away softly.
-            let cushion = self.tuning.cushion * self.soft * smoothstep(goal_speed / CUSHIONED);
+            let cushion = self.tuning.cushion * self.soft * ramp(goal_speed, CUSHIONED);
             let settle = self.tuning.settle_time;
             let far = room.hypot(cushion);
             let slope = if far > 0. { -room / far } else { 1. };
@@ -62,15 +68,23 @@ mod tests {
         // c(e) = -(sqrt(e^2 + w^2) - w) / tau with w = 1 m.
         for room in [-0.2_f64, -1., -4.] {
             let want = ((room * room + 1.).sqrt() - 1.) / tuning.settle_time;
-            assert!((lost(room, 14. / 3.6) - want).abs() < 1e-12);
+            assert!((lost(room, 50. / 3.6) - want).abs() < 1e-12);
             assert!((lost(room, 30.) - want).abs() < 1e-12);
-            assert!((lost(room, 0.) + room / tuning.settle_time).abs() < 1e-12);
-            let half = lost(room, 7. / 3.6);
+            for slow in [0., 10. / 3.6] {
+                assert!((lost(room, slow) + room / tuning.settle_time).abs() < 1e-12);
+            }
+            let half = lost(room, 30. / 3.6);
             assert!(half > want && half < lost(room, 0.), "{room}: {half}");
         }
         // A car that closes in gets none of it.
-        let closing = Law::new(tuning, 0., 0.4, 0.);
-        assert!((closing.speed(-1., 20.).0 - (20. - 1. / tuning.settle_time)).abs() < 1e-12);
+        let closing = |kmh: f64| Law::new(tuning, 0., kmh / 3.6, 0.).speed(-1., 20.).0;
+        assert!((closing(2.5) - (20. - 1. / tuning.settle_time)).abs() < 1e-12);
+        // Noise in the closing speed moves the wanted speed by three times as much at most.
+        for i in 0..40 {
+            let kmh = f64::from(i) * 0.1;
+            let step = closing(kmh) - closing(kmh + 0.2);
+            assert!((0. ..0.2 / 3.6 * 3.).contains(&step), "{kmh}: {step}");
+        }
         for goal in [0., 1., 3., 20.] {
             for room in [-3., -1., -0.3] {
                 let rise = (law.speed(room + 1e-6, goal).0 - law.speed(room - 1e-6, goal).0) / 2e-6;

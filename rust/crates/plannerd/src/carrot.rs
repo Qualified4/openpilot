@@ -50,6 +50,8 @@ pub struct Navigation {
     pub desired_speed: f64,
     /// `desired_speed` comes from the vision curve.
     pub vision_curve: bool,
+    /// `desired_speed` comes from the curve ahead that stock navigation has announced.
+    pub announced_curve: bool,
     /// The next curve that stock navigation has announced.
     pub curve_ahead: Option<SpeedAhead>,
     /// Number of the speed bump crossing that set `desired_speed`, once the front wheels are over.
@@ -141,6 +143,8 @@ pub struct CarrotPlanner {
     pub atc_active: bool,
     /// The vision curve sets the cruise target.
     pub vision_curve: bool,
+    /// A curve that lies ahead by navigation alone sets it.
+    pub announced_curve: bool,
     pub curve_ahead: Option<SpeedAhead>,
     stop_x_rate_limited: Option<f64>,
     matcher: TrafficStopModelLeadMatcher,
@@ -192,6 +196,7 @@ impl CarrotPlanner {
             atc_type: String::new(),
             atc_active: false,
             vision_curve: false,
+            announced_curve: false,
             curve_ahead: None,
             stop_x_rate_limited: None,
             matcher: TrafficStopModelLeadMatcher::default(),
@@ -344,10 +349,15 @@ mod stop_release_tests {
                 x_dist_to_turn: 0.,
                 desired_speed,
                 vision_curve,
+                announced_curve: !vision_curve,
                 curve_ahead: None,
                 bump_released: None,
             });
             let (cruise, _) = planner.navigation(&input, navigation.as_ref(), 100., &mut || 100.);
+            assert_eq!(
+                planner.announced_curve,
+                cruise < 100. && !planner.vision_curve
+            );
             (cruise, planner.vision_curve)
         };
         assert_eq!(limited(Some((80., true))), (80., true));

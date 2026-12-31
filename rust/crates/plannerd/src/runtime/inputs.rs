@@ -38,6 +38,11 @@ impl Decoded {
                         .get_desired_source()?
                         .to_str()
                         .is_ok_and(|source| source == "vturn"),
+                    announced_curve: navigation.get_navi_curve_distance() > 0.
+                        && navigation
+                            .get_desired_source()?
+                            .to_str()
+                            .is_ok_and(|source| source == "ncurve"),
                     curve_ahead: (navigation.get_navi_curve_distance() > 0.).then(|| SpeedAhead {
                         distance: f64::from(navigation.get_navi_curve_distance()),
                         speed: f64::from(navigation.get_navi_curve_speed()),

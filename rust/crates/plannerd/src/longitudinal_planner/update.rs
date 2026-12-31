@@ -225,8 +225,7 @@ impl LongitudinalPlanner {
             cap: idm::SpeedCap {
                 speed,
                 ahead: carrot.curve_ahead,
-                // The driver's own lower set speed is reached gently, a curve or a camera is not.
-                floor: if speed < set - 0.3 { -2. } else { -1. },
+                floor: idm::SpeedCap::floor(speed < set - 0.3, carrot.announced_curve),
                 accel_max: follow.accel_max,
             },
             stop_line,

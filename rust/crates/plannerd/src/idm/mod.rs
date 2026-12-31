@@ -53,18 +53,18 @@ impl Default for Tuning {
     fn default() -> Self {
         Self {
             stop_decel: 0.7,
-            follow_decel: 0.45,
+            follow_decel: 0.35,
             stop_settle_time: 0.3,
-            settle_time: 1.2,
+            settle_time: 0.6,
             moving: 0.8,
             cushion: 1.,
             sponge: 0.6,
-            jerk_cost: 1.,
+            jerk_cost: 2.2,
             accel_cost: 0.15,
             first: 0.15,
             match_accel: 0.6,
             close_accel: 0.45,
-            start_accel: 1.2,
+            start_accel: 2.5,
         }
     }
 }
@@ -161,6 +161,7 @@ pub struct Plan {
     pub stop: bool,
     /// The goal behind the plan, never `Safety`.
     pub goal: Source,
+    /// The driver must look: the needed braking is hard, or the car slows down without input.
     pub warning: bool,
     pub log: Log,
     start_speed: f64,
@@ -345,6 +346,13 @@ impl Engine {
                 self.restart(0.);
             }
         }
+        let need = leads
+            .iter()
+            .flatten()
+            .map(|lead| safety::needed(lead.raw[0], speed, lead.raw[1], lead.raw[2]))
+            .fold(0., f64::max);
+        let safe = safety::limit(need).max(Self::HARDEST);
+        self.shaper.settle(safe);
         let start = self.response.after_dead_time(speed, self.shaper.request);
         let mut goals = Vec::with_capacity(3);
         for (index, lead) in leads.iter().enumerate() {
@@ -384,12 +392,6 @@ impl Engine {
         }
         let path = self.path;
 
-        let need = leads
-            .iter()
-            .flatten()
-            .map(|lead| safety::needed(lead.raw[0], speed, lead.raw[1], lead.raw[2]))
-            .fold(0., f64::max);
-        let safe = safety::limit(need);
         let planned = self.shaper.request + path.jerk[0] * self.tuning.first;
         let (wanted, binding) = goals.lowest(4, path.state[4][0]);
         let end = goals.lowest(NODES - 1, path.state[NODES - 1][0]).1;
@@ -415,15 +417,10 @@ impl Engine {
         if hold != Hold::None {
             target = target.min(0.);
         }
+        let fading = self.silent.max(self.unsolved) > Self::LOST && speed > 0.1;
         if status == Status::Lost {
             hold = Hold::Input;
-            target = target.min(
-                if self.silent.max(self.unsolved) > Self::LOST && speed > 0.1 {
-                    Self::FADE
-                } else {
-                    0.
-                },
-            );
+            target = target.min(if fading { Self::FADE } else { 0. });
         }
         if self.stop.active {
             hold = Hold::Standstill;
@@ -432,7 +429,7 @@ impl Engine {
         let request = if input.driver {
             self.shaper.request
         } else {
-            self.shaper.step(target, need, safe.max(Self::HARDEST), dt)
+            self.shaper.step(target, need, safe, dt)
         };
         if hold == Hold::None && self.shaper.pausing() {
             hold = Hold::Pause;
@@ -455,7 +452,7 @@ impl Engine {
             speed: (speed + self.response.accel() * dt).max(0.),
             stop: self.stop.active,
             goal: binding.map_or(Source::Cruise, |goal| goal.source),
-            warning: self.warned > 2,
+            warning: self.warned > 2 || (fading && !input.driver),
             log: Log {
                 source: match binding {
                     _ if safe < 0. && safe < planned => Source::Safety,

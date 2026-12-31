@@ -22,9 +22,15 @@ pub(super) struct Shaper {
     sent: f64,
     side: f64,
     paused: f64,
+    /// Frames in a row that the boundary has set the request, and the plan's request before them.
+    bound: u32,
+    before: f64,
 }
 
 impl Shaper {
+    /// A boundary that is gone after this many frames was a flicker of the lead's data.
+    const FLICKER: u32 = 2;
+
     pub fn restart(&mut self, request: f64) {
         *self = Self {
             request,
@@ -32,7 +38,20 @@ impl Shaper {
             sent: request,
             side: if request == 0. { 0. } else { request.signum() },
             paused: 0.,
+            bound: 0,
+            before: request,
         };
+    }
+
+    /// Before the plan is made: after a flicker of the boundary go on from the plan's own request.
+    /// The slow release would drag one false frame out into seconds of braking.
+    pub fn settle(&mut self, boundary: f64) {
+        if self.bound > 0 && boundary >= self.before.min(0.) {
+            if self.bound <= Self::FLICKER {
+                self.request = self.before;
+            }
+            self.bound = 0;
+        }
     }
 
     pub fn pausing(&self) -> bool {
@@ -44,8 +63,12 @@ impl Shaper {
     /// the same limit here once more would cost the metre that a hard stop is short of.
     pub fn step(&mut self, target: f64, needed: f64, boundary: f64, dt: f64) -> f64 {
         let mut next = target.clamp(self.request - HARDER * dt, self.request + SOFTER * dt);
-        if boundary < 0. {
-            next = next.min(boundary);
+        if boundary < 0. && boundary < next {
+            if self.bound == 0 {
+                self.before = next;
+            }
+            self.bound += 1;
+            next = boundary;
         }
         if next * self.side < 0. && needed <= PAUSE_ENDS && self.paused < PAUSE {
             self.paused += dt;
@@ -76,6 +99,9 @@ impl Stop {
     const LEAD_MOVES: f64 = 0.3;
     /// Distance that a lead must cover before the car follows it, m.
     const LEAD_LEAVES: f64 = 1.;
+    /// Acceleration, m/s2, and distance, m, that show earlier that a moving lead really leaves.
+    const LEAD_PULLS: f64 = 0.3;
+    const LEAD_PULLED: f64 = 0.25;
     /// Free room that is worth closing from standstill, m.
     const WORTH_CLOSING: f64 = 3.;
 
@@ -84,13 +110,16 @@ impl Stop {
         self.nearest = lead.map_or(f64::INFINITY, |lead| lead.gap);
     }
 
-    /// The lead pulls away: it moves, and it has covered the distance or will have within a second.
-    /// Waiting for the whole metre alone would answer a second late.
+    /// The lead pulls away: it moves, and it has covered the distance or will have within a second, or
+    /// it still gains speed after the first bit of road. Waiting for the whole metre alone would
+    /// answer a second late. A lead that shuffles up is slowing down again by then.
     pub fn lead_leaves(&mut self, lead: &Target, room: f64) -> bool {
         self.nearest = self.nearest.min(lead.gap);
-        let coming = lead.gap + lead.speed + lead.accel.max(0.) / 2. - self.nearest;
+        let covered = lead.gap - self.nearest;
+        let coming = covered + lead.speed + lead.accel.max(0.) / 2.;
+        let pulls = lead.raw[2] > Self::LEAD_PULLS && covered >= Self::LEAD_PULLED;
         room > Self::WORTH_CLOSING
-            || (lead.raw[1] > Self::LEAD_MOVES && coming >= Self::LEAD_LEAVES)
+            || (lead.raw[1] > Self::LEAD_MOVES && (coming >= Self::LEAD_LEAVES || pulls))
     }
 }
 
@@ -142,5 +171,52 @@ mod tests {
         assert!(!stop.lead_leaves(&lead(3.9, 0.5), 0.4));
         assert!(stop.lead_leaves(&lead(4.1, 0.5), 0.6));
         assert!(stop.lead_leaves(&lead(7., 0.), 3.5));
+    }
+
+    #[test]
+    fn a_lead_that_pulls_away_is_followed_after_a_quarter_metre() {
+        let leaves = |gap: f64, speed: f64, accel: f64| {
+            let lead = |gap, speed, accel| Target {
+                gap,
+                speed,
+                accel,
+                raw: [gap, speed, accel],
+                ..Target::default()
+            };
+            let mut stop = Stop::default();
+            stop.begin(Some(&lead(3.5, 0., 0.)));
+            stop.lead_leaves(&lead(gap, speed, accel), gap - 3.5)
+        };
+        assert!(leaves(3.8, 0.35, 0.4));
+        assert!(
+            !leaves(3.6, 0.35, 0.4),
+            "the first centimetres prove nothing"
+        );
+        assert!(!leaves(3.8, 0.35, -0.3), "it stops again");
+        assert!(!leaves(3.8, 0.35, 0.), "it only rolls");
+        assert!(!leaves(3.8, 0.2, 0.4), "it hardly moves");
+    }
+
+    #[test]
+    fn a_flicker_of_the_boundary_leaves_no_brake_behind() {
+        let after = |frames: usize| {
+            let mut s = Shaper::default();
+            s.restart(0.);
+            for _ in 0..frames {
+                s.settle(-3.);
+                assert_eq!(s.step(0., 3., -3., 0.05), -3., "the boundary acts at once");
+            }
+            s.settle(0.);
+            s.step(0., 0., 0., 0.05)
+        };
+        assert_eq!([after(1), after(2)], [0., 0.]);
+        // Real braking is let go of gently as before.
+        assert!((after(3) - (-3. + SOFTER * 0.05)).abs() < 1e-12);
+        // A boundary that only weakens keeps its hold.
+        let mut s = Shaper::default();
+        s.restart(0.);
+        s.step(0., 3., -3., 0.05);
+        s.settle(-1.);
+        assert_eq!(s.request, -3.);
     }
 }
