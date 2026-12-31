@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 const BCM: &str = "b6d68f7bd8e8f3c0ee3e82a785b536133a5fb0551b2bcb0febbeab0e57887c4f";
 const LS2: &str = "b4dead3ee091d66ab002a6b8e716c26f4f79e3c931e4be5f48e017ba92f6e960";
 const SPRINGBOK: &str = "165e00a350b6361bf8fb06c296fb8e5f1f5b65464b48836bb88080f32d2b1ed0";
+const IMPALA_1_2: &str = "c76d619e4a06d401403cfdb35a0f868b5854dd25ea41bf75a76d61418a68314f";
 
 #[derive(Default)]
 struct Stub {
@@ -66,7 +67,7 @@ fn dry_run(sha: &str) -> Run {
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}")))
             .unwrap();
-    if sha == SPRINGBOK {
+    if [SPRINGBOK, IMPALA_1_2].contains(&sha) {
         let bindings = manifest["bindings"].as_array().unwrap();
         assert_eq!(bindings.len(), 11);
         assert!(bindings.iter().all(|b| b["name"] != "behavior_cond"));
@@ -170,6 +171,16 @@ fn springbok_dispatcher_runs_without_behavior_cond() {
 }
 
 #[test]
+fn impala_1_2_dispatcher_runs_without_behavior_cond() {
+    let run = dry_run(IMPALA_1_2);
+    assert_eq!(run.kernel_count, 545);
+    assert_eq!(run.sites, [40, 5, 2]);
+    // Two argument caches fewer than Springbok, so four fewer transfers.
+    assert_eq!((run.control, run.bulk), (49, 4));
+    assert_eq!(run.put_value, 4);
+}
+
+#[test]
 fn ls2_dispatcher_dry_run_is_unchanged() {
     let run = dry_run(LS2);
     assert_eq!(run.kernel_count, 474);
@@ -265,9 +276,9 @@ fn each_descriptor_sizes_its_compute_ring() {
         let ring =
             crate::hcq_model::ring_bytes(&std::fs::read(path.join("model.hcq.json")).unwrap())
                 .unwrap();
-        // tinygrad 9ae5c0bd dispatchers (BCM, Springbok) write a 16 MiB ring;
+        // tinygrad 9ae5c0bd dispatchers (BCM, Springbok, Impala 1.2) write a 16 MiB ring;
         // every earlier model 1 MiB.
-        let expected = if sha == BCM || sha == SPRINGBOK {
+        let expected = if [BCM, SPRINGBOK, IMPALA_1_2].contains(&sha.as_str()) {
             16 << 20
         } else {
             1 << 20

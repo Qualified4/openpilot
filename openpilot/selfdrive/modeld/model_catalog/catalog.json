@@ -120,5 +120,18 @@
       "runtime_sha256": "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf",
       "runtime_size": 3001284
     }
+  },
+  "impala-1-2": {
+    "name": "Impala 1.2",
+    "manifest_url": "https://github.com/Qualified4/openpilot/releases/download/egpu-impala-1-2-v1/manifest.json",
+    "egpu": {
+      "model_id": "comma-d26b88a9-impala-1-2-0468a55e-c76d619e",
+      "filename": "big_driving_tinygrad.pkl",
+      "size": 762241083,
+      "sha256": "c76d619e4a06d401403cfdb35a0f868b5854dd25ea41bf75a76d61418a68314f",
+      "url": "https://github.com/Qualified4/openpilot/releases/download/egpu-impala-1-2-v1/big_driving_tinygrad.pkl",
+      "runtime_sha256": "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf",
+      "runtime_size": 3001284
+    }
   }
 }
