@@ -1319,7 +1319,44 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   hdpGapLevel @69 :UInt8; # personality used for this plan, 1..4
   signalAssistAction @66 :UInt8; # actual helper action: 0 none, 1 departure veto, 2 preparation, 3 confirmed green transition
 
+  # IDM engine: the ACC plan of this frame and the term that decided it
+  idmSource @70 :IdmSource;
+  idmGapGoal @71 :Float32;    # m, wanted gap to the lead
+  idmSpare @72 :Float32;      # m, gap left over it
+  idmSpeedGoal @73 :Float32;  # m/s, 1.3 s ahead
+  idmDecel @74 :Float32;      # m/s2, planned acceleration at the end of the first step
+  idmNeed @75 :Float32;       # m/s2, braking needed not to touch the lead
+  idmPlanAccel @76 :Float32;  # m/s2, comfort plan
+  idmSafeAccel @77 :Float32;  # m/s2, limit of the safety boundary, 0 when it does not act
+  idmHold @78 :IdmHold;
+  idmHoldTime @79 :Float32;   # s
+  idmSolveTime @80 :Float32;  # s
+  idmStatus @81 :IdmStatus;
+
   solverExecutionTime @35 :Float32;
+
+  enum IdmSource {
+    cruise @0;
+    lead0 @1;
+    lead1 @2;
+    stopLine @3;
+    safety @4;
+  }
+
+  enum IdmHold {
+    none @0;
+    leadLost @1;
+    curve @2;
+    input @3;
+    pause @4;       # between drive and brake
+    standstill @5;
+  }
+
+  enum IdmStatus {
+    ok @0;
+    held @1;
+    lost @2;
+  }
 
   enum PlanningTrigger {
     modelV2 @0;

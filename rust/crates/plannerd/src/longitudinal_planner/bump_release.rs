@@ -1,8 +1,7 @@
 use super::{CarrotPlanner, Input, LongitudinalPlanner};
 use crate::{
     carrot::XState,
-    lead_obstacles,
-    longitudinal_mpc::{Clearance, Frame},
+    idm,
     radar::Radar,
     types::{MpcSource, PlannerMode},
     Error,
@@ -17,7 +16,7 @@ pub(super) struct Now<'a> {
 }
 
 impl LongitudinalPlanner {
-    /// Once the front wheels are on a speed bump its braking has no purpose, but the MPC takes about
+    /// Once the front wheels are on a speed bump its braking has no purpose, but the plan takes about
     /// half a second to unwind it. Start this plan from zero acceleration instead, once per bump.
     /// Only braking for the cruise target is dropped: whatever else slows the car keeps its plan.
     pub(super) fn release_bump_brake(
@@ -32,11 +31,11 @@ impl LongitudinalPlanner {
             .current_navigation(clock)
             .and_then(|navigation| navigation.bump_released);
         let car = input.carrot.car;
-        if !is_new(&mut self.bump_released, crossing) || self.desired_acceleration >= 0. {
+        if !is_new(&mut self.bump_released, crossing) || self.target_acceleration >= 0. {
             return Ok(());
         }
         let plan = Plan {
-            mode: self.mpc.mode,
+            mode: self.mode,
             source: self.mpc.source,
             solved: self.mpc.solution_status == 0,
             state: carrot.x_state,
@@ -50,23 +49,13 @@ impl LongitudinalPlanner {
                 || now.blocked
                 || now.cruise < car.v_ego,
         };
-        let clearance = Clearance::new(
-            carrot,
-            &Frame {
-                personality: input.carrot.personality,
-                // The MPC starts from the planned speed.
-                speed: car.v_ego.max(self.desired_speed.value()),
-                acceleration: self.desired_acceleration,
-                previous_following: self.mpc.following_time,
-                safety_distance: self.vehicle.safety_distance,
-            },
-        )?;
+        let clear = Clear {
+            speed: car.v_ego,
+            level: input.carrot.personality.index(),
+        };
         let [radar, fast] = &input.reported;
-        if plan.brakes_only_for_cruise(&[now.radar, radar, fast], &clearance) {
-            self.desired_acceleration = 0.;
-            for acceleration in &mut self.mpc.previous_acceleration {
-                *acceleration = acceleration.max(0.);
-            }
+        if plan.brakes_only_for_cruise(&[now.radar, radar, fast], &clear) {
+            self.idm.release_brake();
         }
         Ok(())
     }
@@ -81,6 +70,12 @@ fn is_new(last: &mut Option<u32>, crossing: Option<u32>) -> bool {
     last.replace(crossing) != Some(crossing)
 }
 
+/// How this car drives past the bump.
+struct Clear {
+    speed: f64,
+    level: usize,
+}
+
 /// Why the car slows down: the previous plan, and everything in this frame that could take over.
 struct Plan {
     mode: PlannerMode,
@@ -93,11 +88,12 @@ struct Plan {
 
 impl Plan {
     /// `radars` are the views of this frame. A lead that is not clear in one of them counts.
-    fn brakes_only_for_cruise(&self, radars: &[&Radar], clearance: &Clearance) -> bool {
+    fn brakes_only_for_cruise(&self, radars: &[&Radar], drive: &Clear) -> bool {
         let clear = |radar: &Radar| {
             let leads = [&radar.lead_one, &radar.lead_two, &radar.lead_cut_in_risk];
-            lead_obstacles::predecel_limit(&radar.lead_cut_in_risk).is_none()
-                && leads.iter().all(|lead| !lead.fcw && clearance.of(lead))
+            leads
+                .iter()
+                .all(|lead| !lead.fcw && idm::clear_ahead(lead, drive.speed, drive.level))
         };
         self.mode == PlannerMode::Acc
             && self.source == MpcSource::Cruise
@@ -118,6 +114,10 @@ mod tests {
     use crate::lead::Lead;
 
     const SPEED: f64 = 8.5;
+    const DRIVE: Clear = Clear {
+        speed: SPEED,
+        level: 0,
+    };
 
     fn plan() -> Plan {
         Plan {
@@ -131,7 +131,7 @@ mod tests {
     }
 
     fn releases(plan: &Plan, radar: &Radar) -> bool {
-        plan.brakes_only_for_cruise(&[radar], &Clearance::for_test(SPEED, 1.2))
+        plan.brakes_only_for_cruise(&[radar], &DRIVE)
     }
 
     fn lead(d_rel: f64, v_rel: f64) -> Lead {
@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn a_close_lead_new_in_this_frame_keeps_the_braking() {
         // The previous plan had no lead at all: it only knows the cruise target.
-        for (distance, speed) in [(5., 0.), (10., 0.), (16., 0.), (8., 1.)] {
+        for (distance, speed) in [(5., 0.), (10., 0.), (12., 0.), (8., 1.)] {
             for radar in places(lead(distance, speed)) {
                 assert!(!releases(&plan(), &radar), "{distance} m, {speed} m/s");
             }
@@ -185,15 +185,14 @@ mod tests {
     }
 
     #[test]
-    fn a_small_gap_setting_does_not_make_a_close_lead_clear() {
-        let tight = Clearance::for_test(SPEED, 0.);
+    fn a_close_lead_that_pulls_away_is_not_clear_yet() {
         let [close, far] = [12.7, 12.8].map(|distance| places(lead(distance, 3.)));
         assert!(close
             .iter()
-            .all(|radar| !plan().brakes_only_for_cruise(&[radar], &tight)));
+            .all(|radar| !plan().brakes_only_for_cruise(&[radar], &DRIVE)));
         assert!(far
             .iter()
-            .all(|radar| plan().brakes_only_for_cruise(&[radar], &tight)));
+            .all(|radar| plan().brakes_only_for_cruise(&[radar], &DRIVE)));
     }
 
     #[test]
@@ -219,7 +218,6 @@ mod tests {
 
     #[test]
     fn a_lead_dropped_for_broken_values_keeps_the_braking() {
-        let clearance = Clearance::for_test(SPEED, 1.2);
         let breakages: [fn(&mut Lead); 5] = [
             |l| l.a_lead_tau = -1.,
             |l| l.a_lead_tau = f64::NAN,
@@ -234,9 +232,9 @@ mod tests {
             for reported in &places(broken)[..2] {
                 let used = reported.without_unusable_leads();
                 assert!(!used.lead_one.status && !used.lead_two.status);
-                assert!(plan().brakes_only_for_cruise(&[&used], &clearance));
+                assert!(plan().brakes_only_for_cruise(&[&used], &DRIVE));
                 for views in [[&used, reported, &used], [&used, &used, reported]] {
-                    assert!(!plan().brakes_only_for_cruise(&views, &clearance));
+                    assert!(!plan().brakes_only_for_cruise(&views, &DRIVE));
                 }
             }
         }
@@ -245,12 +243,12 @@ mod tests {
             fcw: true,
             ..Lead::default()
         }) {
-            assert!(!plan().brakes_only_for_cruise(&[&reported], &clearance));
+            assert!(!plan().brakes_only_for_cruise(&[&reported], &DRIVE));
         }
         let sound = places(lead(25., 0.2))[0];
         let used = sound.without_unusable_leads();
         assert!(used.lead_one.status);
-        assert!(plan().brakes_only_for_cruise(&[&used, &sound, &sound], &clearance));
+        assert!(plan().brakes_only_for_cruise(&[&used, &sound, &sound], &DRIVE));
     }
 
     #[test]

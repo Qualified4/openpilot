@@ -1,4 +1,4 @@
-use super::{limits, stopping::approach_accel_floor, Error};
+use super::{limits, stopping::APPROACH_ACCEL, Error};
 use openpilot_cereal::car_capnp::car_control::actuators::LongControlState;
 use openpilot_control_policy::math::clip;
 use std::collections::VecDeque;
@@ -110,12 +110,11 @@ impl HyundaiJerk {
                 self.error_values = [0.; 40];
             }
             let stopping = i.state == LongControlState::Stopping;
-            let floor = approach_accel_floor(i.pitch_rad);
             let precharging = !i.stop_req_active
                 && i.previous_accel.is_finite()
-                && i.previous_accel > i.accel.min(floor) + 0.01
+                && i.previous_accel > i.accel.min(APPROACH_ACCEL) + 0.01
                 && !(stopping && i.previous_accel.abs() < 1e-6)
-                && (stopping || (i.accel <= floor + 1e-6 && i.speed <= 2.4));
+                && (stopping || (i.accel <= APPROACH_ACCEL + 1e-6 && i.speed <= 2.4));
             let hazard =
                 limits::is_canfd_hazard_braking(i.accel, i.speed, i.lead_one.as_ref(), i.fcw);
             [self.jerk_u, self.jerk_l] = limits::jerk_limits(

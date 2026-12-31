@@ -79,11 +79,12 @@ fn send(
 }
 
 #[test]
-fn uphill_precharge_precedes_zero_areq_and_preserves_bypasses() {
+fn a_hill_does_not_change_the_final_brake_before_zero_areq() {
     let mut writer = writer();
     let original = stock(&writer);
     let mut state = state(&original);
     let mut input = input(0.);
+    input.accel = -0.1;
     input.pitch_rad = 0.08;
     input.jerk_u = 1.6;
     input.jerk_l = 3.;
@@ -96,7 +97,7 @@ fn uphill_precharge_precedes_zero_areq_and_preserves_bypasses() {
             camera_acc(&mut writer, &state, Some(&mut controller), &input).unwrap();
         let frame = frame.unwrap();
         assert_eq!(signal(&writer, &frame, "StopReq"), 0.);
-        assert!(signal(&writer, &frame, "aReqRaw") <= -1.07);
+        assert!((signal(&writer, &frame, "aReqRaw") + 0.30).abs() < 1e-9);
         assert!((value + 0.06 * (tick + 1) as f64).abs() < 1e-12);
         assert!((signal(&writer, &frame, "JerkUpperLimit") - 1.6).abs() < 1e-12);
         input.value_last = value;

@@ -40,7 +40,7 @@
 
 | 기능 | 동작 | 링크 |
 |---|---|---|
-| **리무진 드라이브** | 앞차를 따라 감속할 때부터 정지와 재출발까지 가속도와 저크(가속도의 변화율)를 연속적으로 조정합니다. | [unified_long.rs](rust/crates/controlsd/src/unified_long.rs) |
+| **리무진 드라이브** | 앞차를 따라 감속할 때부터 정지와 재출발까지 가속도와 저크(가속도의 변화율)를 연속적으로 조정합니다. | [idm](rust/crates/plannerd/src/idm/mod.rs) |
 | **감속 시점 조정** | 빠르게 달리는 앞차에 접근할 때 안전거리 여유를 미리 늘립니다. 여유가 클 때만 앞차의 저크에 부여하는 비용을 높여 감속이 후반에 몰리지 않도록 합니다. | [plannerd](rust/crates/plannerd) |
 | **구간단속** | 순정 내비게이션의 구간단속 정보와 주행 거리로 평균속도를 관리합니다. 목표 속도의 보정 폭은 조정된 속도 주변으로 제한합니다. | [section_average.rs](rust/crates/card/src/brands/hyundai/navigation/section_average.rs) |
 

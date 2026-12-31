@@ -10,7 +10,6 @@ pub(super) struct Conditions {
     pub cruise: f64,
     pub reset: bool,
     pub turn_blocked: bool,
-    pub cutin: Option<f64>,
 }
 
 impl LongitudinalPlanner {
@@ -42,9 +41,8 @@ impl LongitudinalPlanner {
             !radar.lead_one.status && !radar.lead_two.status && !radar.lead_cut_in_risk.status;
         let enabled = self.vehicle.longitudinal_control
             && !conditions.reset
-            && self.reset_decel_timer == 0
             && input.coasting_checks
-            && self.mpc.mode == PlannerMode::Acc
+            && self.mode == PlannerMode::Acc
             && self.mpc.source == MpcSource::Cruise
             && self.mpc.solution_status == 0
             && current
@@ -57,7 +55,6 @@ impl LongitudinalPlanner {
             && !car.standstill
             && carrot.soft_hold_active == 0
             && no_lead
-            && conditions.cutin.is_none()
             && !conditions.turn_blocked
             && !carrot.atc_active
             && !carrot.lane_change_active

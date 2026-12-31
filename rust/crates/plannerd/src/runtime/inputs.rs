@@ -143,6 +143,7 @@ impl Decoded {
                     "modelV2",
                 ])?,
             lead_tuning_checks,
+            radar_valid,
             reported,
             hdp_enabled: selfdrive.get_hdp_enabled(),
             hdp_fresh: car.get_can_valid()

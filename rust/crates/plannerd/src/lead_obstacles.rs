@@ -57,28 +57,3 @@ pub fn cutout_relief<const N: usize>(
     let credit = minimum(8., minimum(0.5, 0.5 * follow_time) * speed) * confidence;
     horizons.map(|time| credit * clip((time - clearance) / 0.50, 0., 1.))
 }
-
-pub fn predecel_limit(lead: &Lead) -> Option<f64> {
-    if !lead.status
-        || !lead.radar
-        || !lead.score.is_finite()
-        || lead.score < 0.15
-        || !lead.d_rel.is_finite()
-        || !lead.v_rel.is_finite()
-        || lead.d_rel <= 0.
-        || lead.v_rel >= 0.
-    {
-        return None;
-    }
-    let ttc = minimum(8., maximum(2.5, lead.d_rel / maximum(-lead.v_rel, 0.1)));
-    let fraction = (ttc - 2.5) / (8. - 2.5);
-    Some(-0.65 + fraction * (-0.25 - (-0.65)))
-}
-
-pub fn apply_predecel(maximum_accel: f64, desired_accel: f64, limit: Option<f64>) -> f64 {
-    let (requested, step) = match limit {
-        Some(limit) => (minimum(maximum_accel, limit), 0.15),
-        None => (maximum_accel, 0.05),
-    };
-    maximum(requested, desired_accel - step)
-}

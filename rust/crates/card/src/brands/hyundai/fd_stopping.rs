@@ -57,7 +57,6 @@ pub fn apply_stopping(
         previous_value: input.value_last,
         jerk_u: clip(jerk_u, 0., 5.),
         jerk_l: clip(input.jerk_l, 1., 5.),
-        pitch_rad: input.pitch_rad,
         soft_hold,
         close_lead: input.close_lead,
     });

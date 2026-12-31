@@ -1,22 +1,16 @@
-use super::{CarrotPlanner, GapParameters};
-use crate::following::LEAD_DECELS;
+use super::CarrotPlanner;
 use crate::{parameters::Parameters, Error};
 use openpilot_control_policy::math::interp;
 
 #[derive(Debug)]
 pub struct Config {
     pub traffic_light_mode: i32,
-    pub gaps: GapParameters,
-    pub lead_decel: [f64; 4],
-    pub response_base: i32,
     pub vision_lead_decel: bool,
-    pub response_overrides: [i32; 4],
     pub lane_change_ratio: f64,
     pub cruise_maximum: [f64; 7],
     pub stop_distance: f64,
     pub eco_over_speed: i32,
     pub navigation_decel: f64,
-    pub change_cost_starting: f64,
     pub traffic_stop_adjust: f64,
 }
 
@@ -26,17 +20,12 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             traffic_light_mode: 2,
-            gaps: GapParameters::default(),
-            lead_decel: LEAD_DECELS,
-            response_base: 0,
             vision_lead_decel: false,
-            response_overrides: [-1; 4],
             lane_change_ratio: 1.,
             cruise_maximum: CRUISE_MAX_VALS,
             stop_distance: 6.,
             eco_over_speed: 2,
             navigation_decel: 1.5,
-            change_cost_starting: 10.,
             traffic_stop_adjust: 2.5,
         }
     }

@@ -1,6 +1,5 @@
 //! Project-owned planning policies derived from the original planning daemon.
 
-pub mod braking_gap;
 pub mod car_state;
 pub mod car_state_decode;
 pub mod carrot;
@@ -8,8 +7,7 @@ pub mod coasting;
 #[cfg(feature = "native-skip-miri")]
 pub mod config;
 pub mod fast_radar;
-pub mod following;
-pub mod gap_recovery;
+pub mod idm;
 pub mod lane_change_gap;
 pub mod lane_departure;
 pub mod lane_model_speed;
@@ -21,7 +19,6 @@ pub mod lateral_planner;
 pub mod lead;
 pub mod lead_dynamics;
 pub mod lead_obstacles;
-pub mod lead_response;
 #[cfg(feature = "native-skip-miri")]
 pub mod longitudinal_mpc;
 #[cfg(feature = "native-skip-miri")]
@@ -39,7 +36,6 @@ pub mod path_geometry;
     reason = "planner scheduling preserves the native Linux FIFO ABI"
 )]
 pub mod platform;
-pub mod preview;
 #[cfg(feature = "native-skip-miri")]
 pub mod publication;
 pub mod radar;
@@ -103,4 +99,3 @@ pub enum Error {
     #[error(transparent)]
     Library(#[from] libloading::Error),
 }
-mod standstill_planning;

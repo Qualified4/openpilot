@@ -1,12 +1,29 @@
 use super::{CarrotPlanner, Input, LongControlState, LongitudinalPlanner, Parameters};
 use crate::{
-    lead_obstacles, longitudinal_mpc, standstill_planning,
+    idm,
+    lane_change_gap::CreditInput,
+    lead_obstacles::{cutout_relief, FollowGeometry},
+    longitudinal_mpc,
+    radar::Radar,
+    traffic_stop,
     turn_accel::{self, TurnInput},
-    types::PlannerMode,
+    types::{MpcSource, PlannerMode},
     vision_lead, Error,
 };
-use num_traits::ToPrimitive;
-use openpilot_control_policy::math::{clip, maximum, minimum};
+use openpilot_control_policy::{
+    drive::TIMES,
+    math::{clip, maximum, minimum},
+};
+
+/// What an ACC plan needs besides the frame itself.
+struct Follow<'a> {
+    radar: &'a Radar,
+    /// The set speed after navigation and curves, m/s.
+    cruise: f64,
+    accel_max: f64,
+    tesla_stop: Option<f64>,
+    reset: bool,
+}
 
 impl LongitudinalPlanner {
     pub fn update(
@@ -18,7 +35,7 @@ impl LongitudinalPlanner {
         mono_clock: &mut impl FnMut() -> f64,
         suspended: bool,
     ) -> Result<Option<i32>, Error> {
-        self.mpc.mode = if input.experimental {
+        self.mode = if input.experimental {
             PlannerMode::Blended
         } else {
             PlannerMode::Acc
@@ -26,17 +43,17 @@ impl LongitudinalPlanner {
         let car = input.carrot.car;
         let speed = car.v_ego;
         let cruise_kph = minimum(car.v_cruise, 145.);
-        carrot.stop_moves_with_car = self.mpc.two_layer;
+        carrot.stop_moves_with_car = true;
         self.cruise_kph = carrot.update(
             &input.carrot,
             cruise_kph,
-            self.mpc.mode,
+            self.mode,
             parameters,
             wall_clock,
             mono_clock,
             suspended,
         )?;
-        self.mpc.mode = carrot.mode;
+        self.mode = carrot.mode;
         let mut cruise = self.cruise_kph * (1. / 3.6);
         if car.v_clu_ratio > 0.5 {
             self.cluster_ratio = car.v_clu_ratio;
@@ -60,9 +77,9 @@ impl LongitudinalPlanner {
             } else if decision.warn {
                 carrot.add_tesla_event(false, mono_clock);
             }
-            self.tesla_blended = self.mpc.mode == PlannerMode::Blended && decision.active;
+            self.tesla_blended = self.mode == PlannerMode::Blended && decision.active;
             if decision.active {
-                self.mpc.mode = PlannerMode::Acc;
+                self.mode = PlannerMode::Acc;
             }
             self.tesla_decision = Some(decision);
         }
@@ -71,16 +88,22 @@ impl LongitudinalPlanner {
             .as_ref()
             .filter(|d| d.active)
             .map(|d| maximum(0., d.distance - crate::tesla_traffic_stop::STOP_BUFFER));
-        let previous_constraint = !(reset || car.standstill);
-        let (limits, mut turn_limits) = if self.mpc.mode == PlannerMode::Acc {
-            let limits = [-2., carrot.acceleration(speed)?];
-            let future =
-                turn_accel::future_curvature(input.carrot.model, input.desired_curvature, 1.)?;
-            let turns = turn_accel::limit(
+        let acc = self.mode == PlannerMode::Acc;
+        let ceiling = if acc {
+            carrot.acceleration(speed)?
+        } else {
+            2.5
+        };
+        let turn_ceiling = if acc {
+            turn_accel::limit(
                 &TurnInput {
                     speed,
-                    curvature: future,
-                    acceleration: limits,
+                    curvature: turn_accel::future_curvature(
+                        input.carrot.model,
+                        input.desired_curvature,
+                        1.,
+                    )?,
+                    acceleration: [-2., ceiling],
                     lateral_maximum: 3.,
                     safety_ratio: 0.70,
                     minimum_speed: 0.1,
@@ -88,179 +111,54 @@ impl LongitudinalPlanner {
                     current_curvature: input.curvature,
                 },
                 Some(input.carrot.model),
-            )?;
-            (limits, turns)
+            )?[1]
         } else {
-            ([-4., 2.5], [-4., 2.5])
+            ceiling
         };
-        let turn_blocked = turn_limits[1] < limits[1] - 0.05;
-        // A slight bend lowers the ceiling, too. Only a turn that is too fast already needs a brake.
-        let turn_brakes = turn_limits[1] <= 0.;
-        if reset {
-            self.set_speed_filter(speed);
-            self.desired_acceleration = clip(car.a_ego, limits[0], limits[1]);
-            self.mpc
-                .previous_acceleration
-                .fill(self.desired_acceleration);
-            self.reset_decel_timer = (2. / self.dt)
-                .to_u64()
-                .ok_or(Error::Contract("reset ramp duration"))?;
-            self.reset_decel_start = self.desired_acceleration;
-        } else if self.reset_decel_timer > 0 {
-            let steps = (2. / self.dt)
-                .to_u64()
-                .ok_or(Error::Contract("reset ramp duration"))?
-                .max(1);
-            let time = clip(
-                self.reset_decel_timer
-                    .to_f64()
-                    .ok_or(Error::Contract("reset ramp counter"))?
-                    / steps.to_f64().ok_or(Error::Contract("reset ramp steps"))?,
-                0.,
-                1.,
-            );
-            self.reset_decel_timer -= 1;
-            let soft = minimum(0., self.reset_decel_start - 0.05);
-            let ramped = soft * time + turn_limits[0] * (1. - time);
-            turn_limits[0] = maximum(turn_limits[0], minimum(0., ramped));
-        }
-        let filtered = self.desired_speed.update(speed);
-        let [anchored_speed, anchored_accel] = standstill_planning::anchor_standstill(
-            [maximum(0., filtered), self.desired_acceleration],
-            speed,
-            input.actuator_accel,
-            reset,
-            car.gas_pressed,
-        );
-        self.set_speed_filter(anchored_speed);
-        self.desired_acceleration = anchored_accel;
+        let turn_blocked = turn_ceiling < ceiling - 0.05;
         let vision_radar = vision_lead::mpc_radar(
             carrot.config.vision_lead_decel,
             input.carrot.radar,
             input.carrot.model,
         );
+        let radar = vision_radar.as_ref().unwrap_or(input.carrot.radar);
         self.release_bump_brake(
             input,
             carrot,
             super::bump_release::Now {
-                radar: vision_radar.as_ref().unwrap_or(input.carrot.radar),
+                radar,
                 cruise,
-                blocked: reset || turn_brakes,
+                // A slight bend lowers the ceiling, too. Only a turn that is too fast already
+                // needs a brake.
+                blocked: reset || turn_ceiling <= 0.,
             },
             mono_clock,
         )?;
-        let reference = Self::parse_model(input.carrot.model)?;
-        if input.force_deceleration {
-            cruise = 0.;
-        }
         let hdp_ready = self.vehicle.safety_distance
             && self.vehicle.longitudinal_control
             && input.enabled
             && input.long_active_checks
             && input.hdp_fresh;
-        self.mpc.hdp_active = input.hdp_enabled && hdp_ready;
-        self.mpc.hdp_level = input.carrot.personality.index() as u8 + 1;
-        let lead_tuning_enabled = self.vehicle.longitudinal_control
-            && input.enabled
-            && input.long_active_checks
-            && input.lead_tuning_checks
-            && !reset
-            && !car.gas_pressed
-            && !car.brake_pressed
-            && !input.force_deceleration
-            && tesla_stop_distance.is_none();
-        let cutin = if !reset
-            && !car.gas_pressed
-            && (!self.vehicle.safety_distance
-                || (lead_tuning_enabled && self.mpc.mode == PlannerMode::Acc))
-        {
-            lead_obstacles::predecel_limit(&input.carrot.radar.lead_cut_in_risk)
-        } else {
-            None
-        };
-        turn_limits[0] = minimum(turn_limits[0], self.desired_acceleration + 0.05);
-        turn_limits[1] =
-            lead_obstacles::apply_predecel(turn_limits[1], self.desired_acceleration, cutin);
-        turn_limits[1] = standstill_planning::stopping_queue_settle_cap(
-            turn_limits[1],
-            self.desired_acceleration,
-            speed,
-            &input.carrot.radar.lead_one,
-            carrot.config.stop_distance,
-            self.mpc.mode == PlannerMode::Acc
-                && !reset
-                && !car.gas_pressed
-                && !input.force_deceleration,
-        );
+        self.hdp_active = input.hdp_enabled && hdp_ready;
+        self.hdp_level = input.carrot.personality.index() as u8 + 1;
         self.update_tracks(input.carrot.radar);
-        let response_enabled = carrot.lead_response > 0
-            && !carrot.lane_change_active
-            && !reset
-            && !car.gas_pressed
-            && !input.force_deceleration
-            && turn_limits[1] > 0.
-            && !self.should_stop;
-        self.mpc.acceleration_limits(turn_limits[0], turn_limits[1]);
-        self.mpc
-            .current_state(self.desired_speed.value(), self.desired_acceleration)?;
-        let change_cost_starting = carrot.config.change_cost_starting;
-        let gap_enabled =
-            !reset && !car.gas_pressed && !input.force_deceleration && !carrot.lane_change_active;
-        let warning = self.mpc.update(
-            longitudinal_mpc::Input {
+        let warning = if acc {
+            self.follow(
+                input,
                 carrot,
-                radar: vision_radar.as_ref().unwrap_or(input.carrot.radar),
-                reset,
-                cruise,
-                reference,
-                personality: input.carrot.personality,
-                previous_accel_constraint: previous_constraint,
-                change_cost_starting,
-                response_enabled,
-                lead_tuning_enabled,
-                safety_distance: self.vehicle.safety_distance
-                    && lead_tuning_enabled
-                    && input.safety_sample_ns != 0,
-                elastic_ready: hdp_ready
-                    && !input.emergency
-                    && !car.standstill
-                    && !self.should_stop
-                    && !self.fcw
-                    && input.control_state != LongControlState::Stopping,
-                sample_ns: input.safety_sample_ns,
-                predecel: cutin.is_some(),
-                gap_enabled,
-                track_frames: self.track_frames,
-                measured_acceleration: car.a_ego,
-                pitch_rad: input.pitch_rad,
-                cutout_enabled: !reset
-                    && !car.gas_pressed
-                    && !input.force_deceleration
-                    && !self.should_stop,
-                tesla_stop_distance,
-            },
-            mono_clock,
-        )?;
-        let departing = (car.standstill || !self.should_stop)
-            && self.vehicle.safety_distance
-            && lead_tuning_enabled
-            && input.safety_sample_ns != 0
-            && !input.emergency
-            && !self.fcw
-            && !input.carrot.radar.lead_two.status
-            && self.track_frames[0] >= 3
-            && cutin.is_none()
-            && carrot.stop_distance >= 1000.
-            && carrot.cruise_speed > 0.5
-            && self.mpc.mode == PlannerMode::Acc
-            && !self.tesla_blended
-            && standstill_planning::departing_lead(
-                &input.carrot.radar.lead_one,
-                carrot.config.stop_distance,
-                speed,
-                input.pitch_rad,
-            );
-        self.targets(input, reset, departing)?;
+                &Follow {
+                    radar,
+                    cruise,
+                    accel_max: turn_ceiling,
+                    tesla_stop: tesla_stop_distance,
+                    reset,
+                },
+                mono_clock,
+            )?;
+            None
+        } else {
+            self.blend(input, carrot, (radar, cruise, reset), mono_clock)?
+        };
         self.update_coasting(
             input,
             carrot,
@@ -269,7 +167,6 @@ impl LongitudinalPlanner {
                 cruise,
                 reset,
                 turn_blocked,
-                cutin,
             },
             mono_clock,
         );
@@ -283,6 +180,184 @@ impl LongitudinalPlanner {
                 self.desired_acceleration = minimum(self.desired_acceleration, 0.);
             }
         }
+        Ok(warning)
+    }
+
+    /// ACC: the IDM engine.
+    fn follow(
+        &mut self,
+        input: &Input<'_>,
+        carrot: &CarrotPlanner,
+        follow: &Follow<'_>,
+        clock: &mut impl FnMut() -> f64,
+    ) -> Result<(), Error> {
+        let car = input.carrot.car;
+        let level = input.carrot.personality.index();
+        let driver = follow.reset || car.gas_pressed || car.brake_pressed;
+        let started = clock();
+        let stop_line = match follow.tesla_stop {
+            Some(distance) => Some(distance),
+            None if carrot.stop_distance < 500. => Some(traffic_stop::stop_point(
+                carrot.stop_distance,
+                carrot.config.traffic_stop_adjust,
+                carrot.traffic_stop_model_lead_offset,
+                idm::spacing::STANDSTILL,
+                carrot.user_stop_distance >= 0.,
+            )),
+            None => None,
+        };
+        // carrot also slows its cruise target towards a stop line. The line itself is a goal here.
+        let speed = if stop_line.is_some() {
+            follow.cruise
+        } else {
+            carrot.cruise_speed
+        };
+        let set = minimum(car.v_cruise, 145.) / 3.6 * self.cluster_ratio;
+        let credit = self.lane_change_credit(input, carrot, follow, driver)?;
+        let plan = self.idm.update(&idm::Input {
+            leads: [&follow.radar.lead_one, &follow.radar.lead_two],
+            fresh: input.radar_valid,
+            speed: car.v_ego,
+            measured_accel: car.a_ego,
+            driver,
+            level,
+            hdp: self.hdp_active,
+            cap: idm::SpeedCap {
+                speed,
+                // The driver's own lower set speed is reached gently, a curve or a camera is not.
+                floor: if speed < set - 0.3 { -2. } else { -1. },
+                accel_max: follow.accel_max,
+            },
+            stop_line,
+            credit,
+            lane_change: carrot.lane_change_active || carrot.lane_change_gap.active,
+            curvature: input.curvature,
+        });
+        let log = &plan.log;
+        if log.status == idm::Status::Lost && self.idm_status != idm::Status::Lost {
+            self.note = Some("IDM: no usable radar or plan, slowing down".into());
+        }
+        self.idm_status = log.status;
+        let source = match plan.goal {
+            idm::Source::Lead0 => MpcSource::Lead0,
+            idm::Source::Lead1 => MpcSource::Lead1,
+            idm::Source::StopLine => MpcSource::E2e,
+            idm::Source::Cruise | idm::Source::Safety => MpcSource::Cruise,
+        };
+        self.mpc.adopt(&plan, source);
+        for (i, time) in TIMES[..17].iter().enumerate() {
+            [
+                self.speed_trajectory[i],
+                self.accel_trajectory[i],
+                self.jerk_trajectory[i],
+            ] = plan.at(*time);
+        }
+        let lead_speed = follow.radar.lead_one.v_lead.max(0.);
+        self.mpc.following_time = idm::spacing::time(level, lead_speed);
+        self.mpc.desired_distance = log.gap_goal;
+        self.fcw = plan.warning && !car.standstill && !follow.reset;
+        self.base_acceleration = log.plan_accel;
+        self.target_acceleration = plan.request;
+        self.target_speed = plan.speed;
+        self.target_jerk = plan.jerk;
+        self.should_stop = plan.stop;
+        if self.tesla_blended {
+            let action = &input.carrot.model.action;
+            self.target_acceleration = minimum(plan.request, action.desired_acceleration);
+            self.target_speed = minimum(plan.speed, action.desired_velocity);
+            self.should_stop |= action.should_stop;
+        }
+        // The experimental mode goes on from here.
+        self.desired_acceleration = self.target_acceleration;
+        self.set_speed_filter(car.v_ego);
+        self.idm_log = *log;
+        self.mpc.times = [clock() - started, 0., 0., 0.];
+        Ok(())
+    }
+
+    /// Room given away behind a lead that leaves the lane, or that this car leaves behind.
+    fn lane_change_credit(
+        &self,
+        input: &Input<'_>,
+        carrot: &CarrotPlanner,
+        follow: &Follow<'_>,
+        driver: bool,
+    ) -> Result<[f64; idm::NODES], Error> {
+        let mut credit = [0.; idm::NODES];
+        if driver || input.force_deceleration || self.should_stop {
+            return Ok(credit);
+        }
+        let times: [f64; idm::NODES] =
+            std::array::from_fn(|i| idm::DEAD_TIME + (i + 1) as f64 * idm::STEP);
+        let lead = &follow.radar.lead_one;
+        let speed = input.carrot.car.v_ego;
+        let time = idm::spacing::time(input.carrot.personality.index(), lead.v_lead.max(0.));
+        if carrot.lane_change_gap.active {
+            credit.copy_from_slice(&carrot.lane_change_gap.credit(
+                Some(lead),
+                &times,
+                CreditInput {
+                    speed,
+                    max_accel: follow.accel_max,
+                    follow: time,
+                    stop_distance: idm::spacing::STANDSTILL,
+                    ratio: carrot.config.lane_change_ratio,
+                },
+            )?);
+        } else {
+            credit = cutout_relief(
+                lead,
+                FollowGeometry {
+                    speed,
+                    follow_time: time,
+                    stop_distance: idm::spacing::STANDSTILL,
+                },
+                &times,
+            );
+        }
+        Ok(credit)
+    }
+
+    /// The experimental mode: the acados MPC and the model's own action.
+    fn blend(
+        &mut self,
+        input: &Input<'_>,
+        carrot: &CarrotPlanner,
+        (radar, mut cruise, reset): (&Radar, f64, bool),
+        clock: &mut impl FnMut() -> f64,
+    ) -> Result<Option<i32>, Error> {
+        let car = input.carrot.car;
+        if reset {
+            self.set_speed_filter(car.v_ego);
+            self.desired_acceleration = clip(car.a_ego, -4., 2.5);
+            self.mpc.hold(self.desired_acceleration);
+        }
+        if input.force_deceleration {
+            cruise = 0.;
+        }
+        let filtered = self.desired_speed.update(car.v_ego);
+        self.set_speed_filter(maximum(0., filtered));
+        self.mpc
+            .maximum_acceleration(maximum(2.5, self.desired_acceleration - 0.05));
+        self.mpc
+            .current_state(self.desired_speed.value(), self.desired_acceleration)?;
+        let warning = self.mpc.update(
+            &longitudinal_mpc::Input {
+                radar,
+                reset,
+                cruise,
+                reference: Self::parse_model(input.carrot.model)?,
+                personality: input.carrot.personality,
+                previous_accel_constraint: !(reset || car.standstill),
+                stop_distance: carrot.config.stop_distance,
+                comfort_brake: carrot.comfort_brake,
+            },
+            clock,
+        )?;
+        self.blended_targets(input, reset)?;
+        // ACC goes on from the request that was sent.
+        self.idm.restart(self.target_acceleration);
+        self.idm_log = idm::Log::default();
         Ok(warning)
     }
 }

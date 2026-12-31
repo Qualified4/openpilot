@@ -1,5 +1,4 @@
 //! Pinned Hyundai CAN-FD zero-aReq stopping sequence, without release/retry.
-use openpilot_control_policy::math::uphill_gravity;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 pub const DT: f64 = 0.02;
@@ -9,12 +8,11 @@ pub const APPROACH_STALL_TIMEOUT: f64 = 1.5;
 pub const APPROACH_MAX_LOW_SPEED_TIME: f64 = 4.0;
 pub const APPROACH_PROGRESS_DELTA: f64 = 0.03;
 pub const MOVING_SPEED: f64 = 0.10;
-const APPROACH_ACCEL: f64 = -0.30;
+/// The brake is held at least this hard until the car stands. plannerd ends its stops with the same
+/// value. The car makes up for a hill by itself: a share for it here made uphill stops nod.
+pub(super) const APPROACH_ACCEL: f64 = -0.30;
 pub const STOP_LOWER_BAND: f64 = 0.20;
 pub const PRECHARGE_CLOSE_LEAD_DIST: f64 = 2.80;
-pub(super) fn approach_accel_floor(pitch_rad: f64) -> f64 {
-    APPROACH_ACCEL - uphill_gravity(pitch_rad)
-}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,8 +43,6 @@ pub struct StopInput {
     pub previous_value: f64,
     pub jerk_u: f64,
     pub jerk_l: f64,
-    #[serde(default)]
-    pub pitch_rad: f64,
     #[serde(default)]
     pub soft_hold: bool,
     #[serde(default)]
@@ -119,7 +115,6 @@ impl CanfdStopping {
             self.reset();
             return None;
         }
-        let gravity = uphill_gravity(i.pitch_rad);
         if self.phase == StopPhase::Idle {
             if i.speed > ENTRY_SPEED {
                 self.enter(StopPhase::Approach, "stop_requested");
@@ -180,8 +175,11 @@ impl CanfdStopping {
             });
         }
         // Preserve Python min/max operand order as well as approach braking.
-        let floor = APPROACH_ACCEL - gravity;
-        let raw = if floor < i.accel { floor } else { i.accel };
+        let raw = if APPROACH_ACCEL < i.accel {
+            APPROACH_ACCEL
+        } else {
+            i.accel
+        };
         let upper = i.previous_value + i.jerk_u * DT;
         let limited = if upper < raw { upper } else { raw };
         let lower = i.previous_value - i.jerk_l * DT;
@@ -215,7 +213,6 @@ mod tests {
                     previous_value: -0.30,
                     jerk_u: 1.0,
                     jerk_l: 1.5,
-                    pitch_rad: 0.0,
                     soft_hold: false,
                     close_lead: false,
                 })

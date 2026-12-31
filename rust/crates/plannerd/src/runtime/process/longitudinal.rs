@@ -106,8 +106,8 @@ impl Planner {
         if let Some(status) = warning {
             output.warning(format!("Long mpc reset, solution_status: {status}"))?;
         }
-        for note in self.longitudinal.mpc.notes.drain(..) {
-            output.info(note)?;
+        if let Some(note) = self.longitudinal.note.take() {
+            output.warning(note)?;
         }
         if self.longitudinal.fcw {
             output.info("FCW triggered".into())?;

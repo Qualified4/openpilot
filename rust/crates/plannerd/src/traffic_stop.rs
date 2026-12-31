@@ -1,5 +1,4 @@
 use crate::{window::Window, Error};
-use openpilot_control_policy::math::{interp, maximum};
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -87,27 +86,22 @@ pub fn entry_allowed(steering_angle: f64) -> bool {
     steering_angle.abs() < 50.
 }
 
-pub fn distance_adjust(configured: f64, speed: f64, model_lead_offset: f64) -> f64 {
+/// Where the car should stop for a red light, m ahead.
+///
+/// `stop`: distance that the model plans to stop at. `configured`: the driver's own shift, which was
+/// tuned by where the car ended up. `model_lead_offset`: positive once the model sees a standing car
+/// behind the line, which then keeps `standstill_gap`. `by_hand`: the driver has set the distance.
+pub fn stop_point(
+    stop: f64,
+    configured: f64,
+    model_lead_offset: f64,
+    standstill_gap: f64,
+    by_hand: bool,
+) -> f64 {
     if model_lead_offset.is_finite() && model_lead_offset > 0. {
-        model_lead_offset
-    } else {
-        configured - creep_allowance(speed)
+        return stop + model_lead_offset - standstill_gap;
     }
-}
-
-/// Taken off the stop distance at walking speed, for a car that rolls on after the plan's stop.
-pub fn creep_allowance(speed: f64) -> f64 {
-    let speed = if speed.is_finite() { speed.max(0.) } else { 0. };
-    0.35 * (1. - openpilot_control_policy::math::smoothstep(speed / 1.5))
-}
-
-pub fn obstacle_distance(stop: f64, cruise: f64, adjustment: f64) -> Result<f64, Error> {
-    let signal = maximum(0., stop + adjustment);
-    let cruise = maximum(0., cruise);
-    if 50. < signal && signal < cruise {
-        let release = interp(signal, &[50., cruise], &[1., 0.])?;
-        Ok(cruise + release * (signal - cruise))
-    } else {
-        Ok(signal)
-    }
+    // The model's stop used to come in late by 0.4 s of driving, a distance set by hand did not.
+    let late = if by_hand { 0. } else { 1.5 };
+    stop + configured + late + 0.5
 }

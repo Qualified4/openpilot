@@ -1,14 +1,11 @@
-use crate::unified_long::{
-    UnifiedLongController, UnifiedLongInput, DEFAULT_STOP_DISTANCE, MIN_SAFE_STOP_DISTANCE,
-};
 use crate::{
     config::Config,
-    inputs::{Inputs, LongPlan},
+    inputs::Inputs,
     parameters::Parameters,
+    stop_handover::{pass_on, Request},
     Error,
 };
 use openpilot_control_policy::{
-    drive::{CONTROL_N, TIMES},
     math::{clip, minimum},
     pid::{Gains, Pid, Step},
 };
@@ -28,8 +25,6 @@ pub struct Longitudinal {
     pub stopping_accel: f64,
     pub reads: u8,
     pub(crate) road_pitch: f64,
-    stop_distance: f64,
-    unified: UnifiedLongController,
 }
 /// carrot `is_ray_pedal_control`: the Ray EV Comma Pedal keeps adjustable
 /// speed PID gains instead of Hyundai's fixed longitudinal tuning.
@@ -86,23 +81,11 @@ impl Longitudinal {
             stopping_accel: STOPPING_ACCEL,
             reads: 0,
             road_pitch: 0.,
-            stop_distance: DEFAULT_STOP_DISTANCE,
-            unified: UnifiedLongController::default(),
         };
-        out.refresh_stop(params)?;
         if ray {
             out.refresh_tuning(config, params)?;
         }
         Ok(out)
-    }
-    fn refresh_stop(&mut self, params: &mut impl Parameters) -> Result<(), Error> {
-        let distance = params.float("StopDistanceCarrot")? * 0.01;
-        self.stop_distance = if distance.is_finite() && distance > 0. {
-            distance.clamp(MIN_SAFE_STOP_DISTANCE, 10.)
-        } else {
-            DEFAULT_STOP_DISTANCE
-        };
-        Ok(())
     }
     fn reset_pid(&mut self) {
         self.pid.reset();
@@ -110,7 +93,6 @@ impl Longitudinal {
     }
     pub fn reset(&mut self) {
         self.reset_pid();
-        self.unified = UnifiedLongController::default();
     }
     pub fn update(
         &mut self,
@@ -123,7 +105,6 @@ impl Longitudinal {
         self.reads += 1;
         if self.reads >= 100 {
             self.reads = 0;
-            self.refresh_stop(params)?;
         } else if self.reads == 10 {
             self.refresh_tuning(config, params)?;
         }
@@ -131,7 +112,6 @@ impl Longitudinal {
         self.pid.high = limits[1];
         let plan = &input.longitudinal;
         let cs = &input.car;
-        let lead = &input.radar.lead;
         if !active {
             self.reset();
             self.state = State::Off;
@@ -146,8 +126,7 @@ impl Longitudinal {
             let hold_accel = if cs.soft_hold {
                 self.state = State::Stopping;
                 config.stop_accel
-            } else if self.unified.hold_latched || self.state == State::Stopping {
-                self.state = State::Stopping;
+            } else if self.state == State::Stopping {
                 self.stopping_accel.min(self.last.min(0.))
             } else {
                 self.last.min(0.)
@@ -155,24 +134,12 @@ impl Longitudinal {
             let accel = limit_accel(hold_accel, limits, &mut self.last);
             return Ok([accel, accel, 0.]);
         }
-        if !self.unified.initialized
-            || (self.last - self.unified.a_ref).abs() > 1e-6
-            || (self.state == State::Stopping && !self.unified.hold_latched)
-        {
-            self.unified
-                .sync_external_state(self.last, self.state == State::Stopping);
-        }
-
         let desired = if cs.soft_hold {
             self.reset_pid();
             config.stop_accel
-        } else if self.unified.hold_latched && plan.stop {
+        } else if plan.stop {
             self.reset_pid();
-            if plan.acceleration.is_finite() {
-                plan.acceleration
-            } else {
-                self.stopping_accel
-            }
+            plan.acceleration
         } else {
             let relief = eligible_relief(config.openpilot_long, input, limits[1]);
             if relief == 0. {
@@ -184,7 +151,6 @@ impl Longitudinal {
                 plan.speed - cs.speed
             };
             let mut step = Step::new(error, cs.speed, plan.acceleration);
-            step.freeze = self.unified.envelope_limited;
             let previous = self.pid.i;
             let mut output = self.pid.update(step)?;
             if relief > 0. && output < 0. {
@@ -200,48 +166,33 @@ impl Longitudinal {
             output
         };
 
-        let out = self.unified.update(&UnifiedLongInput {
-            active,
-            dt: 0.01,
-            v_ego: cs.speed,
-            a_ego: cs.accel,
-            a_des: desired,
-            a_target: plan.acceleration,
-            v_target_now: plan.speed,
-            j_target_now: plan.jerk,
-            accel_min: limits[0],
-            accel_max: limits[1],
-            should_stop: plan.stop,
-            soft_hold: cs.soft_hold,
-            brake_pressed: cs.brake,
-            gas_pressed: cs.gas,
-            cruise_standstill: cs.cruise_standstill,
-            fcw: plan.fcw,
-            has_lead: lead.status,
-            d_rel: if lead.status { lead.distance } else { 100. },
-            v_lead: if lead.status { lead.speed } else { 0. },
+        // A broken plan must not let go of the brake.
+        let desired = if desired.is_finite() {
+            desired
+        } else {
+            self.last.min(0.)
+        };
+        let request = Request {
+            accel: desired,
+            plan_stop: plan.stop,
+            speed: cs.speed,
             pitch_rad: self.road_pitch,
-            is_e2e_stop: matches!(plan.x_state, 3 | 5),
-            plan_stop_dist: if lead.status {
-                None
-            } else {
-                stop_distance(plan)
-            },
-            stopping_accel_cfg: self.stopping_accel,
-            cp_stop_accel: config.stop_accel,
-            cp_stopping_decel_rate: config.stop_rate,
-            cp_starting_state: config.starting_state,
-            cp_v_starting: config.starting_speed,
-            cp_start_accel: config.start_accel,
-            d_stop_cfg: self.stop_distance,
-            prev_scc_areq_val: 0.,
-        });
-        self.state = out.mode;
+            soft_hold: cs.soft_hold,
+            cruise_standstill: cs.cruise_standstill,
+            brake: cs.brake,
+            gas: cs.gas,
+            stop_accel: config.stop_accel,
+            starting: config
+                .starting_state
+                .then_some([config.starting_speed, config.start_accel]),
+        };
+        let accel;
+        (self.state, accel) = pass_on(&request, self.state == State::Stopping);
         if self.state != State::Pid {
             self.reset_pid();
         }
-        let accel = limit_accel(out.a_cmd, limits, &mut self.last);
-        Ok([accel, plan.acceleration, out.j_cmd])
+        let accel = limit_accel(accel, limits, &mut self.last);
+        Ok([accel, plan.acceleration, plan.jerk])
     }
 }
 
@@ -252,37 +203,6 @@ fn limit_accel(output: f64, limits: [f64; 2], last: &mut f64) -> f64 {
     let valid = (accel as f32).is_finite();
     *last = if valid { accel } else { 0. };
     accel
-}
-
-fn stop_distance(plan: &LongPlan) -> Option<f64> {
-    let n = plan.speeds.len().min(CONTROL_N);
-    if n < 2 {
-        return None;
-    }
-    let mut distance = 0.0_f64;
-    for (i, pair) in plan.speeds[..n].windows(2).enumerate() {
-        let (v0, v1) = (pair[0], pair[1]);
-        if !v0.is_finite() || !v1.is_finite() {
-            return None;
-        }
-        if v0 <= 0.05 {
-            return distance.is_finite().then_some(distance);
-        }
-        let dt = TIMES[i + 1] - TIMES[i];
-        if v1 <= 0.05 {
-            let fraction = ((v0 - 0.05) / (v0 - v1).max(1e-6)).clamp(0., 1.);
-            distance += 0.5 * (v0 + 0.05) * dt * fraction;
-            return distance.is_finite().then_some(distance);
-        }
-        distance += 0.5 * (v0 + v1) * dt;
-    }
-    let v_end = plan.speeds[n - 1];
-    let a_end = *plan.accels.get(n - 1)?;
-    if !a_end.is_finite() || a_end >= -0.1 {
-        return None;
-    }
-    distance += v_end.powi(2) / (2. * a_end.abs());
-    distance.is_finite().then_some(distance)
 }
 
 fn eligible_relief(openpilot_long: bool, input: &Inputs, upper: f64) -> f64 {
@@ -344,86 +264,39 @@ mod tests {
     use openpilot_cereal::car_capnp::car_params;
 
     #[test]
-    fn unified_stop_and_launch_use_the_controller_output() {
+    fn the_plan_reaches_the_car_unchanged_through_a_stop_and_a_start() {
         let mut message = capnp::message::Builder::new_default();
         let mut cp = message.init_root::<car_params::Builder<'_>>();
         cp.set_brand("hyundai");
-        cp.set_stopping_decel_rate(0.8);
-        cp.set_v_ego_starting(0.2);
         let config = Config::decode(&capnp::serialize::write_message_to_words(&message)).unwrap();
-        let root = std::env::temp_dir().join(format!("controlsd-limo-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("controlsd-long-{}", std::process::id()));
         let mut params = openpilot_params::Params::open(&root, "d").unwrap();
-        params.put("StopDistanceCarrot", b"650").unwrap();
         let mut control = Longitudinal::new(&config, &mut params).unwrap();
-        assert_eq!(control.stop_distance, 6.5);
         let mut input = Inputs::default();
         let limits = [-4., 2.];
-
-        control.last = -1.3;
-        input.car.speed = 1.0;
-        input.longitudinal.speed = 1.0;
-        input.longitudinal.stop = true;
-        input.longitudinal.acceleration = -1.3;
         input.radar.lead.status = true;
-        input.radar.lead.distance = 12.;
-        let mut eased = -1.3;
-        for _ in 0..20 {
-            eased = control
+        input.radar.lead.distance = 3.;
+        let mut send = |speed: f64, accel: f64, stop: bool| {
+            input.car.speed = speed;
+            input.longitudinal.speed = speed;
+            input.longitudinal.acceleration = accel;
+            input.longitudinal.stop = stop;
+            let sent = control
                 .update(&config, &mut params, true, &input, limits)
                 .unwrap()[0];
+            (sent, control.state)
+        };
+        for accel in [-0.7, -1.2, -0.9, -4.] {
+            assert_eq!(send(2., accel, false), (accel, State::Pid));
         }
-        assert!(eased > -1.1 && eased <= -0.28);
-        input.radar.lead.distance = 2.8;
-        assert_eq!(
-            control
-                .update(&config, &mut params, true, &input, limits)
-                .unwrap()[0],
-            -1.3
-        );
-        input.longitudinal.fcw = true;
-        input.longitudinal.acceleration = -3.5;
-        assert_eq!(
-            control
-                .update(&config, &mut params, true, &input, limits)
-                .unwrap()[0],
-            -3.5
-        );
-
-        input.longitudinal.fcw = false;
-        input.longitudinal.stop = false;
-        input.longitudinal.acceleration = 1.5;
-        input.longitudinal.jerk = 5.;
-        input.car.speed = 0.;
-        input.longitudinal.speed = 0.;
-        control.road_pitch = 0.2;
-        let [first, _, first_jerk] = control
-            .update(&config, &mut params, true, &input, limits)
-            .unwrap();
-        assert!(first > 0. && first < 0.004);
-        assert_eq!(first_jerk, 5.);
-        for _ in 1..38 {
-            control
-                .update(&config, &mut params, true, &input, limits)
-                .unwrap();
+        for accel in [-0.7, -0.4, -0.3] {
+            assert_eq!(send(0.4, accel, true), (accel, State::Stopping));
         }
-        assert!(control.last > first && control.last < 1.5);
-        // Until the wheels roll the S-curve remains at its initial jerk.
-        input.car.speed = 0.1;
-        input.longitudinal.speed = 0.1;
-        for _ in 0..60 {
-            control
-                .update(&config, &mut params, true, &input, limits)
-                .unwrap();
+        assert_eq!(send(0., -0.3, true), (-0.3, State::Stopping));
+        for accel in [0.05, 0.2, 0.6] {
+            assert_eq!(send(0., accel, false), (accel, State::Pid));
         }
-        assert!((control.last - 1.5).abs() < 1e-12);
-        input.car.brake = true;
-        input.longitudinal.acceleration = -2.;
-        assert!(
-            control
-                .update(&config, &mut params, true, &input, limits)
-                .unwrap()[0]
-                <= -2.
-        );
+        assert_eq!(send(1., f64::NAN, false), (0., State::Pid));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

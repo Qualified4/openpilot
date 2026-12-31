@@ -1,6 +1,5 @@
 use crate::{
     car_state::CarState,
-    following::{FollowingTime, GapParameters},
     lane_change_gap::{Plan, Tracker},
     model::Model,
     parameters::Parameters,
@@ -104,8 +103,6 @@ pub struct CarrotPlanner {
     pub config: Config,
     pub frame: u64,
     params_count: u32,
-    pub lead_response: i32,
-    pub following: FollowingTime,
     pub traffic_state: TrafficState,
     pub x_state: XState,
     /// Move the filtered stop closer as the car drives, so that it does not come in late.
@@ -159,8 +156,6 @@ impl CarrotPlanner {
             config: Config::default(),
             frame: 0,
             params_count: 0,
-            lead_response: 0,
-            following: FollowingTime::default(),
             traffic_state: TrafficState::Off,
             x_state: XState::Cruise,
             stop_moves_with_car: false,

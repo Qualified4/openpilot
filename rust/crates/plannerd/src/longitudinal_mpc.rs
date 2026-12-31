@@ -1,30 +1,30 @@
+//! The experimental mode's planner: the acados MPC that blends the model's path with the leads and
+//! the set speed. ACC is planned by `idm`; the shared acados bundle stays for this mode and for the
+//! lateral MPC.
 use crate::{
-    carrot::CarrotPlanner,
-    gap_recovery::LeadGapState,
-    lead_response::LeadResponseState,
+    lead::Lead,
     radar::Radar,
-    solver::{Acados, Field, Kind},
-    types::{MpcSource, Personality, PlannerMode},
+    solver::{Acados, Field, Kind, Statistic},
+    types::{MpcSource, Personality},
     Error,
 };
+use openpilot_control_policy::math::{clip, interp};
 use std::path::Path;
 
-mod clearance;
-mod cost;
-mod elastic_gap;
-mod far_cutout;
-mod gaps;
-mod lead_jerk;
-mod obstacles;
-mod reference;
-mod safety_gap;
-mod stop_gap;
-mod trajectory;
-mod update;
-pub use clearance::{Clearance, Frame};
-pub use cost::Weights;
-pub use reference::Diagnostics;
-pub use trajectory::{desired_distance, safe_distance, stopped_equivalence, TIMES};
+const fn times() -> [f64; 13] {
+    let mut values = [0.; 13];
+    let mut index = 0;
+    while index <= 12 {
+        let ratio = index as f64 / 12.;
+        values[index] = 10. * (ratio * ratio);
+        index += 1;
+    }
+    values
+}
+pub const TIMES: [f64; 13] = times();
+
+/// Position, speed, acceleration, change of acceleration and jerk.
+const COSTS: [f64; 6] = [0., 0.1, 0.2, 5., 40., 1.];
 
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct Reference {
@@ -35,238 +35,189 @@ pub struct Reference {
 }
 
 pub struct Input<'a> {
-    pub carrot: &'a mut CarrotPlanner,
     pub radar: &'a Radar,
     pub reset: bool,
     pub cruise: f64,
     pub reference: Reference,
     pub personality: Personality,
     pub previous_accel_constraint: bool,
-    pub change_cost_starting: f64,
-    pub response_enabled: bool,
-    pub lead_tuning_enabled: bool,
-    pub safety_distance: bool,
-    pub elastic_ready: bool,
-    pub sample_ns: u64,
-    pub predecel: bool,
-    pub gap_enabled: bool,
-    pub track_frames: [u64; 2],
-    pub measured_acceleration: f64,
-    pub pitch_rad: f64,
-    pub cutout_enabled: bool,
-    /// carrot's Tesla stop-line endpoint (already less STOP_BUFFER).
-    pub tesla_stop_distance: Option<f64>,
+    pub stop_distance: f64,
+    pub comfort_brake: f64,
 }
 
 pub struct LongitudinalMpc {
     solver: Acados,
-    weight_cache: cost::WeightCache,
-    comfort_states: [crate::braking_gap::LeadComfortState; 2],
-    pub mode: PlannerMode,
-    /// Separate the reference path from the tracking MPC. On in the product.
-    pub two_layer: bool,
-    /// 0 to 1: a followed lead starts to brake hard. Zero without `two_layer`.
-    pub(crate) urgent: f64,
-    /// How fast the request may get harder, 0 for the usual rate. Zero without `two_layer`.
-    pub(crate) jump: f64,
-    pub diagnostics: Diagnostics,
-    /// Lines for the log. The caller takes them after each update.
-    pub notes: Vec<String>,
-    accel_forecasts: [reference::AccelForecast; 2],
-    far_cutout: far_cutout::FarCutout,
     dt: f64,
+    /// The change cost that the solver holds now.
+    written: Option<f64>,
+    following: Following,
+    initial: [f64; 3],
+    previous_acceleration: [f64; 13],
     pub source: MpcSource,
+    /// The last plan, by ACC or by this solver: position, speed and acceleration.
     pub x: [[f64; 3]; 13],
-    pub u: [[f64; 1]; 12],
-    pub parameters: [[f64; 8]; 13],
-    pub reference: [[f64; 6]; 13],
-    pub initial: [f64; 3],
-    pub speed: [f64; 13],
-    pub acceleration: [f64; 13],
     pub jerk: [f64; 12],
-    pub previous_acceleration: [f64; 13],
     pub following_time: f64,
     pub desired_distance: f64,
-    pub base_desired_distances: [f64; 2],
-    pub danger_factor: f64,
-    pub predicted_danger_margin: f64,
     pub change_cost: f64,
-    pub jerk_cost_factor: f64,
-    pub response_active: bool,
-    pub response_level: i32,
-    response_state: LeadResponseState,
-    stop_grace: stop_gap::StopGrace,
-    highway_following: bool,
-    stop_gap: stop_gap::StopGapWeight,
-    pub hdp_active: bool,
-    pub hdp_level: u8,
-    elastic: elastic_gap::ElasticGap,
-    elastic_room: Option<[f64; 13]>,
-    safety_inverse_decel: Option<f64>,
-    cutin_credit: safety_gap::CutinCredit,
-    approach: safety_gap::Approach,
-    lead_jerk: lead_jerk::LeadJerk,
-    solve_failed: bool,
-    gap_states: [LeadGapState; 2],
-    gap_predicted_speed: [f64; 13],
-    pub gap_margins: [[f64; 2]; 13],
-    pub status: bool,
-    pub crash_count: u64,
+    crash_count: u64,
     pub solution_status: i32,
+    solve_failed: bool,
     pub times: [f64; 4],
     last_warning: f64,
-    pub cruise_minimum_accel: f64,
-    pub maximum_accel: f64,
+    maximum_accel: f64,
+}
+
+/// The following time of this mode. A wider setting comes in slowly, a narrower one waits for the
+/// brake to be released.
+#[derive(Debug)]
+struct Following {
+    value: f64,
+    base: Option<f64>,
+}
+
+impl Following {
+    const GAPS: [f64; 4] = [1.1, 1.3, 1.45, 1.6];
+
+    fn update(&mut self, personality: Personality, acceleration: f64) -> f64 {
+        let gap = Self::GAPS[personality.index()];
+        let target = if acceleration <= -0.2 {
+            gap.max(self.base.unwrap_or(gap))
+        } else {
+            gap
+        };
+        self.base = Some(target);
+        self.value = target.min(self.value + 0.30 * 0.05);
+        self.value
+    }
+}
+
+impl Default for Following {
+    fn default() -> Self {
+        Self {
+            value: 1.5,
+            base: None,
+        }
+    }
+}
+
+fn safe_distance(speed: f64, follow: f64, input: &Input<'_>) -> f64 {
+    speed.powi(2) / (2. * input.comfort_brake) + follow * speed + input.stop_distance
+}
+
+fn stopped_equivalence(speed: f64) -> f64 {
+    speed.powi(2) / (2. * 2.5)
+}
+
+/// Positions and speeds of a lead at the nodes.
+fn lead_path(lead: &Lead, ego_speed: f64) -> [[f64; 2]; 13] {
+    let (distance, speed, acceleration, tau) = if lead.status {
+        (lead.d_rel, lead.v_lead, lead.a_lead_k, lead.a_lead_tau)
+    } else {
+        (50., ego_speed + 10., 0., 1.5)
+    };
+    let nearest = ((ego_speed + speed) / 2.) * (ego_speed - speed) / (4. * 2.);
+    let distance = clip(distance, nearest, 1e8);
+    let speed = clip(speed, 0., 1e8);
+    let acceleration = clip(acceleration, -10., 5.);
+    let (mut gained, mut driven, mut previous) = (0., 0., 0.);
+    TIMES.map(|time| {
+        let dt = time - previous;
+        gained += dt * acceleration * (-tau * time.powi(2) / 2.).exp();
+        let now = clip(speed + gained, 0., 1e8);
+        driven += dt * now;
+        previous = time;
+        [distance + driven, now]
+    })
 }
 
 impl LongitudinalMpc {
-    pub fn gap_elastic(&self) -> f32 {
-        if self.hdp_active && self.source != MpcSource::Lead1 && self.elastic.fraction.is_finite() {
-            self.elastic.fraction.clamp(0., 1.)
-        } else {
-            0.
-        }
-    }
-
     pub fn solve_failed(&self) -> bool {
         self.solve_failed
     }
 
-    pub fn load(directory: &Path, mode: PlannerMode, dt: f64) -> Result<Self, Error> {
+    pub fn load(directory: &Path, dt: f64) -> Result<Self, Error> {
         let mut owner = Self {
             solver: Acados::load(directory, Kind::Longitudinal)?,
-            weight_cache: cost::WeightCache::default(),
-            comfort_states: std::array::from_fn(|_| {
-                crate::braking_gap::LeadComfortState::default()
-            }),
-            mode,
-            two_layer: true,
-            urgent: 0.,
-            jump: 0.,
-            diagnostics: Diagnostics::default(),
-            notes: Vec::new(),
-            accel_forecasts: Default::default(),
-            far_cutout: Default::default(),
             dt,
+            written: None,
+            following: Following::default(),
+            initial: [0.; 3],
+            previous_acceleration: [0.; 13],
             source: MpcSource::Cruise,
             x: [[0.; 3]; 13],
-            u: [[0.; 1]; 12],
-            parameters: [[0.; 8]; 13],
-            reference: [[0.; 6]; 13],
-            initial: [0.; 3],
-            speed: [0.; 13],
-            acceleration: [0.; 13],
             jerk: [0.; 12],
-            previous_acceleration: [0.; 13],
             following_time: 1.,
             desired_distance: 0.,
-            base_desired_distances: [0.; 2],
-            danger_factor: 0.8,
-            predicted_danger_margin: 1000.,
-            change_cost: 200.,
-            jerk_cost_factor: 1.,
-            response_active: false,
-            response_level: 0,
-            response_state: LeadResponseState::default(),
-            stop_grace: stop_gap::StopGrace::default(),
-            highway_following: false,
-            stop_gap: stop_gap::StopGapWeight::default(),
-            hdp_active: false,
-            hdp_level: 0,
-            elastic: Default::default(),
-            elastic_room: None,
-            safety_inverse_decel: None,
-            cutin_credit: safety_gap::CutinCredit::default(),
-            approach: safety_gap::Approach::default(),
-            lead_jerk: lead_jerk::LeadJerk::default(),
-            solve_failed: false,
-            gap_states: std::array::from_fn(|_| LeadGapState::default()),
-            gap_predicted_speed: [0.; 13],
-            gap_margins: [[0.; 2]; 13],
-            status: false,
+            change_cost: 0.,
             crash_count: 0,
             solution_status: 0,
+            solve_failed: false,
             times: [0.; 4],
             last_warning: 0.,
-            cruise_minimum_accel: 0.,
             maximum_accel: 0.,
         };
         owner.reset()?;
         // Pre-warm the acados QP solver once at startup (before entering the live loop) so first-tick
         // JIT/page-fault initialization does not push tick 0 over the 50 ms real-time budget.
-        owner.warmup()?;
+        for stage in 0..13 {
+            owner.solver.set(
+                stage,
+                Field::Parameters,
+                &[-4., 2., 100., 0., 1.45, 0.8, 2.4, 3.5],
+            )?;
+        }
+        owner.solver.set(0, Field::LowerBound, &owner.initial)?;
+        owner.solver.set(0, Field::UpperBound, &owner.initial)?;
+        let _ = owner.solver.solve();
+        owner.reset()?;
         Ok(owner)
     }
 
-    fn warmup(&mut self) -> Result<(), Error> {
+    fn reset(&mut self) -> Result<(), Error> {
+        self.solver.reset()?;
         for stage in 0..13 {
-            self.parameters[stage] = [-4., 2., 100., 0., 1.45, 0.8, 2.4, 3.5];
+            let width = if stage < 12 { 6 } else { 5 };
             self.solver
-                .set(stage, Field::Parameters, &self.parameters[stage])?;
+                .set(stage, Field::Reference, &[0.; 6][..width])?;
+            self.solver.set(stage, Field::State, &[0.; 3])?;
         }
-        self.solver.set(0, Field::LowerBound, &self.initial)?;
-        self.solver.set(0, Field::UpperBound, &self.initial)?;
-        let _ = self.solver.solve();
-        self.reset()?;
-        self.solve_failed = false;
-        self.solution_status = 0;
-        self.times = [0.; 4];
+        self.x = [[0.; 3]; 13];
+        self.jerk = [0.; 12];
+        self.previous_acceleration = [0.; 13];
+        self.initial = [0.; 3];
+        self.crash_count = 0;
+        self.last_warning = 0.;
+        self.written = None;
+        self.write_costs(COSTS[4])
+    }
+
+    fn write_costs(&mut self, change: f64) -> Result<(), Error> {
+        self.change_cost = change;
+        if self.written == Some(change) {
+            return Ok(());
+        }
+        self.written = None;
+        let mut weights = [0.; 36];
+        for (i, cost) in COSTS.into_iter().enumerate() {
+            weights[i * 7] = cost;
+        }
+        for (stage, time) in TIMES[..12].iter().enumerate() {
+            weights[28] = change * interp(*time, &[0., 1., 2.], &[1., 1., 0.])?;
+            self.solver.set(stage, Field::Weights, &weights)?;
+            self.solver
+                .set(stage, Field::LowerSlack, &[1e6, 1e6, 1e6, 100.])?;
+        }
+        let terminal: [f64; 25] = std::array::from_fn(|i| weights[(i / 5) * 6 + i % 5]);
+        self.solver.set(12, Field::Weights, &terminal)?;
+        self.written = Some(change);
         Ok(())
     }
 
-    pub fn reset(&mut self) -> Result<(), Error> {
-        self.weight_cache = cost::WeightCache::default();
-        self.stop_grace.reset();
-        self.accel_forecasts = Default::default();
-        self.far_cutout = Default::default();
-        self.highway_following = false;
-        self.comfort_states =
-            std::array::from_fn(|_| crate::braking_gap::LeadComfortState::default());
-        self.solver.reset()?;
-        self.speed = [0.; 13];
-        self.acceleration = [0.; 13];
-        self.previous_acceleration = [0.; 13];
-        self.jerk = [0.; 12];
-        self.reference = [[0.; 6]; 13];
-        for stage in 0..12 {
-            self.solver
-                .set(stage, Field::Reference, &self.reference[stage])?;
-        }
-        self.solver
-            .set(12, Field::Reference, &self.reference[12][..5])?;
-        self.x = [[0.; 3]; 13];
-        self.u = [[0.; 1]; 12];
-        self.parameters = [[0.; 8]; 13];
-        for stage in 0..13 {
-            self.solver.set(stage, Field::State, &[0.; 3])?;
-        }
-        self.last_warning = 0.;
-        self.status = false;
-        self.crash_count = 0;
-        self.predicted_danger_margin = 1000.;
-        self.solution_status = 0;
-        self.response_active = false;
-        self.response_level = 0;
-        self.response_state = LeadResponseState::default();
-        self.stop_gap = stop_gap::StopGapWeight::default();
-        self.hdp_active = false;
-        self.elastic = Default::default();
-        self.elastic_room = None;
-        self.safety_inverse_decel = None;
-        self.cutin_credit = safety_gap::CutinCredit::default();
-        self.approach = safety_gap::Approach::default();
-        self.lead_jerk.clear();
-        self.gap_states = std::array::from_fn(|_| LeadGapState::default());
-        self.gap_margins = [[0.; 2]; 13];
-        self.times = [0.; 4];
-        self.initial = [0.; 3];
-        self.set_weights(Weights::default())
-    }
-
+    /// Where the next plan starts from.
     pub fn current_state(&mut self, speed: f64, acceleration: f64) -> Result<(), Error> {
         let previous = self.initial[1];
-        self.initial[1] = speed;
-        self.initial[2] = acceleration;
+        self.initial = [0., speed, acceleration];
         if (previous - speed).abs() > 2. {
             for stage in 0..13 {
                 self.solver.set(stage, Field::State, &self.initial)?;
@@ -275,8 +226,158 @@ impl LongitudinalMpc {
         Ok(())
     }
 
-    pub fn acceleration_limits(&mut self, minimum: f64, maximum: f64) {
-        self.cruise_minimum_accel = minimum;
-        self.maximum_accel = maximum;
+    pub fn maximum_acceleration(&mut self, value: f64) {
+        self.maximum_accel = value;
+    }
+
+    /// Forget the plan and hold this acceleration.
+    pub fn hold(&mut self, acceleration: f64) {
+        self.previous_acceleration.fill(acceleration);
+    }
+
+    /// Takes over a plan that ACC has made.
+    pub(crate) fn adopt(&mut self, plan: &crate::idm::Plan, source: MpcSource) {
+        for (row, time) in self.x.iter_mut().zip(TIMES) {
+            let [speed, acceleration, _] = plan.at(time);
+            *row = [0., speed, acceleration];
+        }
+        for i in 1..13 {
+            self.x[i][0] = self.x[i - 1][0]
+                + (self.x[i][1] + self.x[i - 1][1]) / 2. * (TIMES[i] - TIMES[i - 1]);
+        }
+        self.jerk = std::array::from_fn(|i| plan.at(TIMES[i])[2]);
+        self.previous_acceleration = self.x.map(|row| row[2]);
+        self.source = source;
+        self.solve_failed = false;
+        self.solution_status = 0;
+        self.crash_count = 0;
+        self.change_cost = 0.;
+    }
+
+    pub fn crashes(&self, threshold: u64) -> bool {
+        self.crash_count > threshold
+    }
+
+    pub fn update(
+        &mut self,
+        input: &Input<'_>,
+        clock: &mut impl FnMut() -> f64,
+    ) -> Result<Option<i32>, Error> {
+        let [_, speed, acceleration] = self.initial;
+        let follow = self.following.update(input.personality, acceleration);
+        self.following_time = follow;
+        let leads = [&input.radar.lead_one, &input.radar.lead_two];
+        let paths = leads.map(|lead| lead_path(lead, speed));
+        self.desired_distance = if input.radar.has_lead() {
+            let lead = usize::from(!leads[0].status);
+            safe_distance(speed, follow, input) - stopped_equivalence(paths[lead][0][1])
+        } else {
+            0.
+        };
+        let origin = input.reference.x[0];
+        let mut position = origin;
+        let mut source = MpcSource::Cruise;
+        let mut obstacles = [[0.; 2]; 13];
+        self.write_costs(if input.previous_accel_constraint {
+            COSTS[4]
+        } else {
+            0.
+        })?;
+        for i in 0..13 {
+            obstacles[i] = paths.map(|path| path[i][0] + stopped_equivalence(path[i][1]));
+            let set = TIMES[i] * clip(input.cruise, speed - 2., 1e3) + origin;
+            if i > 0 {
+                position += (input.reference.speed[i] + input.reference.speed[i - 1]) / 2.
+                    * (TIMES[i] - TIMES[i - 1]);
+            }
+            if i == 1 && position < set {
+                source = MpcSource::E2e;
+            }
+            let row = [
+                0.,
+                position.min(set),
+                input.reference.speed[i],
+                input.reference.acceleration[i],
+                0.,
+                input.reference.jerk[i],
+            ];
+            self.solver
+                .set(i, Field::Reference, &row[..if i < 12 { 6 } else { 5 }])?;
+            let (low, high) = if input.reset {
+                (acceleration, acceleration)
+            } else {
+                (-4., self.maximum_accel)
+            };
+            self.solver.set(
+                i,
+                Field::Parameters,
+                &[
+                    low,
+                    high.max(0.),
+                    obstacles[i][0].min(obstacles[i][1]),
+                    self.previous_acceleration[i],
+                    follow,
+                    1.,
+                    input.comfort_brake,
+                    input.stop_distance,
+                ],
+            )?;
+        }
+        let warning = self.run(clock)?;
+        let close = |lead: usize| {
+            (0..13).any(|i| {
+                obstacles[i][lead] - safe_distance(self.x[i][1], follow, input) < self.x[i][0]
+            })
+        };
+        if close(0) {
+            source = MpcSource::Lead0;
+        }
+        if close(1) && obstacles[0][1] != obstacles[0][0] {
+            source = MpcSource::Lead1;
+        }
+        self.source = source;
+        let crashed = (0..13).any(|i| TIMES[i] < 5. && paths[0][i][0] - self.x[i][0] < 0.25);
+        self.crash_count = if crashed && leads[0].model_prob > 0.9 {
+            self.crash_count + 1
+        } else {
+            0
+        };
+        Ok(warning)
+    }
+
+    fn run(&mut self, clock: &mut impl FnMut() -> f64) -> Result<Option<i32>, Error> {
+        self.solve_failed = false;
+        self.solver.set(0, Field::LowerBound, &self.initial)?;
+        self.solver.set(0, Field::UpperBound, &self.initial)?;
+        self.solution_status = self.solver.solve();
+        self.times = [
+            Statistic::TotalTime,
+            Statistic::QpTime,
+            Statistic::LinearizationTime,
+            Statistic::IntegratorTime,
+        ]
+        .map(|field| self.solver.statistic(field));
+        for (stage, row) in self.x.iter_mut().enumerate() {
+            self.solver.get(stage, Field::State, row)?;
+        }
+        for (stage, value) in self.jerk.iter_mut().enumerate() {
+            self.solver
+                .get(stage, Field::Control, std::slice::from_mut(value))?;
+        }
+        let accelerations = self.x.map(|row| row[2]);
+        for (value, time) in self.previous_acceleration.iter_mut().zip(TIMES) {
+            *value = interp(time + self.dt, &TIMES, &accelerations)?;
+        }
+        let now = clock();
+        let mut warning = None;
+        if self.solution_status != 0 {
+            self.solve_failed = true;
+            if now > self.last_warning + 5. {
+                self.last_warning = now;
+                warning = Some(self.solution_status);
+            }
+            self.reset()?;
+        }
+        Ok(warning)
     }
 }

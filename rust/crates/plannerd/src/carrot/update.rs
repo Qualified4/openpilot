@@ -1,9 +1,5 @@
 use super::{CarrotPlanner, HeldStop, Input, Parameters, PlannerMode, TrafficState, XState};
-use crate::{
-    following::{self, FollowingInput},
-    traffic_stop::ModelLeadInput,
-    Error,
-};
+use crate::{traffic_stop::ModelLeadInput, Error};
 use openpilot_control_policy::math::{maximum, minimum};
 
 /// Frames (20 Hz) a red stop outlives its last red reading (bin9208 03782e4e6).
@@ -30,12 +26,6 @@ impl CarrotPlanner {
         self.signal_policy(input, suspended);
         self.signal_lead_present = input.radar.lead_one.status;
         self.parameters_update(parameters)?;
-        self.lead_response = following::response_for_gap(
-            self.config.response_base,
-            &self.config.response_overrides,
-            input.personality,
-        )
-        .clamp(0, 5);
         self.update_desire(input)?;
         self.events.clear();
         self.soft_hold_active = input.car.soft_hold_active;
@@ -205,39 +195,6 @@ impl CarrotPlanner {
         };
         self.stop_x_rate_limited = Some(limited);
         Ok([raw, limited])
-    }
-
-    pub fn following_time(
-        &mut self,
-        personality: crate::types::Personality,
-        speed: f64,
-        acceleration: f64,
-    ) -> Result<f64, Error> {
-        self.following.update(
-            FollowingInput {
-                personality,
-                speed,
-                acceleration,
-            },
-            &self.config.gaps,
-        )
-    }
-
-    /// What `following_time` is about to return, without advancing its ramps.
-    pub fn next_following_time(
-        &self,
-        personality: crate::types::Personality,
-        speed: f64,
-        acceleration: f64,
-    ) -> Result<f64, Error> {
-        self.following.clone().update(
-            FollowingInput {
-                personality,
-                speed,
-                acceleration,
-            },
-            &self.config.gaps,
-        )
     }
 
     pub fn stopping(&self) -> bool {

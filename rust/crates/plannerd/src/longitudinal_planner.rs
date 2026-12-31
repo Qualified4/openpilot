@@ -1,10 +1,12 @@
 use crate::{
     carrot::{self, CarrotPlanner},
     coasting::CruiseCoastingPlan,
+    idm,
     longitudinal_mpc::{LongitudinalMpc, Reference},
     model::Model,
     parameters::Parameters,
     radar::Radar,
+    types::{MpcSource, PlannerMode},
     Error,
 };
 use openpilot_cereal::car_capnp::car_control::actuators::LongControlState;
@@ -49,6 +51,8 @@ pub struct Input<'a> {
     pub long_active_checks: bool,
     /// Current lead and ego measurements, drive gear, and no driver cancel.
     pub lead_tuning_checks: bool,
+    /// radarState is current and its radar reports no fault.
+    pub radar_valid: bool,
     /// The leads as radarState and the fast radar overlay report them, before any with broken
     /// values is dropped.
     pub reported: [Radar; 2],
@@ -61,6 +65,14 @@ pub struct Input<'a> {
 
 pub struct LongitudinalPlanner {
     vehicle: Vehicle,
+    pub mode: PlannerMode,
+    idm: idm::Engine,
+    pub idm_log: idm::Log,
+    idm_status: idm::Status,
+    /// A line for the log. The caller takes it after each update.
+    pub note: Option<String>,
+    pub hdp_active: bool,
+    pub hdp_level: u8,
     pub mpc: LongitudinalMpc,
     pub fcw: bool,
     dt: f64,
@@ -71,17 +83,12 @@ pub struct LongitudinalPlanner {
     pub target_speed: f64,
     pub target_jerk: f64,
     pub should_stop: bool,
-    pub lead_preview: f64,
-    pub preview_action_time: f64,
-    pub preview_acceleration: f64,
     track_ids: [i32; 2],
     pub track_frames: [u64; 2],
     pub speed_trajectory: [f64; 17],
     pub accel_trajectory: [f64; 17],
     pub jerk_trajectory: [f64; 17],
     pub cluster_ratio: f64,
-    reset_decel_timer: u64,
-    reset_decel_start: f64,
     pub cruise_kph: f64,
     coasting: CruiseCoastingPlan,
     pub coasting_percent: i32,
@@ -110,7 +117,14 @@ impl LongitudinalPlanner {
             tesla_blended: false,
             bump_released: None,
             vehicle,
-            mpc: LongitudinalMpc::load(directory, crate::types::PlannerMode::Acc, dt)?,
+            mode: PlannerMode::Acc,
+            idm: idm::Engine::new(dt),
+            idm_log: idm::Log::default(),
+            idm_status: idm::Status::Ok,
+            note: None,
+            hdp_active: false,
+            hdp_level: 0,
+            mpc: LongitudinalMpc::load(directory, dt)?,
             fcw: false,
             dt,
             desired_acceleration: acceleration,
@@ -120,17 +134,12 @@ impl LongitudinalPlanner {
             target_speed: 0.,
             target_jerk: 0.,
             should_stop: false,
-            lead_preview: 0.,
-            preview_action_time: 0.,
-            preview_acceleration: 0.,
             track_ids: [-1; 2],
             track_frames: [0; 2],
             speed_trajectory: [0.; 17],
             accel_trajectory: [0.; 17],
             jerk_trajectory: [0.; 17],
             cluster_ratio: 1.,
-            reset_decel_timer: 0,
-            reset_decel_start: 0.,
             cruise_kph: 0.,
             coasting: CruiseCoastingPlan::default(),
             coasting_percent: 0,
@@ -156,6 +165,15 @@ impl LongitudinalPlanner {
             }
         }
         Ok(result)
+    }
+
+    /// Share of the next lower gap setting's difference that HDP uses now.
+    pub fn gap_elastic(&self) -> f32 {
+        if self.hdp_active && self.mpc.source != MpcSource::Lead1 {
+            self.idm.elastic() as f32
+        } else {
+            0.
+        }
     }
 
     fn update_tracks(&mut self, radar: &Radar) {
