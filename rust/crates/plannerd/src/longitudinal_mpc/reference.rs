@@ -75,13 +75,15 @@ const TOWN_SPEED: f64 = 12.;
 /// On the road a small error to the goal is closed this much more slowly, s. The speed of a lead
 /// wavers there all the time, and following that is what makes the ride restless.
 const ROAD_CLOSE_TIME: f64 = 4.;
+/// Closing speed for a wide gap is shed at this rate on the way back to the steady gap, m/s2.
+const CHASE_SHED: f64 = 0.15;
 /// A lead that brakes harder than this, m/s2, up to 0.5 more, does more than waver.
 const WAVER_LIMIT: f64 = -0.6;
 /// On the road nothing is added to lead braking from here on, m/s2, up to 0.5 more: it is taken in
 /// full already, and more only makes the peak higher.
 const DEEPENING_LIMIT: f64 = -1.8;
 /// Share of a brake that gets harder which the comfort forecast adds.
-const DEEPENING_GAIN: f64 = 3.;
+const DEEPENING_GAIN: f64 = 1.5;
 /// Time from a full brake request to its effect, as if the car did nothing until then, s.
 const BRAKE_LAG: f64 = 0.8;
 /// How much speed a lead is believed to be going to lose for each second it has been followed,
@@ -105,9 +107,12 @@ fn speed_up_time(speed: f64) -> f64 {
     (0.8 + 0.15 * speed).min(2.5)
 }
 
-/// How much faster than its lead the car may get by accelerating, m/s.
-fn chase_speed(lead: f64) -> f64 {
-    0.5 + 0.1 * lead
+/// How much faster than its lead the car may get by accelerating, m/s. `spare` is the distance left
+/// to the goal, m. More than the small error that `close_time` closes allows more speed.
+fn chase_speed(lead: f64, spare: f64) -> f64 {
+    let base = 0.5 + 0.1 * lead;
+    let free = (spare - base * close_time(lead)).max(0.);
+    (base.powi(2) + 2. * CHASE_SHED * free).sqrt()
 }
 
 /// The lead acceleration used for the comfort forecast. Distance and speed are never filtered.
@@ -476,8 +481,9 @@ pub(super) fn path(speed: f64, goals: [Option<Goal>; 3], bounds: &Bounds) -> Pat
                         .and_then(|index| goals[index])
                         .map_or((target, 0.), |goal| {
                             let lead = goal.v[i];
+                            let spare = goal.x[i] - lead * (TIMES[i] - time) - x;
                             (
-                                target.min(lead + chase_speed(lead)),
+                                target.min(lead + chase_speed(lead, spare)),
                                 ((lead - goal.v[i - 1]) / span).max(0.),
                             )
                         });
@@ -609,6 +615,31 @@ mod tests {
             assert!(path.v.iter().all(|v| *v >= 0.));
             assert!(path.x.windows(2).all(|pair| pair[0] <= pair[1]));
         }
+    }
+
+    #[test]
+    fn a_wide_gap_is_closed_faster_and_a_small_error_as_before() {
+        for lead in [0., 5., 12.7, 22., 30.] {
+            let base = 0.5 + 0.1 * lead;
+            let near = base * close_time(lead);
+            // A missing distance and all errors up to the limit change nothing.
+            for spare in [-5., 0., 0.5 * near, near] {
+                assert_eq!(chase_speed(lead, spare), base);
+            }
+            // From there the speed rises without a step, and is shed at a constant rate.
+            assert!(chase_speed(lead, near + 0.01) - base < 0.01);
+            for free in [5., 20., 60.] {
+                let speed = chase_speed(lead, near + free);
+                assert!(speed > base);
+                assert!((speed.powi(2) - base.powi(2) - 2. * CHASE_SHED * free).abs() < 1e-9);
+            }
+        }
+        // 35 m behind the goal the car speeds up more than it may 5 m behind it.
+        let after = |spare: f64| {
+            let gap = steady_gap(setting(4.25), 12.7, STOP) + spare;
+            path(14., [Some(goal(gap, 12.7, 0., 14.)), None, None], &OPEN).v[8]
+        };
+        assert!(after(35.) > after(5.) + 1., "{} {}", after(35.), after(5.));
     }
 
     #[test]
