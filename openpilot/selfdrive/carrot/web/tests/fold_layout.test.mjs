@@ -11,7 +11,7 @@ test("Fold categories put frequent controls first without changing catalog order
     category.groups.flatMap(group => (group.groups || [group]).flatMap(subgroup =>
       subgroup.params.map(name => ({ group: group.id, item: { name } })))));
   const leading = {
-    gap: ["StopDistanceCarrot", "CruiseGapLevels"],
+    gap: ["CruiseGapLevels", "CruiseOnDist"],
     steer: [
       "LateralTorqueAccelFactor", "LateralTorqueFriction",
       "LateralTorqueKpV", "LateralTorqueKiV", "LateralTorqueKf", "LateralTorqueKd",
@@ -37,9 +37,9 @@ test("Fold categories put frequent controls first without changing catalog order
     assert.equal(sorted.length, entries.length);
   }
   assert.deepEqual(prioritize(catalog, "all"), catalog);
-  const favorites = catalog.filter(row => ["UseWideCamera", "CruiseGapLevels", "StopDistanceCarrot"].includes(row.item.name));
+  const favorites = catalog.filter(row => ["UseWideCamera", "LanelessCentering", "CruiseGapLevels"].includes(row.item.name));
   assert.deepEqual(prioritize(favorites, "favorites").map(row => row.item.name),
-    ["StopDistanceCarrot", "CruiseGapLevels", "UseWideCamera"]);
+    ["CruiseGapLevels", "LanelessCentering", "UseWideCamera"]);
 });
 
 test("the car views and device illustration ship as transparent WebP assets", () => {

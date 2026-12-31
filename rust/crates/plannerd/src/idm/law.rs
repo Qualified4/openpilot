@@ -1,11 +1,21 @@
 //! The one law: how much faster than its goal the car may be, `room` metres short of the wanted gap.
 use super::Tuning;
+use openpilot_control_policy::math::smoothstep;
+
+/// Goal speed from which the cushion below the wanted gap is full, m/s (14 km/h). Behind a standing
+/// goal there is none: a stop must not creep closer.
+const CUSHIONED: f64 = 14. / 3.6;
+/// Closing speeds between which the cushion goes, m/s. What a car gives away while it closes in is
+/// missing when the lead brakes hard: with a full cushion a logged hard stop touched.
+const CLOSING: [f64; 2] = [0.3, 0.4];
 
 /// The closing law towards one goal for this frame.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Law {
     /// Constant braking that would use up the spare room exactly, m/s2.
     needed: f64,
+    /// Share of the cushion that is left: none for a car that closes in.
+    soft: f64,
     tuning: Tuning,
 }
 
@@ -16,6 +26,7 @@ impl Law {
         let bend = tuning.gentle(goal_speed).0 * tuning.settle_time;
         Self {
             needed: (closing * closing + 2. * bend * closing) / (2. * room.max(0.) + 4.),
+            soft: 1. - smoothstep((closing - CLOSING[0]) / (CLOSING[1] - CLOSING[0])),
             tuning,
         }
     }
@@ -23,9 +34,13 @@ impl Law {
     /// Wanted speed and how fast it falls per metre driven.
     pub fn speed(&self, room: f64, goal_speed: f64) -> (f64, f64) {
         if room <= 0. {
-            // Below zero behind a standing goal: the car is too close, so it stops the sooner.
-            let slope = 1. / self.tuning.settle_time;
-            return (goal_speed + room * slope, slope);
+            // Below zero behind a standing goal: the car is too close, so it stops the sooner. Behind
+            // a moving one the first metre is given away softly.
+            let cushion = self.tuning.cushion * self.soft * smoothstep(goal_speed / CUSHIONED);
+            let settle = self.tuning.settle_time;
+            let far = room.hypot(cushion);
+            let slope = if far > 0. { -room / far } else { 1. };
+            return (goal_speed - (far - cushion) / settle, slope / settle);
         }
         let (decel, settle) = self.tuning.gentle(goal_speed);
         let bend = decel * settle;
@@ -40,13 +55,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_first_metre_below_the_gap_is_soft_behind_a_moving_lead_only() {
+        let tuning = Tuning::default();
+        let law = Law::new(tuning, 0., 0., 0.);
+        let lost = |room: f64, goal: f64| goal - law.speed(room, goal).0;
+        // c(e) = -(sqrt(e^2 + w^2) - w) / tau with w = 1 m.
+        for room in [-0.2_f64, -1., -4.] {
+            let want = ((room * room + 1.).sqrt() - 1.) / tuning.settle_time;
+            assert!((lost(room, 14. / 3.6) - want).abs() < 1e-12);
+            assert!((lost(room, 30.) - want).abs() < 1e-12);
+            assert!((lost(room, 0.) + room / tuning.settle_time).abs() < 1e-12);
+            let half = lost(room, 7. / 3.6);
+            assert!(half > want && half < lost(room, 0.), "{room}: {half}");
+        }
+        // A car that closes in gets none of it.
+        let closing = Law::new(tuning, 0., 0.4, 0.);
+        assert!((closing.speed(-1., 20.).0 - (20. - 1. / tuning.settle_time)).abs() < 1e-12);
+        for goal in [0., 1., 3., 20.] {
+            for room in [-3., -1., -0.3] {
+                let rise = (law.speed(room + 1e-6, goal).0 - law.speed(room - 1e-6, goal).0) / 2e-6;
+                assert!(
+                    (rise - law.speed(room, goal).1).abs() < 1e-6,
+                    "{goal} {room}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn wanted_speed_is_continuous_and_rises_with_room() {
-        let law = Law::new(Tuning::default(), 20., 3., 0.);
-        for goal in [0., 2., 20.] {
+        for (closing, goal) in [(3., 0.), (3., 2.), (3., 20.), (0., 2.), (0., 20.)] {
+            let law = Law::new(Tuning::default(), 20., closing, 0.);
             let mut last = law.speed(-5., goal).0;
             for i in 1..4000 {
                 let next = law.speed(-5. + f64::from(i) * 0.01, goal).0;
-                assert!(next > last && next - last < 0.08, "{goal} {i}");
+                assert!(next >= last && next - last < 0.08, "{goal} {i}");
                 last = next;
             }
             assert!((law.speed(0., goal).0 - goal).abs() < 1e-12);

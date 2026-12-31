@@ -8,7 +8,6 @@ pub struct Config {
     pub vision_lead_decel: bool,
     pub lane_change_ratio: f64,
     pub cruise_maximum: [f64; 7],
-    pub stop_distance: f64,
     pub eco_over_speed: i32,
     pub navigation_decel: f64,
     pub traffic_stop_adjust: f64,
@@ -23,7 +22,6 @@ impl Default for Config {
             vision_lead_decel: false,
             lane_change_ratio: 1.,
             cruise_maximum: CRUISE_MAX_VALS,
-            stop_distance: 6.,
             eco_over_speed: 2,
             navigation_decel: 1.5,
             traffic_stop_adjust: 2.5,
@@ -44,7 +42,6 @@ impl CarrotPlanner {
                 self.config.vision_lead_decel = parameters.integer("LeadVisionDecel")? == 1;
             }
             40 => {
-                self.config.stop_distance = parameters.float("StopDistanceCarrot")? / 100.;
                 self.config.eco_over_speed = parameters.integer("CruiseEcoControl")?;
                 self.config.navigation_decel =
                     f64::from(parameters.integer("AutoNaviSpeedDecelRate")?) * 0.01;

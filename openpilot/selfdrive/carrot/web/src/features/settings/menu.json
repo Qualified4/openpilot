@@ -36,7 +36,6 @@
         "params": [
           "CruiseGapLevels",
           "LeadVisionDecel",
-          "StopDistanceCarrot",
           "CruiseOnDist",
           "AutoGasTokSpeed",
           "CruiseSpeedUnitBasic"

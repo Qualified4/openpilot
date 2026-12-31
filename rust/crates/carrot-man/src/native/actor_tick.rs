@@ -174,6 +174,7 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
         navi_curve.reset();
         NO_LIMIT_KPH
     };
+    owner.serv.curve_ahead = navi_curve.ahead();
     let onroad = match tick_params.onroad {
         Some(value) => value,
         None => params.get_bool("IsOnroad")?,

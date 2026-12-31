@@ -101,7 +101,7 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 .v2-title.v2-title, #pageTools .page-title.page-title, #pageLogs .page-title.page-title { font-weight: 700; }
 #pageHome :is(#nordicHero, .fold-hardware, .fold-services, .nordic-card, .nordic-quick-value.btn),
 #pageTools .v2-card,
-#pageSetting :is(#foldDistance, #nordicMaster, .setting-screen-items--detail .setting, .setting-context) {
+#pageSetting :is(#nordicMaster, .setting-screen-items--detail .setting, .setting-context) {
   border: 1px solid var(--nordic-card-border);
   border-radius: var(--inset-radius);
   box-shadow: var(--nordic-card-shadow);
@@ -226,14 +226,10 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
 #pageSetting #foldHardware { border-color: var(--nordic-card-border); border-radius: var(--inset-radius); }
 
 /* ── Tuner ──────────────────────────────────────────────────── */
-#foldDistance, #pageSetting .setting-screen-items--detail .setting { background: var(--nordic-surface); }
-#foldDistance { padding: 8px 16px 12px; margin-bottom: 12px; }
-#foldDistance header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-#foldDistance header button:first-child { padding: 0; font-size: 20px; font-weight: 700; letter-spacing: -.03em; }
+#pageSetting .setting-screen-items--detail .setting { background: var(--nordic-surface); }
 .nordic-favorite.nordic-favorite { min-width: 44px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--nordic-muted); font-size: 24px; }
 .nordic-favorite.nordic-favorite[aria-pressed="true"] { color: var(--nordic-mark); }
 .nordic-tuner { display: grid; min-width: 0; gap: 12px; }
-#foldDistance .nordic-tuner { padding-top: 4px; }
 .nordic-road { overflow: hidden; border: 1px solid var(--nordic-card-border); border-radius: 12px; background: var(--nordic-well); }
 .nordic-road--gap { background: var(--nordic-stage); }
 /* The whole drawing always fits; only the road spills to the sides of the card. */
@@ -493,10 +489,6 @@ html :is(#nordicLiveDrive, #appDialogConfirm.btn--filled, #updateCard .nordic-up
   #pageTools .bento-manage__grid > :nth-child(-n+2) { border-top-color: transparent; }
 }
 @media (width < 850px) {
-  /* The card above already shows this setting. */
-  #foldDistance:not([hidden]) ~ #nordicMaster button[data-nordic-setting="StopDistanceCarrot"],
-  #foldDistance:not([hidden]) ~ #nordicMaster h3:has(+ [data-nordic-setting="StopDistanceCarrot"]):has(+ * + h3),
-  #foldDistance:not([hidden]) ~ #nordicMaster h3:has(+ [data-nordic-setting="StopDistanceCarrot"]:last-child) { display: none; }
   #pageTools .tools-scroll-stack { display: block; }
 }
 @media (width < 480px) {

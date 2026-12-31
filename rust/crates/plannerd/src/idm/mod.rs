@@ -13,7 +13,7 @@ mod tests;
 
 pub use estimate::{Target, DEAD_TIME};
 pub use solve::{NODES, STEP};
-pub use targets::SpeedCap;
+pub use targets::{SpeedAhead, SpeedCap};
 
 use crate::lead::Lead;
 use estimate::{Change, Response, Tracker};
@@ -33,6 +33,8 @@ pub struct Tuning {
     pub settle_time: f64,
     /// Goal speed from which the values for a moving one hold in full, m/s.
     pub moving: f64,
+    /// Rounding of the law below the wanted gap behind a moving lead, m.
+    pub cushion: f64,
     /// Speed error that is left to the sponge, m/s.
     pub sponge: f64,
     pub jerk_cost: f64,
@@ -55,6 +57,7 @@ impl Default for Tuning {
             stop_settle_time: 0.3,
             settle_time: 1.2,
             moving: 0.8,
+            cushion: 1.,
             sponge: 0.6,
             jerk_cost: 1.,
             accel_cost: 0.15,

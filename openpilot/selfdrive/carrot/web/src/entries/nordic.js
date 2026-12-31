@@ -80,10 +80,8 @@ const rowIcons = {
   AutoNaviSpeedCtrlMode: "video", AutoNaviSpeedCtrlEnd: "video", CanfdBvmReverse: "video",
 };
 let section;
-let inlineDistance;
 const categoryBar = document.getElementById("foldCategories");
 const moreCategories = document.getElementById("foldMore");
-const distanceCard = document.getElementById("foldDistance");
 const options = document.querySelector(".fold-options");
 const searchSlot = document.getElementById("nordicSearchSlot");
 document.getElementById("foldFind").onclick = () => {
@@ -157,36 +155,6 @@ function renderCategories() {
   categoryBar.appendChild(more);
 }
 
-function mountDistance(item, group, raw) {
-  const title = settingItemTitle(item, item.name);
-  const model = window.CarrotNordicSettings.displaySetting(item, LANG);
-  const tuner = window.CarrotNordicSettings.createTuner({
-    document, def: item, model, title, text: getUIText, escape: escapeHtml, initial: raw,
-    async commit(value) {
-      try {
-        const receipt = await writeParam(item.name, value);
-        cacheSettingValue(item.name, receipt.value, group);
-        applyRestoredSettingValuesToRenderedItems({ [item.name]: receipt.value }, { animate: false });
-        return receipt.value;
-      } catch (error) {
-        reportNordicError(error);
-        return readStoredParam(item.name);
-      }
-    },
-    invalid: () => showAppToast(getUIText("setting_value_invalid")),
-  });
-  const head = document.createElement("header");
-  head.innerHTML = '<button type="button"></button><button type="button" class="nordic-favorite"></button>';
-  head.firstChild.textContent = title;
-  head.firstChild.onclick = () => selectSettingDetail(group, item.name, true, { nordicList: true }).catch(reportNordicError);
-  head.lastChild.setAttribute("aria-label", getSettingFavoritesLabel());
-  head.lastChild.onclick = () => toggleSettingFavorite(item.name);
-  syncSettingFavoriteButton(head.lastChild, item.name);
-  inlineDistance = tuner;
-  distanceCard.replaceChildren(head, tuner.root);
-  distanceCard.hidden = false;
-}
-
 function renderNordicMaster() {
   const root = document.getElementById("nordicMaster");
   const groups = getSettingGroupsForDisplay().filter(group => !group.virtual);
@@ -219,8 +187,6 @@ function renderNordicMaster() {
     root.dataset.signature = signature;
     root.hidden = false;
     root.replaceChildren();
-    distanceCard.hidden = true;
-    inlineDistance = null;
     renderCategories();
     const names = new Set();
     if (!rows.length) {
@@ -335,10 +301,6 @@ function renderNordicMaster() {
       for (const row of root.querySelectorAll("[data-nordic-setting]")) {
         paintNordicRow(row, values[row.dataset.nordicSetting]);
       }
-      const distance = section !== "all" && rows.find(row => row.item.name === "StopDistanceCarrot");
-      if (distance && values.StopDistanceCarrot != null) {
-        mountDistance(distance.item, distance.group.group, values.StopDistanceCarrot);
-      }
     }).catch(error => {
       if (root.dataset.signature !== signature) return;
       const retry = document.createElement("button");
@@ -378,7 +340,6 @@ function paintNordicRow(row, raw) {
     const status = row.querySelector(".hybrid-switch-status");
     if (status && !toggle.dataset.saving) status.textContent = getUIText("hybrid_immediate", "Saves immediately");
   } else {
-    if (item.name === "StopDistanceCarrot" && raw != null) inlineDistance?.sync(raw);
     const value = row.lastElementChild;
     value.textContent = raw == null ? "—" : formatSettingDisplayValue(item, raw);
     paintNordicMeter(value, item, Number(raw));

@@ -276,8 +276,6 @@ function syncSettingFavoriteButton(button, name) {
 }
 
 function syncSettingFavoriteButtons() {
-  const inlineStar = document.querySelector("#foldDistance .nordic-favorite");
-  if (inlineStar) syncSettingFavoriteButton(inlineStar, "StopDistanceCarrot");
   for (const button of document.querySelectorAll(".setting[data-setting-name] .nordic-favorite")) {
     syncSettingFavoriteButton(button, button.closest(".setting").dataset.settingName);
   }

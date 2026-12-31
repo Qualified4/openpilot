@@ -106,10 +106,11 @@ traffic, the BSD block and the single-line anchor. It replaces the former HDA1 c
 pages with the current catalog, apply it with `git apply --unidiff-zero` and
 validate the edited pages.
 
-## Lead response and final stopping gap
+## Lead response
 
 `longitudinal-4b.patch` adds Korean, English and Chinese MANUAL explanations
-for `LeadAccelResponse` and `StopDistanceCarrot`. Generate the staging pages
+for `LeadAccelResponse`. `StopDistanceCarrot` is removed: the stop distance is fixed at 3.5 m,
+so its three pages are no longer generated. Generate the staging pages
 with the current catalog, apply the patch with `git apply --unidiff-zero` and
 validate the edited pages. On pages with existing manual text, merge the
 matching regions by setting key.

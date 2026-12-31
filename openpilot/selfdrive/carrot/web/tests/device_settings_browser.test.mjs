@@ -8,8 +8,8 @@ import { chromium } from "playwright-core";
 const dir = path.resolve(fileURLToPath(new URL("../", import.meta.url)));
 const executablePath = process.env.CHROMIUM_PATH || chromium.executablePath();
 const skip = !existsSync(executablePath) && "Set CHROMIUM_PATH to run browser checks";
-const items = { CRUISE: [{ name: "StopDistanceCarrot", group: "CRUISE", title: "정차 거리", min: 200, max: 1000, default: 600, unit: 1 }] };
-const values = { StopDistanceCarrot: 600, DeviceType: "mici", DongleId: "a1b2c3d4e5f60718", HardwareSerial: "1a2b3c4d", LanguageSetting: "main_ko", SoftwareMenu: 0 };
+const items = { CRUISE: [{ name: "CruiseOnDist", group: "CRUISE", title: "크루즈 시작 거리", min: 0, max: 2500, default: 0, unit: 1 }] };
+const values = { CruiseOnDist: 600, DeviceType: "mici", DongleId: "a1b2c3d4e5f60718", HardwareSerial: "1a2b3c4d", LanguageSetting: "main_ko", SoftwareMenu: 0 };
 
 async function open(browser, width, height) {
   const page = await browser.newPage({ viewport: { width, height }, locale: "ko-KR", reducedMotion: "reduce" });

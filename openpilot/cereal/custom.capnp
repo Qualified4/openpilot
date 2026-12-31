@@ -60,6 +60,8 @@ struct CarrotMan @0x81c2f05a394cf4af {
 	naviSafetyRejection @44 : Text;
 	decelProvider @45 : Text;
 	decelReason @46 : Text;
+	naviCurveDistance @47 : Float32; # to the start of the curve announced by stock navigation, m; 0 none
+	naviCurveSpeed @48 : Float32; # speed to have there, m/s, true speed
 }
 
 struct CarrotNaviState @0xaedffd8f31e7b55d {

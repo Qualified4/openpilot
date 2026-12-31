@@ -310,7 +310,7 @@ The curve target and remaining path distance determine the speed ceiling at the 
 
 Slow or invalid model predictions and isolated yaw-rate spikes are excluded. Late or inaccurate curve predictions can still lead to late deceleration.
 
-On supported Hyundai/Kia CAN-FD vehicles during active stock-navigation guidance on highway ramps and junctions (road class 2–3), stock-navigation curvature points for sharp curves (corrected radius under 100 m) also provide a separate early, gentle (up to 0.9 m/s²) speed candidate. Vision curve speed (`vTurnSpeed`) and lateral behavior remain unchanged, and longitudinal control takes the lower of the two candidates.
+On supported Hyundai/Kia CAN-FD vehicles during active stock-navigation guidance on highway ramps and junctions (road class 2–3), stock-navigation curvature points for sharp curves (corrected radius under 100 m) also provide a separate early, gentle speed candidate. The distance left to the curve sets the speed: the car slows at about 0.5 m/s² and finishes about 1 s before the curve starts. If the curve becomes known late, it can brake harder, as much as the remaining distance needs. Curves without stock-navigation data use the camera speed only. Vision curve speed (`vTurnSpeed`) and lateral behavior remain unchanged, and longitudinal control takes the lower of the two candidates.
 
 The relationship is approximately inverse-square-root: changing 100% to 120% produces about `1 / √1.2`, or 91% of the previous calculated speed. Raise it one step if curves are too fast; lower it if they are too slow.
 
@@ -389,7 +389,7 @@ The stored value is divided by 100 and added to the stop-obstacle position in me
 
 Near a complete stop, the current code uses a fixed -2.0 m instead of the user value, so the final position may not exactly match the setting.
 
-There is one vehicle-relative exception. During an E2E stop with no active `leadOne`, a high-probability, low-speed camera-model vehicle must remain 0–3 m ahead of the planned stop endpoint for five frames (about 0.25 s). For that stop only, the planner uses a +2.0 m virtual-obstacle offset instead of the signal adjustment, allowing the MPC to preserve `StopDistanceCarrot` from the inferred vehicle position. It does not create an SCC/radar object or promote `leadOne`; if confirmation fails, the existing signal-stop and fixed -2.0 m behavior remain unchanged.
+There is one vehicle-relative exception. During an E2E stop with no active `leadOne`, a high-probability, low-speed camera-model vehicle must remain 0–3 m ahead of the planned stop endpoint for five frames (about 0.25 s). For that stop only, the planner uses a +2.0 m virtual-obstacle offset instead of the signal adjustment, allowing the planner to keep the fixed 3.5 m from the inferred vehicle position. It does not create an SCC/radar object or promote `leadOne`; if confirmation fails, the existing signal-stop and fixed -2.0 m behavior remain unchanged.
 
 Adjust by 100 (1 m) at a time under comparable no-lead signal stops, because the automatic vehicle-relative correction can take priority when a stopped vehicle is present. If false signal detection is the problem, diagnose the mode/model decision instead of the distance offset.
 

@@ -135,6 +135,14 @@ pub fn carrot(
     carrot.set_navi_control_allowed(owner.is_some() && state.has_control);
     carrot.set_navi_safety_rejection(decision.safety_rejection.as_str());
     carrot.set_decel_provider(decision.decel_provider.as_str());
+    // The same switch as for the `ncurve` speed.
+    if let Some(curve) = state
+        .curve_ahead
+        .filter(|_| matches!(state.settings.turn_speed_mode, 1 | 2))
+    {
+        carrot.set_navi_curve_distance(float(curve.distance)?);
+        carrot.set_navi_curve_speed(float(curve.speed)?);
+    }
     // plannerd drops what is left of the bump braking once per crossing number.
     match decision.bump_released {
         Some(crossing) => carrot.set_decel_reason(format!("bump_front_over:{crossing}")),
@@ -267,6 +275,38 @@ mod tests {
             let man = man.unwrap();
             assert_eq!(man.get_decel_reason().unwrap(), reason);
             assert_eq!(man.get_desired_source().unwrap(), "hda_bump");
+        }
+    }
+
+    #[test]
+    fn a_curve_ahead_is_published_only_while_curve_speeds_are_on() {
+        let mut state = serv();
+        state.curve_ahead = Some(crate::navi_curve::CurveAhead {
+            distance: 120.,
+            speed: 11.5,
+        });
+        for (mode, want) in [
+            (0, (0., 0.)),
+            (1, (120., 11.5)),
+            (2, (120., 11.5)),
+            (3, (0., 0.)),
+        ] {
+            state.settings.turn_speed_mode = mode;
+            let decision = state.tick(tick(1., 0, None));
+            let bytes = carrot(&state, &decision, "", 1, "").unwrap();
+            let message =
+                capnp::serialize::read_message(&mut bytes.as_slice(), Default::default()).unwrap();
+            let event::CarrotMan(man) = message
+                .get_root::<event::Reader<'_>>()
+                .unwrap()
+                .which()
+                .unwrap()
+            else {
+                panic!("carrotMan");
+            };
+            let man = man.unwrap();
+            let seen = (man.get_navi_curve_distance(), man.get_navi_curve_speed());
+            assert_eq!(seen, want, "{mode}");
         }
     }
 

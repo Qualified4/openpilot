@@ -51,6 +51,7 @@ fn frame<'a>(leads: [&'a Lead; 2], speed: f64, accel: f64, level: usize, cruise:
         hdp: false,
         cap: SpeedCap {
             speed: cruise,
+            ahead: None,
             floor: -1.,
             accel_max: 1.5,
         },
@@ -492,4 +493,70 @@ fn idm_time() {
         "mean {mean:.1} us, p99 {:.1} us, max {:.1} us",
         spent[59_400], spent[59_999]
     );
+}
+
+/// Requests and speeds on the way to a curve that navigation announces `seen` metres ahead. The
+/// answer of the car is the usual one.
+fn approach(speed: f64, curve: f64, seen: f64) -> Vec<[f64; 3]> {
+    let mut engine = Engine::new(DT);
+    let none = Lead::default();
+    let mut sent = VecDeque::from(vec![0.; 6]);
+    let (mut x, mut v, mut a) = (0., speed, 0.);
+    let mut rows = Vec::new();
+    while x < seen {
+        let mut input = frame([&none, &none], v, a, 0, speed);
+        input.cap.ahead = Some(SpeedAhead {
+            distance: seen - x,
+            speed: curve,
+        });
+        sent.push_back(engine.update(&input).request);
+        let request = sent.pop_front().unwrap();
+        a += (request - a) * (1. - (-DT / 0.18).exp());
+        rows.push([x, v, *sent.back().unwrap()]);
+        x += v * DT;
+        v += a * DT;
+    }
+    rows
+}
+
+#[test]
+fn a_curve_on_the_route_is_reached_gently_and_with_the_braking_done() {
+    for (from, to) in [(80., 60.), (76., 59.), (60., 38.), (90., 72.)] {
+        let rows = approach(from * KPH, to * KPH, 250.);
+        let [_, v, request] = *rows.last().unwrap();
+        let least = rows.iter().map(|r| r[2]).fold(0., f64::min);
+        assert!((v / KPH - to).abs() < 2., "{from} {to}: {}", v / KPH);
+        assert!(request > -0.2, "{from} {to}: {request} at the curve");
+        assert!(least > -0.65, "{from} {to}: {least}");
+    }
+    // Far from the curve nothing happens yet.
+    assert!(approach(60. * KPH, 38. * KPH, 250.)[0][2].abs() < 0.05);
+}
+
+#[test]
+fn a_curve_seen_late_takes_the_braking_that_it_needs_and_no_more() {
+    // 80 to 60 km/h over the 65 m that are left before the last second.
+    let rows = approach(80. * KPH, 60. * KPH, 82.);
+    let least = rows.iter().map(|r| r[2]).fold(0., f64::min);
+    let enough = (80_f64.powi(2) - 60_f64.powi(2)) * KPH * KPH / 2. / (82. - 60. * KPH);
+    assert!(
+        least > -1.5 * enough && least < -0.8 * enough,
+        "{least} {enough}"
+    );
+    assert!(rows.last().unwrap()[1] < 63. * KPH);
+}
+
+#[test]
+fn a_speed_cap_without_a_place_works_as_before() {
+    let cap = |ahead| {
+        let none = Lead::default();
+        let mut input = frame([&none, &none], 20., 0., 0, 15.);
+        input.cap.ahead = ahead;
+        Engine::new(DT).update(&input).request
+    };
+    let far = SpeedAhead {
+        distance: 250.,
+        speed: 14.,
+    };
+    assert_eq!(cap(None), cap(Some(far)));
 }

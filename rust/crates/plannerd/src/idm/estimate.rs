@@ -22,7 +22,8 @@ pub struct Target {
     pub accel: f64,
     pub track: i32,
     pub radar: bool,
-    /// As measured in this frame, for the safety boundary: gap, speed, acceleration.
+    /// As measured in this frame, for the safety boundary: gap, speed, acceleration. The acceleration
+    /// of a lead without radar is the median of three frames.
     pub raw: [f64; 3],
 }
 
@@ -78,6 +79,8 @@ pub(super) struct Tracker {
     /// Gap and speed still to be worked off after a change of sensor.
     offset: [f64; 2],
     offset_left: f64,
+    /// Accelerations measured in the last two frames, m/s2.
+    recent: [f64; 2],
 }
 
 impl Tracker {
@@ -100,7 +103,7 @@ impl Tracker {
                 Change::Same
             };
         }
-        let raw = [
+        let mut raw = [
             lead.d_rel,
             lead.v_lead.max(0.),
             lead.a_lead_k.clamp(-10., 5.),
@@ -128,6 +131,18 @@ impl Tracker {
         } else {
             0.
         };
+        let measured = raw[2];
+        let [one, two] = if change == Change::Same {
+            self.recent
+        } else {
+            [measured; 2]
+        };
+        self.recent = [measured, one];
+        // The camera alone reports braking that is not there for a frame or two. Radar does not, and
+        // waiting for it would cost the room that a hard stop needs.
+        if !lead.radar {
+            raw[2] = measured.clamp(one.min(two), one.max(two));
+        }
         let share = self.share();
         self.offset_left = (self.offset_left - dt).max(0.);
         self.target = Some(Target {
@@ -246,6 +261,38 @@ mod tests {
         assert!((t.target.unwrap().gap - 15.).abs() < 1e-9);
         assert_eq!(t.update(Some(&Lead::default()), 10., 0.05), Change::Lost);
         assert!(t.target.is_none());
+    }
+
+    #[test]
+    fn two_frames_of_braking_seen_by_the_camera_alone_do_not_reach_the_boundary() {
+        for (radar, want) in [
+            (false, [0., 0., -1., -1., 0., 0.]),
+            (true, [0., -1., -3., 0., 0., 0.]),
+        ] {
+            let mut t = Tracker::default();
+            for (accel, want) in [0., -1., -3., 0., 0., 0.].into_iter().zip(want) {
+                let seen = Lead {
+                    a_lead_k: accel,
+                    ..lead(30., radar)
+                };
+                t.update(Some(&seen), 10., 0.05);
+                assert_eq!(t.target.unwrap().raw[2], want, "{radar}");
+            }
+        }
+        // Real braking passes, two frames late at most. A new car brings no old values.
+        let mut t = Tracker::default();
+        let braking = |gap| Lead {
+            a_lead_k: -4.,
+            ..lead(gap, false)
+        };
+        t.update(Some(&lead(30., false)), 10., 0.05);
+        t.update(Some(&braking(30.)), 10., 0.05);
+        assert_eq!(t.target.unwrap().raw[2], 0.);
+        t.update(Some(&braking(30.)), 10., 0.05);
+        assert_eq!(t.target.unwrap().raw[2], -4.);
+        t.update(Some(&lead(30., false)), 10., 0.05);
+        t.update(Some(&braking(12.)), 10., 0.05);
+        assert_eq!(t.target.unwrap().raw[2], -4.);
     }
 
     #[test]

@@ -8,9 +8,9 @@ import { directRulerValue, displaySetting, nordicDefault, nordicFocus, plainTitl
 const schema = JSON.parse(readFileSync(new URL("../../../carrot_settings.json", import.meta.url)));
 const definitions = new Map(schema.params.map(item => [item.name, item]));
 
-test("all 43 focus settings use the original storage schema and product labels", () => {
+test("all 42 focus settings use the original storage schema and product labels", () => {
   const focus = menu.find(category => category.id === "FOCUS").groups.flatMap(group => group.params);
-  assert.equal(focus.length, 43);
+  assert.equal(focus.length, 42);
   assert.deepEqual(new Set(focus), new Set(Object.keys(nordicFocus)));
   for (const name of focus) {
     const definition = definitions.get(name);
@@ -44,7 +44,7 @@ test("physical units and localized choices agree with the original storage value
     ["AutoNaviSpeedCtrlMode", 2, "방지턱 포함"],
     ["TurnSpeedControlMode", 1, "카메라"],
     ["CanfdBlinkerHoldChange", false, "꺼짐"],
-    ["StopDistanceCarrot", 550, "5.5 m"],
+    ["TrafficStopDistanceAdjust", -150, "-1.5 m"],
     ["CruiseOnDist", 2300, "23 m"],
     ["LanelessCentering", 120, "120%"],
     ["SteerActuatorDelay", 30, "0.30 초"],
@@ -95,7 +95,7 @@ test("each torque coefficient resets to auto independently without a GM selector
 });
 
 test("step buttons and drag snapping respect limits and sentinel values", () => {
-  const distance = definitions.get("StopDistanceCarrot");
+  const distance = { name: "Distance", min: 200, max: 1000, default: 600, unit: 10, display_unit: "distanceCm" };
   const display = displaySetting(distance, "ko");
   assert.equal(stepRulerValue(distance.default, 5, distance), 650);
   assert.equal(stepRulerValue(650, -1, distance), 640);

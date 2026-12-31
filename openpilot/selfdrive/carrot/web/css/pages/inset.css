@@ -3,7 +3,7 @@
 :root { --inset-radius: 20px; }
 #pageHome :is(#nordicHero, .fold-hardware, .fold-services, .nordic-card, .nordic-quick-value.btn),
 #pageTools :is(.v2-card, .fold-hardware, .fold-services),
-#pageSetting :is(#foldDistance, #foldHardware, .setting-screen-items--detail .setting),
+#pageSetting :is(#foldHardware, .setting-screen-items--detail .setting),
 #pageLogs :is(.dashcam-storage, .dashcam-transfer-bar) {
   border-color: var(--nordic-card-border);
 }
@@ -311,7 +311,7 @@ html[data-theme="light"] {
 #pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments.setting-segments { gap: 0; padding: 0; overflow: hidden; border-color: transparent; border-radius: 14px; background: var(--nordic-raised); }
 #pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segments .setting-segment { min-width: 52px; min-height: 44px; border-color: transparent; border-radius: 14px; }
 /* Paint gradients under the transparent border, or their first row repeats there. */
-#nordicHero, :is(#pageHome, #pageTools) .fold-hardware.fold-hardware, #foldDistance, #pageSetting .setting-screen-items--detail .setting { background-origin: border-box; }
+#nordicHero, :is(#pageHome, #pageTools) .fold-hardware.fold-hardware, #pageSetting .setting-screen-items--detail .setting { background-origin: border-box; }
 .app-dialog__actions :is(.btn, .smallBtn) { padding-inline: 20px; }
 #appDialog .app-dialog__actions :disabled { border-color: transparent; box-shadow: none; }
 @media (width < 768px) {

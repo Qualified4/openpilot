@@ -48,6 +48,14 @@ pub struct NaviCurveSpeed {
     recalc_budget_s: f64,
     recalc_armed: bool,
     rejected_curv: Option<f64>,
+    ahead: Option<CurveAhead>,
+}
+
+/// A curve that has not begun yet: metres to its start and the speed to have there, m/s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurveAhead {
+    pub distance: f64,
+    pub speed: f64,
 }
 
 impl Default for NaviCurveSpeed {
@@ -59,6 +67,7 @@ impl Default for NaviCurveSpeed {
             recalc_budget_s: 0.,
             recalc_armed: false,
             rejected_curv: None,
+            ahead: None,
         }
     }
 }
@@ -68,7 +77,14 @@ impl NaviCurveSpeed {
         self.output
     }
 
+    /// The curve that plannerd slows down for by distance. Only while guidance is active: from the
+    /// curve's start on `output` alone holds the speed.
+    pub fn ahead(&self) -> Option<CurveAhead> {
+        self.ahead
+    }
+
     pub fn reset(&mut self) {
+        self.ahead = None;
         self.output = NO_LIMIT_KPH;
         self.recalc_budget_s = 0.;
         self.recalc_armed = false;
@@ -84,6 +100,7 @@ impl NaviCurveSpeed {
         model: Option<&ModelPath>,
         now: f64,
     ) -> f64 {
+        self.ahead = None;
         let dt = self.last_tick.map_or(0., |last| now - last);
         self.last_tick = now.is_finite().then_some(now);
         let usable = now.is_finite()
@@ -178,6 +195,11 @@ impl NaviCurveSpeed {
             match status {
                 PassedConfirm::Confirmed => {
                     let curve = (budget / p.curvature.abs()).sqrt().max(floor);
+                    self.ahead = (p.distance > 0. && input.route_state == ROUTE_STATE_ACTIVE)
+                        .then_some(CurveAhead {
+                            distance: p.distance,
+                            speed: curve,
+                        });
                     let room = (p.distance - RESPONSE_TIME * input.v_ego).max(0.);
                     let kph = (curve * curve + 2. * APPROACH_DECEL * room).sqrt() * 3.6 / ratio;
                     if kph < target {
@@ -345,6 +367,29 @@ mod tests {
             1.05,
         );
         assert_eq!(out2.to_bits(), NO_LIMIT_KPH.to_bits());
+    }
+
+    #[test]
+    fn only_a_curve_ahead_on_an_active_route_is_handed_to_the_planner() {
+        let mut nc = NaviCurveSpeed::default();
+        let point = |distance| {
+            Some(NaviCurvePoint {
+                distance,
+                curvature: 1. / 50.,
+            })
+        };
+        nc.update(point(200.), input(20., 1), None, 1.0);
+        let ahead = nc.ahead().unwrap();
+        // 2.2 m/s2 of lateral acceleration on a radius of 50 m.
+        assert!(ahead.distance == 200. && (ahead.speed - 110_f64.sqrt()).abs() < 1e-9);
+        for (time, point, state) in [(1.05, point(0.), 1), (1.1, None, 1), (1.15, point(50.), 2)] {
+            nc.update(point, input(20., state), None, time);
+            assert_eq!(nc.ahead(), None, "{time}");
+        }
+        nc.update(point(50.), input(20., 1), None, 1.2);
+        assert!(nc.ahead().is_some());
+        nc.update(point(50.), input(f64::NAN, 1), None, 1.25);
+        assert_eq!(nc.ahead(), None);
     }
 
     #[test]

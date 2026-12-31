@@ -51,6 +51,9 @@ pub struct CarrotServ {
     corner_exit_direction: Option<f64>,
     #[serde(skip)]
     navi_corner_exit_direction: Option<f64>,
+    /// The next curve of the stock navigation route, for plannerd's approach by distance.
+    #[serde(skip)]
+    pub curve_ahead: Option<crate::navi_curve::CurveAhead>,
     #[serde(skip)]
     navi_curve_emitted: Option<(f64, f64, f64)>,
     #[serde(skip)]
@@ -91,6 +94,7 @@ impl CarrotServ {
             corner_peak: 0.,
             corner_exit_direction: None,
             navi_corner_exit_direction: None,
+            curve_ahead: None,
             navi_curve_emitted: None,
             gas_lifted_limits: 0,
             corner_last_tick: None,

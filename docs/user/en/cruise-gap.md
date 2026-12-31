@@ -5,7 +5,7 @@
 > [!NOTE]
 > This is the canonical English user guide maintained with the `carrot-wip` code. When user-visible behavior changes, update this document together with the related code and tests.
 
-This page explains all **31 cruise and following-gap settings** from the current implementation, including where each value enters the calculation and the direction of adjustment.
+This page explains all **30 cruise and following-gap settings** from the current implementation, including where each value enters the calculation and the direction of adjustment.
 
 Change them in **Carrot Web → Settings → Driving control → Cruise and following gap**.
 
@@ -34,7 +34,7 @@ Change them in **Carrot Web → Settings → Driving control → Cruise and foll
 
 The same symptom can therefore have different causes. A slow launch might come from the low-speed acceleration table, start acceleration-change cost, PID gains, or a vehicle limit.
 
-Catalog defaults and initial Params values currently differ for `CruiseMaxVals1` through `6` and `StopDistanceCarrot`. Use the value shown on your device as the baseline.
+Catalog defaults and initial Params values currently differ for `CruiseMaxVals1` through `6`. Use the value shown on your device as the baseline.
 
 <a id="driving-mode"></a>
 ## 1. Acceleration and following distance
@@ -67,17 +67,16 @@ Tune the speed band containing the symptom instead of changing the whole table. 
 
 | Setting | Stored-value interpretation | Direction when increased or moved toward zero |
 |---|---|---|
-| `StopDistanceCarrot` | `600` → 6.00 m | Increases fixed clearance to a stopped lead |
 | `VEgoStopping` | `50` → 0.50 m/s | Higher values enter stopping state at a higher planned speed |
 | `AChangeCostStarting` | MPC acceleration-change cost | Higher values smooth initial acceleration changes |
 
-### `StopDistanceCarrot`
+### Stop distance behind a lead
 
-Range 400–1000 cm, step 10 cm. The code divides by 100 and uses it as the fixed-distance term:
+The target distance behind a stopped lead is **fixed at 3.5 m** and has no setting. It is the same for gap levels 1–4 and in experimental mode. The former `StopDistanceCarrot` setting is removed, and a stored value is no longer used.
 
-    ego braking distance + time gap × ego speed + StopDistance - lead braking distance
+While moving, the distance for the speed and gap level is added to the 3.5 m. When the car is only slightly closer than the target (about 1 m), it opens the gap softly instead of braking at once. This applies only behind a moving lead and builds up between lead speeds of 0 and 14 km/h. The actual stop distance can vary with the lead's motion and the road.
 
-It is therefore not the actual moving following distance. Its direct effect is clearest near zero speed behind a stopped lead. During longitudinal control, MPC gives gap error more weight on the final low-speed approach when that lead determines the stop. When there is no active `leadOne` but the camera model consistently associates a stationary vehicle with the E2E stop endpoint, the planner first corrects that endpoint toward the inferred vehicle position and then applies this fixed clearance. No SCC/radar object is created.
+When there is no active `leadOne` but the camera model consistently associates a stationary vehicle with the E2E stop endpoint, the planner first corrects that endpoint toward the inferred vehicle position and then applies the same 3.5 m. No SCC/radar object is created.
 
 ### `StoppingAccel` · Stopping acceleration
 
@@ -169,7 +168,7 @@ Changes apply on the next gap-button press. If the current level is outside the 
 
 On supported HDA1 vehicles, the selected level and the speed set the distance to the lead. This applies to eligible leads with openpilot longitudinal control. The values per level are fixed and have no separate setting. The former `LeadDecelGap1`–`LeadDecelGap4` values are no longer used.
 
-The table shows the calculated distance in metres at the lead's speed with a stop distance (`StopDistanceCarrot`) of 3.5 m. The gap can grow further while closing in on a lead or when the lead slows.
+The table shows the calculated distance in metres at the lead's speed. It includes the fixed 3.5 m kept behind a stopped lead. The gap can grow further while closing in on a lead or when the lead slows.
 
 | Speed | Level 1 | Level 2 | Level 3 | Level 4 |
 |---|---:|---:|---:|---:|
@@ -224,7 +223,7 @@ Radar predicts that mild lead braking (weaker than about -0.5 m/s²) will soon e
 
 When a lead slows gradually to a stop, the car slows a little earlier and less hard braking piles up late. Off predicts from radar only (previous behavior). Displayed and radar values and the controller input are unchanged. A change while driving applies within about 5 seconds.
 
-For a clean baseline, use `DynamicTFollowLC=100`. If the result is still wrong, check the base gaps, stop distance, selected personality, and radar lead before adding dynamic features.
+For a clean baseline, use `DynamicTFollowLC=100`. If the result is still wrong, check the base gaps, selected personality, and radar lead before adding dynamic features.
 
 <a id="lead-response"></a>
 ## 6. Following responsiveness
@@ -284,7 +283,7 @@ When relative speed settles or the gap closes, two filter stages recover the hea
 | 4 | 1 second | Active |
 | 5 | — | None |
 
-Define `D = ego speed × base TF + configured stopping distance`, excluding additional headroom. At actual gaps up to 1.2D, existing hold conditions apply. Between 1.2D and 1.5D, the retained headroom target and replenishment rate decrease smoothly while low-speed recovery restrictions ease. At or above 1.5D, recovery uses the table’s time scale even while the gap opens or the lead is stopped. Live state and MPC prediction use the same rule.
+Define `D = ego speed × base TF + fixed 3.5 m stopping distance`, excluding additional headroom. At actual gaps up to 1.2D, existing hold conditions apply. Between 1.2D and 1.5D, the retained headroom target and replenishment rate decrease smoothly while low-speed recovery restrictions ease. At or above 1.5D, recovery uses the table’s time scale even while the gap opens or the lead is stopped. Live state and MPC prediction use the same rule.
 
 Within 1.2D, lead speed at or below 0.3m/s holds extra TF. From 0.3 to 5m/s, recovery strength increases linearly with lead speed; at 5m/s and above the table applies. Starting with equal recovery states and no new capture, roughly 41% remains after the listed time scale. Recovery begins with zero slope, builds gradually, then tapers. For a stopped lead, the extra-TF distance term shrinks with ego speed toward normal stopping clearance.
 

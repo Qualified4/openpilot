@@ -251,7 +251,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AutoSpeedUptoRoadSpeedLimit", {PERSISTENT, INT, "0"}},
     {"AutoRoadSpeedAdjust", {PERSISTENT, INT, "50"}},
 
-    {"StopDistanceCarrot", {PERSISTENT, INT, "550"}},
     {"CruiseButtonMode", {PERSISTENT, INT, "0"}},
     {"CancelButtonMode", {PERSISTENT, INT, "0"}},
     {"LfaButtonMode", {PERSISTENT, INT, "0"}},

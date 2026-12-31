@@ -171,7 +171,7 @@ async function firstScreen(page, tab) {
 }
 
 async function tuner(page) {
-  await page.locator('#foldDistance header button:visible, #nordicMaster [data-nordic-setting="StopDistanceCarrot"]:visible').first().click();
+  await page.locator('#nordicMaster [data-nordic-setting="CruiseOnDist"]:visible').first().click();
   await page.locator("#settingScreenItems .nordic-tuner:visible").first().waitFor();
   await settle(page);
 }

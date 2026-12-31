@@ -5,6 +5,7 @@ use super::{
     solve::{State, Wanted, NODES, STEP},
     spacing, Source, Tuning,
 };
+use serde::{Deserialize, Serialize};
 
 /// A leader and the gap wanted behind it, or a line to stop at.
 #[derive(Clone, Copy, Debug)]
@@ -91,19 +92,70 @@ impl Goal {
     }
 }
 
+/// A speed that the car must have by a place ahead, such as the start of a curve.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct SpeedAhead {
+    pub distance: f64,
+    pub speed: f64,
+}
+
+impl SpeedAhead {
+    /// Braking of the approach, m/s2, and the time before the place at which it is over, s.
+    const DECEL: f64 = 0.5;
+    const EARLY: f64 = 1.;
+    /// Hardest braking for a place that was seen late, m/s2.
+    const HARDEST: f64 = 2.;
+
+    /// `sqrt(v_min^2 + 2 * 0.5 * (x_curve - 1.0 s * v_min - x))` and how fast it falls per metre.
+    fn at(&self, position: f64) -> (f64, f64) {
+        let room = (self.distance - Self::EARLY * self.speed - position).max(0.);
+        let speed = (self.speed * self.speed + 2. * Self::DECEL * room).sqrt();
+        let slope = if room > 0. { Self::DECEL / speed } else { 0. };
+        (speed, slope)
+    }
+
+    /// Steady braking that is enough from here, m/s2. A place seen in time needs `DECEL`. For one
+    /// seen late the car does not dive below the line that still gets it there.
+    fn enough(&self, now: f64) -> f64 {
+        let room = (self.distance - Self::EARLY * self.speed).max(1.);
+        ((now * now - self.speed * self.speed) / (2. * room)).clamp(Self::DECEL, Self::HARDEST)
+    }
+}
+
 /// The set speed after curves, navigation, speed bumps and cameras, approached no faster than the
 /// limits allow.
 #[derive(Clone, Copy, Debug)]
 pub struct SpeedCap {
     pub speed: f64,
+    /// A curve that stock navigation has announced. A curve that only the camera sees has no such
+    /// place: it lowers `speed`.
+    pub ahead: Option<SpeedAhead>,
     /// Lowest acceleration towards a lower cap, m/s2.
     pub floor: f64,
     pub accel_max: f64,
 }
 
 impl SpeedCap {
-    fn at(&self, node: usize, now: f64) -> f64 {
-        self.speed.max(now + self.floor * time(node)).max(0.)
+    fn at(&self, node: usize, position: f64, now: f64) -> Wanted {
+        let here = Wanted {
+            speed: self.speed.max(now + self.floor * time(node)).max(0.),
+            ..Wanted::default()
+        };
+        let Some(ahead) = self.ahead else { return here };
+        let (mut speed, mut slope) = ahead.at(position);
+        let reach = now - ahead.enough(now) * time(node);
+        if speed < reach {
+            (speed, slope) = (reach, 0.);
+        }
+        if speed < here.speed {
+            Wanted {
+                speed,
+                slope,
+                ..here
+            }
+        } else {
+            here
+        }
     }
 }
 
@@ -122,10 +174,7 @@ pub(super) struct Goals<'a> {
 impl Goals<'_> {
     /// The wanted speed at a node and the goal that sets it, `None` for the speed cap.
     pub fn lowest(&self, node: usize, position: f64) -> (Wanted, Option<&Goal>) {
-        let cap = Wanted {
-            speed: self.cap.at(node, self.start_speed),
-            ..Wanted::default()
-        };
+        let cap = self.cap.at(node, position, self.start_speed);
         let mut best = (cap, None);
         for goal in self.list {
             let wanted = goal.wanted(node, position);

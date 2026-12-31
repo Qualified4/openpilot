@@ -115,7 +115,6 @@ A catalog default is not a recommended tune for every vehicle. Vehicle tuning, e
 | `AutoNaviSpeedDecelRate` | `120` | 1.20 m/s² |
 | `SteerActuatorDelay` | `30` | 0.30 seconds |
 | `LateralTorqueAccelFactor x0.001` | `2500` | 2.500 |
-| `StopDistanceCarrot` | `600` | 6.00 m (600 cm) base value. MPC gives gap error more weight on a final low-speed approach governed by a stopping lead |
 | Percentage `%` | `105` | 105% |
 
 HDP has no settings menu. On supported vehicles, hold the [gap button](buttons-presets.md#speed-units) for 0.7 seconds to toggle it. Level 1 stays fixed.
@@ -126,11 +125,11 @@ Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hun
 
 ## Settings map
 
-The catalog has **169 setting definitions**. Driving settings shows recent changes and frequently used settings below the search field. Tap a switch to save immediately, or expand General, Protected or Advanced to see their settings.
+The catalog has **168 setting definitions**. Driving settings shows recent changes and frequently used settings below the search field. Tap a switch to save immediately, or expand General, Protected or Advanced to see their settings.
 
 | Menu | Definitions | What you can find |
 |---|---:|---|
-| Frequently used | 43 | Steering & lanes, Following gap & acceleration, Speed & navigation, CCNC & turn signals, Recording & device |
+| Frequently used | 42 | Steering & lanes, Following gap & acceleration, Speed & navigation, CCNC & turn signals, Recording & device |
 | General | 33 | Acceleration by speed (10–140 km/h), display, network and map settings, and more |
 | Protected (vehicle & safety) | 14 | Steering limits, indicator send mode, CANFD/HDA, radar, camera, driver monitoring, and more |
 | Advanced | 48 | Collapsed by default. Expand Advanced or use settings search. |
@@ -276,7 +275,6 @@ While external navigation is connected, deceleration, countdowns, and navigation
 
 | Section | Parameters | Purpose |
 |---|---|---|
-| [Stopping and restarting](cruise-gap.md#stop-resume) | `StopDistanceCarrot` | Stop position behind a stopped lead |
 | [Longitudinal tuning](cruise-gap.md#longitudinal-tuning) | `LongTuningKpV`, `LongTuningKiV`, `LongTuningKf` | Ray EV Comma Pedal applies saved gains; other Hyundai/Kia/Genesis fix/hide `100/0/100`; Toyota/Lexus fix/hide `0/0/100`; VW MEB, including ID.4, applies saved gains |
 | [Following gap](cruise-gap.md#following-gap) | `CruiseGapLevels`, `LeadVisionDecel` | Following gap levels (1–4) and early use of vision lead braking (default off) |
 | [Carrot cruise](cruise-gap.md#carrot-cruise) | `CruiseEcoControl`, `CarrotCruiseAtcDecel` | Economy control and automatic-turn deceleration limit |

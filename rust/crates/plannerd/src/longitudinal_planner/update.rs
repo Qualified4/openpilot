@@ -224,6 +224,7 @@ impl LongitudinalPlanner {
             hdp: self.hdp_active,
             cap: idm::SpeedCap {
                 speed,
+                ahead: carrot.curve_ahead,
                 // The driver's own lower set speed is reached gently, a curve or a camera is not.
                 floor: if speed < set - 0.3 { -2. } else { -1. },
                 accel_max: follow.accel_max,
@@ -349,7 +350,7 @@ impl LongitudinalPlanner {
                 reference: Self::parse_model(input.carrot.model)?,
                 personality: input.carrot.personality,
                 previous_accel_constraint: !(reset || car.standstill),
-                stop_distance: carrot.config.stop_distance,
+                stop_distance: idm::spacing::STANDSTILL,
                 comfort_brake: carrot.comfort_brake,
             },
             clock,

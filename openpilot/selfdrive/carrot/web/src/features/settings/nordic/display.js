@@ -1,7 +1,7 @@
 import { koreanChoices, koreanSummaries } from "./korean_text.js";
 
 /* Storage units follow the server catalog. Volume defaults follow params_keys.h. */
-export const quickSettings = ["StopDistanceCarrot", "LanelessCentering", "CanfdBlinkerHoldChange"];
+export const quickSettings = ["CruiseGapLevels", "LanelessCentering", "CanfdBlinkerHoldChange"];
 
 const focus = {
   AlwaysLateral: ["크루즈 없이도 조향 유지", "크루즈가 꺼져 있어도 조건이 맞으면 조향을 보조합니다."],
@@ -25,7 +25,6 @@ const focus = {
   AutoGasTokSpeed: ["가속 페달 톡 시작 속도", "가속 페달을 짧게 밟았다 뗄 때 기능이 작동하는 최소 속도입니다.", "낮게", "높게"],
   CruiseOnDist: ["앞차 접근 시 크루즈 시작 거리", "가속 페달을 뗀 뒤 크루즈를 켤 앞차와의 거리입니다.", "가깝게", "멀리서", "gap"],
   CruiseSpeedUnitBasic: ["크루즈 버튼 속도 간격", "크루즈 버튼을 누를 때 속도가 한 번에 바뀌는 폭입니다.", "조금씩", "크게"],
-  StopDistanceCarrot: ["정차 거리", "멈춰 선 앞차 뒤에 남기는 여유 거리입니다.", "가깝게", "여유롭게", "gap"],
   VehicleNaviCanControl: ["차량 내비 감속 연동", "차량 내비의 카메라와 과속방지턱 정보를 반영할 조건을 고릅니다."],
   VehicleNaviSectionAvgControl: ["구간 단속 평균속도 제어", "차량 내비의 구간 단속 평균속도를 유지하도록 속도를 조절합니다."],
   AutoNaviSpeedCtrlEnd: ["과속카메라 감속 여유", "카메라 도달 전 감속을 완료할 시간입니다.", "짧게", "길게", "camera"],
@@ -80,7 +79,7 @@ export const nordicSubgroups = Object.freeze([
   [["차로 변경·자동 회전", "Lane change & auto turn", "变道与自动转向"], ["LaneChangeDelay", "LaneChangeYellowSolid", "AutoTurnControl", "AutoTurnControlRightLaneChange"]],
   [["조향 토크", "Steering torque", "转向扭矩"], ["LateralTorqueAccelFactor", "LateralTorqueFriction", "LateralTorqueKpV", "LateralTorqueKiV", "LateralTorqueKf", "LateralTorqueKd"]],
   [["차간 단계별 거리", "Following gap by level", "各档车距"], ["CruiseGapLevels"]],
-  [["정차·크루즈 시작", "Stopping & cruise start", "停车与巡航启动"], ["StopDistanceCarrot", "CruiseOnDist", "AutoGasTokSpeed", "CruiseSpeedUnitBasic"]],
+  [["크루즈 시작", "Cruise start", "巡航启动"], ["CruiseOnDist", "AutoGasTokSpeed", "CruiseSpeedUnitBasic"]],
   [["내비·과속카메라 감속", "Navigation & camera slowing", "导航与测速减速"], ["AutoNaviSpeedCtrlMode", "VehicleNaviCanControl", "VehicleNaviSectionAvgControl", "AutoNaviSpeedDecelRate", "AutoNaviSpeedCtrlEnd", "AutoNaviSpeedBumpSpeed"]],
   [["도로 제한속도", "Road speed limit", "道路限速"], ["AutoRoadSpeedAdjust", "AutoSpeedUptoRoadSpeedLimit"]],
   [["커브·회전 속도", "Curve & turn speed", "弯道与转弯速度"], ["AutoCurveSpeedFactor", "TurnSpeedControlMode", "MapTurnSpeedFactor", "CarrotCruiseAtcDecel"]],
@@ -137,7 +136,7 @@ export function displaySetting(def, lang) {
   const scale = def.display_scale || divisor || unit[0];
   const suffix = unit[lc];
   const precision = Math.max(0, Math.ceil(Math.log10(scale)));
-  const minimum = def.name === "StopDistanceCarrot" ? 1 : forcedUnit === "decelMps2" || def.display_unit === "decelMps2" || forcedUnit === "timeSec" && scale === 100 ? 2 : 0;
+  const minimum = forcedUnit === "decelMps2" || def.display_unit === "decelMps2" || forcedUnit === "timeSec" && scale === 100 ? 2 : 0;
   const digits = new Intl.NumberFormat("en", { useGrouping: false, minimumFractionDigits: minimum, maximumFractionDigits: precision });
   const number = value => digits.format(Number(value) / scale);
   const label = value => {

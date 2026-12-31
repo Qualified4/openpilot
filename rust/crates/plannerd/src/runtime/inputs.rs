@@ -3,6 +3,7 @@ use crate::{
     car_state::CarState,
     car_state_decode,
     carrot::{self, Navigation},
+    idm::SpeedAhead,
     longitudinal_planner,
     model::Model,
     model_decode,
@@ -37,6 +38,10 @@ impl Decoded {
                         .get_desired_source()?
                         .to_str()
                         .is_ok_and(|source| source == "vturn"),
+                    curve_ahead: (navigation.get_navi_curve_distance() > 0.).then(|| SpeedAhead {
+                        distance: f64::from(navigation.get_navi_curve_distance()),
+                        speed: f64::from(navigation.get_navi_curve_speed()),
+                    }),
                     bump_released: navigation
                         .get_decel_reason()?
                         .to_str()

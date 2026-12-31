@@ -286,15 +286,6 @@
           "zh": "巡航与车距",
           "groups": [
             {
-              "id": "CRUISE_STOPGO",
-              "ko": "정차·재출발",
-              "en": "Stop & Resume",
-              "zh": "停车与再起步",
-              "params": [
-                "StopDistanceCarrot"
-              ]
-            },
-            {
               "id": "CRUISE_LONGTUNE",
               "ko": "가감속 튜닝",
               "en": "Accel/Brake Tuning",
@@ -1034,23 +1025,6 @@
       "default": 100,
       "unit": 1,
       "display_unit": "percent"
-    },
-    {
-      "group": "주행튜닝",
-      "name": "StopDistanceCarrot",
-      "title": "StopDistance(600)cm",
-      "descr": "정지한 앞차 뒤의 목표 간격입니다. ACC의 저속 최종 접근에서 이 간격을 더 강하게 반영합니다.",
-      "egroup": "LONG",
-      "etitle": "StopDistance(600)cm",
-      "edescr": "Target clearance behind a stopped lead. ACC gives this clearance more weight on the final low-speed approach.",
-      "cgroup": "纵向控制",
-      "ctitle": "停止距离(600)cm",
-      "cdescr": "前车停稳后的目标间距。ACC 在低速接近的最后阶段提高此间距的权重。",
-      "min": 400,
-      "max": 1000,
-      "default": 600,
-      "unit": 10,
-      "display_unit": "distanceCm"
     },
     {
       "group": "주행튜닝",
