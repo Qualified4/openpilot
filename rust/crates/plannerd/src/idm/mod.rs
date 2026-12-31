@@ -100,8 +100,6 @@ pub enum Hold {
     LeadLost,
     Curve,
     Input,
-    /// The pause between drive and brake.
-    Pause,
     Standstill,
 }
 
@@ -439,11 +437,8 @@ impl Engine {
         let request = if input.driver {
             self.shaper.request
         } else {
-            self.shaper.step(target, need, safe, follows, dt)
+            self.shaper.step(target, safe, follows, dt)
         };
-        if hold == Hold::None && self.shaper.pausing() {
-            hold = Hold::Pause;
-        }
         self.hold_time = if hold == Hold::None {
             0.
         } else {

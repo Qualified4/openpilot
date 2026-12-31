@@ -637,9 +637,9 @@ fn a_brake_without_a_lead_is_let_go_of_within_a_second() {
     ];
     println!("brake off and drive after, s: {seen:.2?}");
     for [off, drive] in seen {
-        assert!(off <= 1. && drive <= off + PAUSE_AND_FRAME, "{off} {drive}");
+        assert!(off <= 1. && drive <= off + ONE_FRAME, "{off} {drive}");
     }
 }
 
-/// The driveline takes up its play for this long, s.
-const PAUSE_AND_FRAME: f64 = 0.5;
+/// The release ends at zero, and the next frame drives. With room for rounding, s.
+const ONE_FRAME: f64 = DT + 1e-9;

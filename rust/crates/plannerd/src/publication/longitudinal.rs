@@ -119,7 +119,6 @@ pub fn longitudinal(
         idm::Hold::LeadLost => IdmHold::LeadLost,
         idm::Hold::Curve => IdmHold::Curve,
         idm::Hold::Input => IdmHold::Input,
-        idm::Hold::Pause => IdmHold::Pause,
         idm::Hold::Standstill => IdmHold::Standstill,
     });
     plan.set_idm_hold_time(float32(log.hold_time)?);
