@@ -632,6 +632,7 @@ pub struct MnnDetectorEngine {
     front: MnnSession,
     side: MnnSession,
     raw: MnnSession,
+    driver: Option<crate::Sub>,
 }
 
 impl MnnDetectorEngine {
@@ -662,18 +663,32 @@ impl MnnDetectorEngine {
         let front = open_one(MODEL_FRONT, [1, 3, 192, 416])?;
         let side = open_one(MODEL_SIDE, [1, 3, 320, 416])?;
         let raw = open_one(MODEL_RAW, [1, 3, 416, 416])?;
-        Ok(Self { front, side, raw })
+        let driver = if backend == Backend::OpenClFp16 {
+            crate::dm_pace::subscribe()
+        } else {
+            None
+        };
+        Ok(Self {
+            front,
+            side,
+            raw,
+            driver,
+        })
     }
 }
 
 impl Engine for MnnDetectorEngine {
     fn run(&mut self, shape: [usize; 4], data: Vec<f32>) -> Result<(Vec<usize>, Vec<f32>)> {
-        match shape {
-            [1, 3, 192, 416] => self.front.run_slice(&data),
-            [1, 3, 320, 416] => self.side.run_slice(&data),
-            [1, 3, 416, 416] => self.raw.run_slice(&data),
+        let session = match shape {
+            [1, 3, 192, 416] => &mut self.front,
+            [1, 3, 320, 416] => &mut self.side,
+            [1, 3, 416, 416] => &mut self.raw,
             other => bail!("MnnDetectorEngine: unsupported input shape {other:?}"),
+        };
+        if let Some(driver) = &mut self.driver {
+            crate::dm_pace::wait(driver);
         }
+        session.run_slice(&data)
     }
 
     /// `yolox_s_*_fp16.mnn` models are exported with `decode_in_inference=True` (already in input pixel coords).

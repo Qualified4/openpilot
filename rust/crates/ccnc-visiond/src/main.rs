@@ -27,6 +27,7 @@ mod assets;
 mod calib;
 mod classify;
 mod detect;
+mod dm_pace;
 mod engine;
 mod gate;
 mod mnn;
@@ -708,6 +709,12 @@ fn warmup_if_needed() -> anyhow::Result<()> {
 }
 
 fn main() -> std::process::ExitCode {
+    if std::env::args().any(|a| a == "--help") {
+        println!(
+            "Usage: openpilot-ccnc-visiond [--check-cache | --warmup-cache | --warmup-if-needed]"
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
     if std::env::args().any(|a| a == "--warmup-if-needed") {
         return match warmup_if_needed() {
             Ok(()) => std::process::ExitCode::SUCCESS,
