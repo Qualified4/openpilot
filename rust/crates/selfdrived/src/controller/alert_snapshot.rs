@@ -6,6 +6,9 @@ use crate::{
 use openpilot_cereal::{car_capnp::car_state, log_capnp};
 use openpilot_messaging::state::State;
 
+/// Frames (1 s) without a modelV2. Leave three seconds before controlsd releases steering.
+const MODEL_SILENT: i64 = 100;
+
 impl Controller {
     fn alert_snapshot(
         &self,
@@ -151,10 +154,27 @@ impl Controller {
             clear.push(EventType::NoEntry);
         }
         let personality = self.personality.wire()?;
+        let mut types = std::borrow::Cow::Borrowed(&self.state_machine.current_alert_types);
+        let mut soft_disable_time = self.state_machine.soft_disable_timer;
+        // Steering without cruise: no soft disable speaks when the model stops, and
+        // controlsd lets the wheel go 3 s from now (`RELEASE_S`).
+        if !self.enabled
+            && state
+                .topic("modelV2")
+                .is_ok_and(|t| t.seen && state.frame() - t.receive_frame > MODEL_SILENT)
+            && (Views { state })
+                .control()
+                .is_ok_and(|c| c.get_lat_active())
+        {
+            types.to_mut().push(EventType::SoftDisable);
+            // A cancelled cruise soft disable can leave a timer counting down.
+            // It must not downgrade this independent takeover to a user prompt.
+            soft_disable_time = 0;
+        }
         let mut alerts = self
             .events
             .create_alerts(
-                &self.state_machine.current_alert_types,
+                &types,
                 |callback| {
                     let snapshot = self.alert_snapshot(callback, cs, state)?;
                     Ok::<_, Error>(
@@ -163,7 +183,7 @@ impl Controller {
                             language: &self.language,
                             params: effects,
                             metric: self.is_metric,
-                            soft_disable_time: self.state_machine.soft_disable_timer,
+                            soft_disable_time,
                             personality,
                             branch: &self.mode.branch,
                             replay: self.mode.replay,

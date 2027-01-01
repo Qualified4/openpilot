@@ -23,6 +23,45 @@ use openpilot_control_policy::{
 /// `openpilot_torqued::CONTROLS_LATERAL_SMOOTH_S`.
 pub const LANELESS_SMOOTH_S: f64 = 0.05;
 
+/// Without cruise, selfdrived warns after 1 s of model silence. Leave the
+/// driver the same 3 s to take over as during a soft disable.
+const RELEASE_S: f64 = 4.;
+/// Control cycles (1 s) with a sound model after which it steers again.
+const STEADY: u32 = 100;
+
+#[derive(Default)]
+pub struct AlwaysLateral {
+    lost: bool,
+    steady: u32,
+}
+impl AlwaysLateral {
+    /// Steering without cruise, where the setting asks for it.
+    fn update(&mut self, input: &Inputs, wanted: bool) -> bool {
+        self.steady = if input.model_checks {
+            self.steady.saturating_add(1)
+        } else {
+            0
+        };
+        if input.model_age > RELEASE_S {
+            self.lost = true;
+        } else if self.steady >= STEADY {
+            self.lost = false;
+        }
+        input.car.driving_gear && wanted && !self.lost
+    }
+}
+
+/// Whether the last cycle steered. A pause of the model is bridged for steering under way;
+/// it must not begin on the curvature of a model that is silent.
+#[derive(Default)]
+pub struct Steering(bool);
+impl Steering {
+    fn update(&mut self, input: &Inputs, wanted: bool) -> bool {
+        self.0 = wanted && (self.0 || current_model(input));
+        self.0
+    }
+}
+
 pub struct Command {
     pub enabled: bool,
     pub lateral: bool,
@@ -47,6 +86,8 @@ pub struct Controls {
     pub longitudinal: Longitudinal,
     pub lateral: Lateral,
     pub suspend: Suspend,
+    pub always: AlwaysLateral,
+    pub steering: Steering,
     pub meb: Option<Pid>,
     pub curvature: f64,
     pub desired: f64,
@@ -113,6 +154,8 @@ impl Controls {
             longitudinal,
             lateral,
             suspend: Suspend::default(),
+            always: AlwaysLateral::default(),
+            steering: Steering::default(),
             meb,
             curvature: 0.,
             desired: 0.,
@@ -206,7 +249,7 @@ impl Controls {
                 "angle controller cannot update torque tuning",
             ));
         }
-        let always = cs.driving_gear && params.boolean("AlwaysLateral")?;
+        let always = self.always.update(input, params.boolean("AlwaysLateral")?);
         let below = cs.speed.abs() <= maximum(self.config.min_steer_speed, 0.3);
         let standstill = self.config.brand == "tesla" && self.config.standstill_steering;
         let lateral = input.selfdrive.current
@@ -223,6 +266,7 @@ impl Controls {
             self.suspend.update(cs, lateral, params)? && lateral_ready,
             self.config.openpilot_long,
         );
+        let lateral = self.steering.update(input, lateral);
         if !lateral {
             self.lateral.reset();
         }
@@ -772,6 +816,90 @@ fn limit_command(
         applied / speed_squared
     };
     Ok((desired, absolute_limited))
+}
+
+#[cfg(test)]
+mod steering_tests {
+    use super::Inputs;
+
+    #[test]
+    fn steering_bridges_normal_gaps_and_waits_for_recovery_after_release() {
+        let mut always = super::AlwaysLateral::default();
+        let mut steering = super::Steering::default();
+        let mut input = Inputs::default();
+        input.car.driving_gear = true;
+        let mut cycle = |age, checks| {
+            input.model_age = age;
+            input.model_checks = checks;
+            let allowed = always.update(&input, true);
+            steering.update(&input, allowed)
+        };
+        assert!(cycle(0., true));
+        for gap in [0.05, 0.15, 0.379, 1., 4.] {
+            assert!(cycle(gap, false));
+        }
+        assert!(!cycle(4.01, false));
+        assert!((0..99).all(|_| !cycle(0.05, true)));
+        assert!(cycle(0.05, true));
+    }
+
+    #[test]
+    fn steering_without_cruise_ends_with_the_model_and_returns_with_a_steady_one() {
+        use super::AlwaysLateral;
+
+        let mut always = AlwaysLateral::default();
+        let mut input = Inputs::default();
+        input.car.driving_gear = true;
+        // `cycles` with this age of the last modelV2: steering in every, in no one?
+        let mut run = |cycles: u32, age: f64, checks: bool| {
+            (input.model_age, input.model_checks) = (age, checks);
+            let on = (0..cycles).filter(|_| always.update(&input, true)).count();
+            (on as u32 == cycles, on == 0)
+        };
+        let (steers, off) = ((true, false), (false, true));
+        // Not a sound model yet: that is for the start-up gate to say.
+        assert_eq!(run(300, 0., false), steers);
+        assert_eq!(run(300, 0., true), steers);
+        // Pauses are bridged as ever, also a long one, while the driver is called.
+        assert_eq!(run(1, 0.6, false), steers);
+        assert_eq!(run(1, 4., false), steers);
+        assert_eq!(run(50, 4.01, false), off);
+        // A few frames do not bring it back.
+        assert_eq!(run(99, 0.05, true), off);
+        assert_eq!(run(1, 0.6, false), off);
+        assert_eq!(run(99, 0.05, true), off);
+        assert_eq!(run(100, 0.05, true), steers);
+        // As before: only where asked, and in a driving gear.
+        input.model_age = 0.;
+        assert!(!always.update(&input, false));
+        input.car.driving_gear = false;
+        assert!(!always.update(&input, true));
+    }
+
+    #[test]
+    fn steering_is_carried_over_a_pause_of_the_model_but_never_begins_in_one() {
+        use super::Steering;
+
+        let sound = Inputs {
+            model_checks: true,
+            ..Inputs::default()
+        };
+        let silent = Inputs::default();
+        let mut steering = Steering::default();
+        assert!(!steering.update(&silent, true));
+        // On from the first cycle with a sound model, and kept from there.
+        assert!(steering.update(&sound, true));
+        assert!((0..400).all(|_| steering.update(&silent, true)));
+        // A stop, P, a pause of the driver's or the switch: from then on it is a start again.
+        assert!(!steering.update(&silent, false));
+        assert!((0..400).all(|_| !steering.update(&silent, true)));
+        assert!(steering.update(&sound, true));
+        let mut unsound = sound;
+        unsound.model.desired_curvature = f64::NAN;
+        assert!(steering.update(&unsound, true));
+        assert!(!steering.update(&unsound, false));
+        assert!(!steering.update(&unsound, true));
+    }
 }
 
 #[cfg(test)]

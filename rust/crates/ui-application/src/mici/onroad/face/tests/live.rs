@@ -705,3 +705,35 @@ fn hdp_plan_control_and_selection_must_all_be_current() {
         assert_eq!(read(&ui, &state, &mut light, t).hdp_level, 0);
     }
 }
+
+#[test]
+fn model_silence_calls_for_takeover_without_cruise() {
+    use super::super::{
+        scene::Scene,
+        targets::{p, EYE},
+    };
+    use openpilot_cereal::log_capnp::selfdrive_state::{AlertSize, AlertStatus};
+    use openpilot_messaging::state::State;
+
+    let mut state = State::new(&SERVICES, Default::default()).unwrap();
+    let mut ui = UiState::new(&NoParams, 0.0, Default::default()).unwrap();
+    ui.started = true;
+    let (mut director, now) = super::settled();
+    let alert = message(true, |e| {
+        let mut ss = e.init_selfdrive_state();
+        ss.set_enabled(false);
+        ss.set_alert_status(AlertStatus::Critical);
+        ss.set_alert_size(AlertSize::Full);
+        ss.set_alert_type("commIssue/softDisable");
+        ss.set_alert_text1("TAKE CONTROL IMMEDIATELY");
+    });
+    let control = message(true, |e| e.init_car_control().set_lat_active(true));
+    state.update(now, &[alert, control]).unwrap();
+    let signals = read(&ui, &state, &mut Default::default(), now);
+    assert!(signals.critical && !signals.enabled);
+    let out = director.step(now, signals);
+    assert_eq!(out.scene, Scene::Takeover);
+    let draw = targets(&out, &DAY);
+    assert_eq!(draw.colors[EYE], DAY.bad);
+    assert_eq!(draw.props[p::MARK], 1.0);
+}

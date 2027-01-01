@@ -117,7 +117,15 @@ fn hardware(
     factory: &Factory,
 ) -> Result<(), Error> {
     let params = config.params()?;
-    let async_params = config.params()?;
+    with_writer(config.params()?, |writes| {
+        hardware_loop(config, receiver, stop, factory, &params, writes)
+    })
+}
+
+fn with_writer(
+    async_params: Params,
+    run: impl FnOnce(&mpsc::Sender<(&'static str, Vec<u8>)>) -> Result<(), Error>,
+) -> Result<(), Error> {
     let (writes, pending) = mpsc::channel::<(&'static str, Vec<u8>)>();
     std::thread::scope(|scope| {
         let writer = scope.spawn(move || -> Result<(), Error> {
@@ -126,7 +134,7 @@ fn hardware(
             }
             Ok(())
         });
-        let result = hardware_loop(config, receiver, stop, factory, &params, &writes);
+        let result = run(&writes);
         drop(writes);
         let flushed = writer
             .join()
@@ -300,13 +308,15 @@ fn hardware_loop(
                 let mut value = alerts["Offroad_TemperatureTooHigh"].clone();
                 value["extra"] = json!(alert.1);
                 params.put("Offroad_TemperatureTooHigh", &serde_json::to_vec(&value)?)?;
-            } else {
+            } else if params.get("Offroad_TemperatureTooHigh")?.is_some() {
+                // remove() waits for the lock every Params write holds through its fsync, and the
+                // temperature text changes on most ticks.
                 params.remove("Offroad_TemperatureTooHigh")?;
             }
             previous_alert = Some(alert);
         }
         if output.reset_engaged {
-            params.put_bool("IsEngaged", false)?;
+            queue(writes, "IsEngaged", "0".into())?;
             engaged_previous = false;
         }
         let selfdrive = subscriber.state.topic("selfdriveState")?;
@@ -320,7 +330,8 @@ fn hardware_loop(
             };
             let engaged = state?.get_enabled();
             if engaged != engaged_previous {
-                params.put_bool("IsEngaged", engaged)?;
+                // An fsync here once held deviceState for 1.8 s right after engaging.
+                queue(writes, "IsEngaged", u8::from(engaged).to_string())?;
                 engaged_previous = engaged;
             }
             // kmsg failure is deliberately nonfatal, matching the source.
@@ -463,8 +474,8 @@ fn hardware_loop(
         }
         last_uptime = now;
         if count.is_multiple_of(120) {
-            params.put("UptimeOffroad", uptime_offroad.to_string().as_bytes())?;
-            params.put("UptimeOnroad", uptime_onroad.to_string().as_bytes())?;
+            queue(writes, "UptimeOffroad", uptime_offroad.to_string())?;
+            queue(writes, "UptimeOnroad", uptime_onroad.to_string())?;
         }
         if config.cycles.is_some_and(|limit| policy.count >= limit) {
             break;
@@ -518,10 +529,11 @@ fn emit_stats(stats: &mut StatLog, state: &Value, network: &Value) -> Result<(),
 
 #[cfg(test)]
 mod persistence_tests {
-    use super::{persist_queued, Params};
+    use super::{persist_queued, queue, with_writer, Params};
     use std::{
         fs::{self, File},
         os::unix::fs::MetadataExt,
+        sync::mpsc,
     };
     #[test]
     fn unchanged_metered_value_retains_file_but_external_changes_are_repaired() {
@@ -567,5 +579,40 @@ mod persistence_tests {
             original.metadata().unwrap().ino(),
             fs::metadata(root.path().join("d/IsMetric")).unwrap().ino()
         );
+    }
+    #[test]
+    fn normal_shutdown_flushes_the_last_engagement_change() {
+        let root = tempfile::tempdir().unwrap();
+        let open = || Params(openpilot_params::Params::open(root.path(), "d").unwrap());
+        for last in [false, true] {
+            with_writer(open(), |writes| {
+                for engaged in [!last, last] {
+                    queue(writes, "IsEngaged", u8::from(engaged).to_string())?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                open().get("IsEngaged").unwrap().unwrap(),
+                if last { b"1" } else { b"0" }
+            );
+        }
+    }
+
+    #[test]
+    fn queued_engagement_keeps_its_order_and_reads_back_as_a_bool() {
+        let root = tempfile::tempdir().unwrap();
+        let params = Params(openpilot_params::Params::open(root.path(), "d").unwrap());
+        let (writes, pending) = mpsc::channel();
+        for engaged in [true, false, true] {
+            queue(&writes, "IsEngaged", u8::from(engaged).to_string()).unwrap();
+        }
+        drop(writes);
+        let mut seen = Vec::new();
+        for (key, value) in pending {
+            persist_queued(&params, key, &value).unwrap();
+            seen.push(params.get_bool("IsEngaged").unwrap());
+        }
+        assert_eq!(seen, [true, false, true]);
     }
 }

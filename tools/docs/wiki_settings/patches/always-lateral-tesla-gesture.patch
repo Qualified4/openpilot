@@ -1,11 +1,13 @@
 --- a/EN-Always-Lateral.md
 +++ b/EN-Always-Lateral.md
-@@ -28,3 +28,11 @@
+@@ -28,3 +28,13 @@
  <!-- CARROT:MANUAL:BEGIN AlwaysLateral -->
  <!-- CARROT:REVIEW reviewed-for="" -->
 +
 +<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
 +Permits lateral control independently of cruise, subject to forward gear, the lateral-enable switch, input readiness and steering-fault checks. OFF removes only that independent permission; active driving control can still steer. It does not change longitudinal control.
++
++Steering can start only with valid, current model output. When steering without cruise, a gap longer than 1 second triggers an immediate takeover warning. Steering stops if the gap exceeds 4 seconds. After that, the model must pass its checks for 1 continuous second before independent steering can resume.
 +<!-- CARROT:SECTION:END BEHAVIOR -->
 +
 +<!-- CARROT:SECTION:BEGIN USAGE -->
@@ -14,12 +16,14 @@
  <!-- CARROT:MANUAL:END AlwaysLateral -->
 --- a/KO-상시-조향.md
 +++ b/KO-상시-조향.md
-@@ -28,3 +28,11 @@
+@@ -28,3 +28,13 @@
  <!-- CARROT:MANUAL:BEGIN AlwaysLateral -->
  <!-- CARROT:REVIEW reviewed-for="" -->
 +
 +<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
 +크루즈와 독립적으로 조향을 허용하되 전진 기어·조향 스위치·입력 준비·조향 고장 검사는 유지합니다. 끄면 독립적인 허용만 해제하며 활성 주행 제어의 조향은 계속 작동할 수 있습니다. 종방향 제어는 바꾸지 않습니다.
++
++새로 조향을 시작하려면 정상적인 주행 모델 출력이 필요합니다. 크루즈 없이 조향 중 모델 출력이 1초 넘게 끊기면 즉시 핸들을 잡으라는 경고가 나오고, 4초를 넘기면 조향이 해제됩니다. 해제 후에는 모델이 1초 연속 정상이어야 상시 조향이 다시 허용됩니다.
 +<!-- CARROT:SECTION:END BEHAVIOR -->
 +
 +<!-- CARROT:SECTION:BEGIN USAGE -->
@@ -28,12 +32,14 @@
  <!-- CARROT:MANUAL:END AlwaysLateral -->
 --- a/ZH-全时横向控制.md
 +++ b/ZH-全时横向控制.md
-@@ -28,3 +28,11 @@
+@@ -28,3 +28,13 @@
  <!-- CARROT:MANUAL:BEGIN AlwaysLateral -->
  <!-- CARROT:REVIEW reviewed-for="" -->
 +
 +<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
 +允许巡航未激活时使用横向控制，仍须前进挡、横向已开启、输入就绪且无转向故障。关闭只移除独立横向许可；主控制激活时正常转向仍可继续。不改变纵向控制。
++
++开始转向需要有效且最新的模型输出。未开启巡航时，转向过程中模型输出中断超过1秒会提示立即接管，超过4秒会停止转向。此后模型须连续正常1秒才允许恢复全时转向。
 +<!-- CARROT:SECTION:END BEHAVIOR -->
 +
 +<!-- CARROT:SECTION:BEGIN USAGE -->

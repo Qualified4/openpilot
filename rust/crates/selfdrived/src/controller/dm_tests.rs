@@ -94,6 +94,9 @@ impl Effects for Params {
     }
 }
 fn fixture() -> (Controller, Params, State) {
+    fixture_for("tici")
+}
+fn fixture_for(device_type: &str) -> (Controller, Params, State) {
     let mut cp = capnp::message::Builder::new_default();
     cp.init_root::<car_params::Builder>();
     let config = Config::read(cp.get_root_as_reader().unwrap()).unwrap();
@@ -101,7 +104,7 @@ fn fixture() -> (Controller, Params, State) {
         replay: false,
         simulation: false,
         testing_closet: false,
-        device_type: "tici".into(),
+        device_type: device_type.into(),
         nvme_present: false,
         branch: "dev-md".into(),
     };
@@ -590,6 +593,17 @@ fn too_distracted_callback_and_sleep_warning_catalog_entries() {
     }
 }
 
+#[derive(Default)]
+struct Sink(Vec<u8>);
+impl crate::controller::effects::Publications for Sink {
+    fn send(&mut self, topic: &str, data: &[u8]) -> Result<(), Error> {
+        if topic == "selfdriveState" {
+            self.0 = data.to_vec();
+        }
+        Ok(())
+    }
+}
+
 #[test]
 fn hdp_first_valid_is_silent_and_missing_does_not_mean_off() {
     let (mut c, mut params, state) = fixture();
@@ -601,16 +615,6 @@ fn hdp_first_valid_is_silent_and_missing_does_not_mean_off() {
     c.refresh_hdp(None);
     c.refresh_hdp(Some(true));
     assert!(!c.hdp_changed);
-    #[derive(Default)]
-    struct Sink(Vec<u8>);
-    impl crate::controller::effects::Publications for Sink {
-        fn send(&mut self, topic: &str, data: &[u8]) -> Result<(), Error> {
-            if topic == "selfdriveState" {
-                self.0 = data.to_vec();
-            }
-            Ok(())
-        }
-    }
     let mut sink = Sink::default();
     c.publish(&state, &mut params, &mut sink).unwrap();
     let message = capnp::serialize::read_message(&sink.0[..], Default::default()).unwrap();
@@ -626,5 +630,82 @@ fn hdp_first_valid_is_silent_and_missing_does_not_mean_off() {
             .unwrap()
             .get(E::HdpChanged)
             .is_some());
+    }
+}
+
+/// The selected alert `frames` after the last modelV2.
+fn model_stopped(frames: u32, enabled: bool, lat_active: bool, timer: u32) -> Vec<u8> {
+    let mut names = super::super::BASE_TOPICS.to_vec();
+    names.push("roadCameraState");
+    let others: Vec<_> = names
+        .iter()
+        .filter(|name| **name != "modelV2")
+        .map(ToString::to_string)
+        .collect();
+    let options = Options {
+        ignore_alive: others.clone(),
+        ignore_valid: others.clone(),
+        ignore_frequency: others,
+        ..Options::default()
+    };
+    let (mut c, mut effects, _) = fixture_for("mici");
+    c.state_machine.soft_disable_timer = timer;
+    (c.enabled, c.initialized, c.model_startup_complete) = (enabled, true, true);
+    let mut state = State::new(&names, options).unwrap();
+    let packet = |fill: &dyn Fn(log_capnp::event::Builder)| {
+        let mut message = capnp::message::Builder::new_default();
+        let mut event = message.init_root::<log_capnp::event::Builder>();
+        event.set_valid(true);
+        fill(event);
+        capnp::serialize::write_message_to_words(&message)
+    };
+    let model = packet(&|event| drop(event.init_model_v2()));
+    let control = packet(&|event| event.init_car_control().set_lat_active(lat_active));
+    let panda = packet(&|event| drop(event.init_panda_states(0)));
+    let radar = packet(&|event| drop(event.init_radar_state()));
+    state.update(1., &[model, control, panda, radar]).unwrap();
+    for i in 1..=frames {
+        state.update(1. + 0.01 * f64::from(i), &[]).unwrap();
+    }
+    let mut car = capnp::message::Builder::new_default();
+    car.init_root::<car_state::Builder>().set_can_valid(true);
+    let cs = car.get_root_as_reader().unwrap();
+    c.health_events(cs, &state, false, &mut effects).unwrap();
+    c.update_alerts(cs, &state, &mut effects).unwrap();
+    let mut sink = Sink::default();
+    c.publish(&state, &mut effects, &mut sink).unwrap();
+    sink.0
+}
+
+#[test]
+fn steering_without_cruise_calls_the_driver_when_the_model_stops() {
+    use openpilot_cereal::log_capnp::selfdrive_state::AlertStatus;
+    for (frames, enabled, lat_active, timer, warn) in [
+        (101, false, true, 0, true),
+        (101, false, true, 150, true), // cruise was cancelled during a soft disable
+        (15, false, true, 0, false),
+        (38, false, true, 0, false),
+        (100, false, true, 0, false),
+        (101, true, true, 0, false), // cruise has its own soft disable
+        (101, false, false, 0, false),
+    ] {
+        let bytes = model_stopped(frames, enabled, lat_active, timer);
+        let message = capnp::serialize::read_message(&bytes[..], Default::default()).unwrap();
+        let event = message.get_root::<log_capnp::event::Reader>().unwrap();
+        let log_capnp::event::Which::SelfdriveState(ss) = event.which().unwrap() else {
+            panic!("expected selfdriveState");
+        };
+        let ss = ss.unwrap();
+        let kind = ss.get_alert_type().unwrap().to_str().unwrap();
+        if warn {
+            assert_eq!(kind, "commIssue/softDisable");
+            assert_eq!(
+                ss.get_alert_text1().unwrap().to_str().unwrap(),
+                "TAKE CONTROL IMMEDIATELY"
+            );
+            assert_eq!(ss.get_alert_status().unwrap(), AlertStatus::Critical);
+        } else {
+            assert_eq!(kind, "");
+        }
     }
 }

@@ -282,6 +282,7 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         && (0. ..=1.).contains(&age)
         && carrot.desired > 0.
         && carrot.desired <= 250.;
+    let model_topic = state.topic("modelV2")?;
     let plan_topic = state.topic("longitudinalPlan")?;
     let radar_topic = state.topic("radarState")?;
     let assistance = state.topic("driverAssistance")?;
@@ -318,10 +319,14 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         assistance_valid: assistance.seen && assistance.valid && assistance.alive,
         torque_checks: state.all_checks(&["liveTorqueParameters"])?,
         model_checks: startup.services.model.checks,
-        model_fresh: {
-            let topic = state.topic("modelV2")?;
-            topic.seen && topic.valid && state.frame() - topic.receive_frame <= 30
+        model_age: if model_topic.seen {
+            (state.frame() - model_topic.receive_frame) as f64 * 0.01
+        } else {
+            0.
         },
+        model_fresh: model_topic.seen
+            && model_topic.valid
+            && state.frame() - model_topic.receive_frame <= 30,
         carrot_fresh,
         // Only export a current, enabled DM warning (including AlwaysOnDM).
         driver_monitoring_alert: {
@@ -345,7 +350,7 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         frame: state.frame(),
         plan_age: (state.frame() - plan_topic.receive_frame) as f64 * 0.01,
         long_time: plan_topic.log_mono_time,
-        model_time: state.topic("modelV2")?.log_mono_time,
+        model_time: model_topic.log_mono_time,
         ..Inputs::default()
     };
     if input.assistance_valid {
@@ -389,6 +394,26 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_age_of_the_model_counts_from_its_last_message() {
+        let mut state = State::new(&crate::SERVICES, Default::default()).unwrap();
+        for i in 0..50 {
+            state.update(f64::from(i) * 0.01, &[]).unwrap();
+        }
+        assert_eq!(decode(&state, 0.5).unwrap().model_age, 0.);
+        let mut message = capnp::message::Builder::new_default();
+        let mut event = message.init_root::<event::Builder>();
+        event.set_valid(true);
+        let _ = event.init_model_v2();
+        let bytes = capnp::serialize::write_message_to_words(&message);
+        state.update(0.5, &[bytes]).unwrap();
+        assert_eq!(decode(&state, 0.5).unwrap().model_age, 0.);
+        for i in 1..=150 {
+            state.update(0.5 + f64::from(i) * 0.01, &[]).unwrap();
+        }
+        assert_eq!(decode(&state, 2.).unwrap().model_age, 1.5);
+    }
 
     #[test]
     fn unknown_gear_cannot_enable_always_lateral() {
