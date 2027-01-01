@@ -125,7 +125,7 @@ impl BootWriter {
 
 pub fn capture(environment: &Environment, inputs: &Inputs) -> Result<PathBuf, Error> {
     let params = Params::for_runtime()?;
-    let id = identifier(&params, "BootCount")?;
+    let id = identifier(&params, "BootCount", &environment.log_root)?;
     let directory = environment.log_root.join("boot");
     let path = directory.join(format!("{id}.zst"));
     diagnostics::emit(

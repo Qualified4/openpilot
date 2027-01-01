@@ -34,7 +34,15 @@ pub fn backup_excluded(name: &str) -> bool {
     // Include the read-only format marker so a backup can be distinguished
     // from one made with the old master switch disabled.
     (internal_session(name) && name != openpilot_params::TORQUE_INDIVIDUAL)
-        || name == "DriverMonitoringEnabled"
+        || matches!(
+            name,
+            "DriverMonitoringEnabled"
+                | "RouteCount"
+                | "LastUpdateRouteCount"
+                | "UptimeOnroad"
+                | "UptimeOffroad"
+                | "LastUpdateUptimeOnroad"
+        )
 }
 
 pub fn filter_backup(values: &Value) -> Result<Value, Error> {
@@ -474,6 +482,74 @@ impl Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_counters_stay_local_across_backup_and_legacy_restore() {
+        use crate::{
+            param_changes::{History, Paths},
+            param_restore::Restore,
+            settings::Catalog,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let params = Params::for_runtime_at(&root.path().join("params")).unwrap();
+        let mut backend = Backend::native(params.clone(), root.path().into());
+        let history = History::new(Paths {
+            log: root.path().join("history"),
+            baseline: root.path().join("baseline"),
+        });
+        let catalog = Catalog::from_data(
+            Value::parse(include_str!(
+                "../../../../openpilot/selfdrive/carrot_settings.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let old = Value::parse(
+            r#"{
+            "RouteCount":"2", "LastUpdateRouteCount":"1", "UptimeOnroad":"5.0",
+            "UptimeOffroad":"3.0", "LastUpdateUptimeOnroad":"2.0", "ShowMiciFace":"0"
+        }"#,
+        )
+        .unwrap();
+        let counters = [
+            "RouteCount",
+            "LastUpdateRouteCount",
+            "UptimeOnroad",
+            "UptimeOffroad",
+            "LastUpdateUptimeOnroad",
+        ];
+        for name in counters {
+            params.put(name, b"42").unwrap();
+            assert!(!catalog.by_name.has(name));
+        }
+        params.put("ShowMiciFace", b"1").unwrap();
+        for export in [
+            backend.backup_values().unwrap(),
+            filter_backup(&old).unwrap(),
+        ] {
+            assert!(export.has("ShowMiciFace"));
+            for name in counters {
+                assert!(!export.has(name), "{name}");
+            }
+        }
+        let mut restore = Restore::new(&mut backend, &catalog, &history);
+        let source = Value::text("restore");
+        let applied = restore.apply(&old, &Value::Null, &source).unwrap();
+        let entries = crate::json_fields::array(applied.get("preview").get("entries")).unwrap();
+        for name in counters {
+            let entry = entries.iter().find(|e| e.get("key").text_eq(name)).unwrap();
+            assert!(entry.get("status").text_eq("skipped"));
+            assert!(!entry.get("apply").truth());
+            assert_eq!(params.get(name).unwrap().unwrap(), b"42");
+        }
+        assert_eq!(params.get("ShowMiciFace").unwrap().unwrap(), b"0");
+        // The direct JSON endpoint bypasses the preview.
+        restore.restore_values(&old, &source).unwrap();
+        for name in counters {
+            assert_eq!(params.get(name).unwrap().unwrap(), b"42");
+        }
+    }
 
     #[test]
     fn only_a_value_that_never_reached_the_file_is_an_error() {

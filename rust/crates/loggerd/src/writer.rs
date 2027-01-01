@@ -246,31 +246,71 @@ impl Logger {
     }
 }
 
-pub fn route_name(params: &Params) -> Result<String, Error> {
-    identifier(params, "RouteCount")
+fn segment_route(name: &str) -> Option<u32> {
+    let (route, rest) = name.split_once("--")?;
+    let (suffix, segment) = rest.split_once("--")?;
+    if route.len() != 8
+        || !route.bytes().all(|b| b.is_ascii_hexdigit())
+        || suffix.len() != 10
+        || !suffix.bytes().all(|b| b.is_ascii_hexdigit())
+        || !segment.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    segment.parse::<u32>().ok()?;
+    u32::from_str_radix(route, 16).ok()
 }
 
-pub fn identifier(params: &Params, key: &str) -> Result<String, Error> {
+// Segment zero may already have been deleted. Only inspect direct children once per route.
+fn next_route_count(root: &Path, mut count: u32) -> u32 {
+    let mut scan = || -> std::io::Result<()> {
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            let Some(route) = entry.file_name().to_str().and_then(segment_route) else {
+                continue;
+            };
+            if route >= count && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                count = route.saturating_add(1);
+            }
+        }
+        Ok(())
+    };
+    if let Err(error) = scan() {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            diagnostics::emit(
+                log_site!(),
+                Level::Warning,
+                format!("Could not finish scanning route numbers: {error}"),
+            );
+        }
+    }
+    count
+}
+
+pub fn identifier(params: &Params, key: &str, log_root: &Path) -> Result<String, Error> {
     let count = match params.get(key) {
         Ok(value) => value.unwrap_or_default(),
         Err(openpilot_params::Error::Io(_)) => Vec::new(),
         Err(error) => return Err(error.into()),
     };
-    let value = String::from_utf8_lossy(&count);
-    let value = value.trim_start_matches(|character: char| character.is_ascii_whitespace());
-    let negative = value.starts_with('-');
-    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
-    let digits: String = digits.chars().take_while(char::is_ascii_digit).collect();
-    let magnitude = digits.parse::<u64>().unwrap_or(0);
-    let counter = if negative {
-        magnitude.wrapping_neg()
-    } else {
-        magnitude
+    let mut counter = std::str::from_utf8(&count)
+        .ok()
+        .filter(|value| value.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(0);
+    if key == "RouteCount" {
+        let next = next_route_count(log_root, counter);
+        if next != counter {
+            diagnostics::emit(
+                log_site!(),
+                Level::Warning,
+                format!("Recovering RouteCount from {counter} to {next}"),
+            );
+            counter = next;
+        }
     }
-    .to_le_bytes();
-    let counter = u32::from_le_bytes([counter[0], counter[1], counter[2], counter[3]]);
     // logger_get_identifier ignores Params::put's I/O return code.
-    let _ = params.put(key, counter.wrapping_add(1).to_string().as_bytes());
+    let _ = params.put(key, counter.saturating_add(1).to_string().as_bytes());
     let mut random = [0_u8; 5];
     getrandom::fill(&mut random)?;
     let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -281,6 +321,62 @@ pub fn identifier(params: &Params, key: &str) -> Result<String, Error> {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn recover_route_count_from_retained_directories_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("realdata");
+        let params = Params::for_runtime_at(&tmp.path().join("params")).unwrap();
+        assert_eq!(next_route_count(&root, 42), 42);
+        fs::create_dir(&root).unwrap();
+        assert_eq!(next_route_count(&root, 0), 0);
+        for name in [
+            "0000000F--aBcDeF0000--3",
+            "0000000a--0123456789--0",
+            "2025-01-01--12-34-56--0",
+            "+fffffff--0123456789--0",
+            "ff000000--aaaaaaaaag--0",
+            "ff000000--abcdef0000--1.tmp",
+            "ff000000--abcdef0000--+1",
+            "ff000000--abcdef0000--",
+            "ff000000--abcdef0000--4294967296",
+        ] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        std::os::unix::fs::symlink(&root, root.join("ff000000--abcdef0000--0")).unwrap();
+        File::create(root.join("ff000000--abcdef0000--1")).unwrap();
+        assert_eq!(next_route_count(&root, 25), 25);
+        params.put("RouteCount", b"2").unwrap();
+        let name = identifier(&params, "RouteCount", &root).unwrap();
+        assert_eq!(name.len(), 20);
+        assert!(name.starts_with("00000010--"));
+        assert!(name[10..].bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(params.get("RouteCount").unwrap().unwrap(), b"17");
+        params.put("BootCount", b"2").unwrap();
+        assert!(identifier(&params, "BootCount", &root)
+            .unwrap()
+            .starts_with("00000002--"));
+    }
+
+    #[test]
+    fn route_counter_saturates_and_rejects_malformed_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let params = Params::for_runtime_at(&root.join("params")).unwrap();
+        for raw in ["-1", "+2", "12x", "4294967297"] {
+            params.put("RouteCount", raw.as_bytes()).unwrap();
+            assert!(identifier(&params, "RouteCount", root)
+                .unwrap()
+                .starts_with("00000000--"));
+        }
+        fs::create_dir(root.join("ffffffff--abcdef0000--0")).unwrap();
+        for _ in 0..2 {
+            assert!(identifier(&params, "RouteCount", root)
+                .unwrap()
+                .starts_with("ffffffff--"));
+            assert_eq!(params.get("RouteCount").unwrap().unwrap(), b"4294967295");
+        }
+    }
 
     fn encoded_message(index: u64, payload_size: usize) -> Vec<u8> {
         let mut message = capnp::message::Builder::new_default();

@@ -3,7 +3,7 @@ use crate::{
     encoder::{Encoder, Stream},
     metadata::Environment,
     rotation::Rotation,
-    writer::{route_name, Logger},
+    writer::{identifier, Logger},
     Error,
 };
 use openpilot_cereal::log_capnp::event;
@@ -77,7 +77,7 @@ pub fn run(environment: Environment) -> Result<(), Error> {
         })
         .collect();
     let mut subscribers = MultiSubscriber::queued_for_runtime(&specifications)?;
-    let route = route_name(&params)?;
+    let route = identifier(&params, "RouteCount", &environment.log_root)?;
     let mut logger = Logger::new(&environment.log_root, route, environment.route_init_data()?);
     let recorded = record(
         &signal,
