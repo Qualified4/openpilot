@@ -227,6 +227,11 @@ for internal in cheddar popv2 scarab; do
     status "Internal model $internal unavailable; CD210 stays the internal model"
   fi
 done
+# The CD210 and driver monitoring bundles in `assets` were made before their work
+# group sizes were measured. Same kernels, same answers, less GPU time. Outside the
+# assets-stamp check so a change to the tables reaches devices already unpacked.
+python3 -I rust/tools/model_export/work_groups.py rust/bin/driving-models rust/bin/driver-models >> "$log" 2>&1 ||
+  status 'Could not tune the GPU models; they run with their shipped work group sizes'
 
 export PATH="$sdk/rust/bin:$sdk/capnp/usr/bin:$PATH"
 export CARGO_HOME=$store/cargo-home CARGO_TARGET_DIR=$store/target CARGO_INCREMENTAL=0
