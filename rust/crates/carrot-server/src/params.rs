@@ -110,7 +110,12 @@ impl Backend {
             return Err(crate::param_native::unknown(name));
         }
         match params.remove(name) {
-            Ok(()) | Err(openpilot_params::Error::Io(_)) => Ok(()),
+            Ok(()) => Ok(()),
+            Err(openpilot_params::Error::Io(error))
+                if error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Ok(())
+            }
             Err(error) => Err(error.into()),
         }
     }

@@ -112,3 +112,39 @@ pub fn reset(params: &mut Backend, catalog: &Catalog, history: &History) -> Resu
     }
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openpilot_params::Params;
+
+    #[test]
+    fn reset_reports_failure_when_param_cannot_be_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Params::open(root.path(), "d").unwrap();
+        let mut params = Backend::from_params(store, root.path().join("state"));
+        let catalog = Catalog::from_json(
+            r#"{"groups":[],"settings":[{"name":"AlwaysLateral","default":1,"type":"bool"}]}"#,
+        )
+        .unwrap();
+        let history = History::open(root.path().join("history.json"));
+
+        let result = reset(&mut params, &catalog, &history).unwrap();
+        assert!(result.get("ok").truth());
+        assert_eq!(
+            params.native_params().unwrap().get("AlwaysLateral").unwrap().unwrap(),
+            b"1"
+        );
+
+        let path = params.native_params().unwrap().directory().join("AlwaysLateral");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let result = reset(&mut params, &catalog, &history).unwrap();
+        assert!(!result.get("ok").truth());
+        assert!(params
+            .put("AlwaysLateral", &Value::integer(1), None)
+            .is_err());
+        assert!(params.remove("AlwaysLateral").is_err());
+    }
+}
