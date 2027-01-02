@@ -57,14 +57,21 @@ impl Estimator {
         }
         true
     }
+    fn record_residual(
+        &mut self,
+        index: usize,
+        values: [f64; 3],
+        residual: &[f64],
+    ) -> Result<(), Error> {
+        self.observations[index] = values;
+        self.errors[index] = residual
+            .try_into()
+            .map_err(|_| Error::Contract("residual size"))?;
+        Ok(())
+    }
     fn record(&mut self, index: usize, values: [f64; 3], result: &Estimate) -> Result<(), Error> {
         if result.observed {
-            self.observations[index] = values;
-            self.errors[index] = result
-                .residual
-                .as_slice()
-                .try_into()
-                .map_err(|_| Error::Contract("residual size"))?;
+            self.record_residual(index, values, &result.residual)?;
         }
         Ok(())
     }
@@ -157,20 +164,26 @@ impl Estimator {
                     self.device_from_calib,
                     translation_std.map(|v| v * 4.),
                 );
-                let rot = self
-                    .kf
-                    .observe(time, 14, rotation, Some(rotation_std.map(|v| v * v)))?;
-                let trans =
-                    self.kf
-                        .observe(time, 13, translation, Some(translation_std.map(|v| v * v)))?;
+                let pair = self.kf.observe_pair(
+                    time,
+                    14,
+                    rotation,
+                    rotation_std.map(|v| v * v),
+                    13,
+                    translation,
+                    translation_std.map(|v| v * v),
+                )?;
                 self.camodo_yawrate = [rotation[2], rotation_std[2]];
-                self.record(2, rotation, &rot)?;
-                self.record(3, translation, &trans)?;
-                finite_check = if trans.observed {
-                    Some(trans)
-                } else {
-                    Some(rot)
-                };
+                if pair.observed {
+                    self.record_residual(2, rotation, &pair.first_residual)?;
+                    self.record_residual(3, translation, &pair.second_residual)?;
+                    finite_check = Some(Estimate {
+                        observed: true,
+                        x: pair.x,
+                        covariance: pair.covariance,
+                        residual: Vec::new(),
+                    });
+                }
             }
             Input::Calibration(None) | Input::Ignored => (),
         }

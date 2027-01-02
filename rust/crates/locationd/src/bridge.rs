@@ -16,6 +16,13 @@ pub mod ffi {
         pub covariance: Vec<f64>,
         pub residual: Vec<f64>,
     }
+    pub struct PairEstimate {
+        pub observed: bool,
+        pub x: Vec<f64>,
+        pub covariance: Vec<f64>,
+        pub first_residual: Vec<f64>,
+        pub second_residual: Vec<f64>,
+    }
     // SAFETY: unique ownership pins EKFSym; native entrypoints validate slice sizes,
     // copy inputs, retain no borrowed pointers, and callbacks borrow disjoint buffers synchronously.
     unsafe extern "C++" {
@@ -33,6 +40,16 @@ pub mod ffi {
             values: &[f64],
             noise: &[f64],
         ) -> Result<Estimate>;
+        fn observe_pair(
+            self: Pin<&mut Filter>,
+            time: f64,
+            kind1: i32,
+            values1: &[f64],
+            noise1: &[f64],
+            kind2: i32,
+            values2: &[f64],
+            noise2: &[f64],
+        ) -> Result<PairEstimate>;
         fn configure_scheduler(pc: bool) -> Result<()>;
     }
     extern "Rust" {

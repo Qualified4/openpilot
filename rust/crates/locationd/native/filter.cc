@@ -60,4 +60,24 @@ Estimate Filter::observe(double time, int kind, rust::Slice<const double> values
   if (!result) return Estimate{false, {}, {}, {}};
   return Estimate{true, copy(result->xk.data(), 18), copy(result->Pk.data(), 324), copy(result->y.at(0).data(), 3)};
 }
+PairEstimate Filter::observe_pair(double time, int kind1, rust::Slice<const double> values1, rust::Slice<const double> noise1,
+    int kind2, rust::Slice<const double> values2, rust::Slice<const double> noise2) {
+  size(values1, 3); size(noise1, 9);
+  size(values2, 3); size(noise2, 9);
+  if ((kind1 != 4 && kind1 != 10 && kind1 != 13 && kind1 != 14) ||
+      (kind2 != 4 && kind2 != 10 && kind2 != 13 && kind2 != 14)) {
+    throw std::invalid_argument("invalid observation kind");
+  }
+  if (!std::isfinite(time)) throw std::invalid_argument("nonfinite observation time");
+  Eigen::VectorXd z1 = Eigen::Map<const Eigen::VectorXd>(values1.data(), 3);
+  MatrixXdr r1 = Eigen::Map<const MatrixXdr>(noise1.data(), 3, 3);
+  Eigen::VectorXd z2 = Eigen::Map<const Eigen::VectorXd>(values2.data(), 3);
+  MatrixXdr r2 = Eigen::Map<const MatrixXdr>(noise2.data(), 3, 3);
+  auto result = filter->predict_and_update_pair(time,
+    kind1, Eigen::Map<Eigen::VectorXd>(z1.data(), 3), Eigen::Map<MatrixXdr>(r1.data(), 3, 3),
+    kind2, Eigen::Map<Eigen::VectorXd>(z2.data(), 3), Eigen::Map<MatrixXdr>(r2.data(), 3, 3));
+  if (result.empty()) return PairEstimate{false, {}, {}, {}, {}};
+  return PairEstimate{true, copy(result[1].xk.data(), 18), copy(result[1].Pk.data(), 324),
+    copy(result[0].y.at(0).data(), 3), copy(result[1].y.at(0).data(), 3)};
+}
 }

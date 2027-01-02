@@ -7,6 +7,7 @@
 namespace locationd {
 struct Snapshot;
 struct Estimate;
+struct PairEstimate;
 class Filter {
 public:
   explicit Filter(rust::Slice<const double> x, rust::Slice<const double> covariance, rust::Slice<const double> noise);
@@ -15,6 +16,8 @@ public:
   double gyro_bias_z() const;
   void reset(rust::Slice<const double> x, rust::Slice<const double> covariance, double time);
   Estimate observe(double time, int kind, rust::Slice<const double> values, rust::Slice<const double> noise);
+  PairEstimate observe_pair(double time, int kind1, rust::Slice<const double> values1, rust::Slice<const double> noise1,
+      int kind2, rust::Slice<const double> values2, rust::Slice<const double> noise2);
 private:
   std::unique_ptr<EKFS::EKFSym> filter;
 };
