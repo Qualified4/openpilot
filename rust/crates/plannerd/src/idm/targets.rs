@@ -13,10 +13,8 @@ use serde::{Deserialize, Serialize};
 pub(super) struct Goal {
     pub source: Source,
     law: Law,
-    /// Confirmed acceleration away from this car, m/s2.
-    pull: f64,
-    /// Extra acceleration to match an opening gap, without forecasting extra travel.
-    catch_up: f64,
+    /// Additional acceleration allowed to follow this lead, m/s2.
+    allowance: f64,
     /// Position the car may reach and the goal's speed, per node.
     nodes: [[f64; 2]; NODES],
     /// Metres left to that position now.
@@ -54,30 +52,26 @@ impl Goal {
         tuning: Tuning,
     ) -> Self {
         let mut nodes = lead.path(DEAD_TIME);
-        // A lead pulling away has already gained speed by the time drive arrives.
-        // Carry only confirmed acceleration briefly, then coast. Drop the gain
-        // immediately if the latest sample no longer supports it.
-        let accel = lead.accel.min(lead.raw[2]).clamp(0., 2.);
         let wanted_gap = gap.behind(lead.speed);
-        // Once rolling, ignore small fluctuations in relative speed.
-        let opening = lead.speed - start[1];
-        // Below the requested gap, require stronger acceleration before
-        // following a rolling lead. At launch the stop gate confirms movement.
+        let room = lead.gap - wanted_gap;
+        let relative_room = room / wanted_gap.max(1.);
+        // A sustained opening needs less evidence from a single frame. When
+        // close and rolling, reject small speed changes and brief surges.
         let rolling = smoothstep((start[1] - 2.) / 4.);
-        let short = smoothstep((wanted_gap + 1. - lead.gap) / 1.5);
+        let short = smoothstep((1. - room) / 1.5);
+        let away = smoothstep(relative_room / 0.35);
+        let sustained = away * smoothstep((trend - 0.25) / 0.35);
         let threshold = 0.3 + 0.9 * rolling * short;
-        // Do not chase a distant coasting or braking car. When both measured
-        // and filtered acceleration confirm the opening, ease the ceiling
-        // in proportion to the growing spacing error and the speed deficit.
-        let catch_up = tuning.match_accel
-            * smoothstep((lead.gap - wanted_gap) / (0.35 * wanted_gap.max(1.)))
-            * smoothstep(opening / 0.7)
-            * smoothstep((trend - 0.25) / 0.35)
-            * smoothstep(accel / 0.25);
-        let pull = accel
-            * smoothstep((accel - threshold) / 0.6)
-            * smoothstep((opening - 0.5 * rolling) / 0.6)
-            * smoothstep((2. * wanted_gap - lead.gap) / (0.5 * wanted_gap.max(1.)));
+        let accel = lead.accel.min(lead.raw[2]).clamp(0., 2.);
+        let opening = lead.speed - start[1];
+        // A sustained trend lets a smaller current acceleration count fully.
+        let confirmed =
+            smoothstep((accel - threshold * (1. - sustained)) / (0.6 - 0.35 * sustained))
+                * smoothstep((opening - 0.5 * rolling * (1. - sustained)) / 0.6);
+        // A distant lead can raise the ceiling without adding predicted travel.
+        let pull = accel * confirmed * smoothstep((1. - relative_room) / 0.5);
+        let share = 1. - 0.65 * smoothstep((start[1] - 7.) / 2.);
+        let allowance = (share * pull).max(away * confirmed * tuning.match_accel);
         for (i, (node, more)) in nodes.iter_mut().zip(credit).enumerate() {
             let t = DEAD_TIME + time(i);
             let duration = t.min(1.2);
@@ -88,8 +82,7 @@ impl Goal {
         let [seen, speed] = lead.at(DEAD_TIME);
         Self {
             source,
-            pull,
-            catch_up,
+            allowance,
             law: Law::new(
                 tuning,
                 seen - start[0] - gap.behind(speed),
@@ -97,7 +90,7 @@ impl Goal {
                 speed,
             ),
             nodes,
-            room: lead.gap - wanted_gap,
+            room,
             wanted_gap,
         }
     }
@@ -105,8 +98,7 @@ impl Goal {
     pub fn line(distance: f64, start: State, tuning: Tuning) -> Self {
         Self {
             source: Source::StopLine,
-            pull: 0.,
-            catch_up: 0.,
+            allowance: 0.,
             law: Law::new(tuning, distance - start[0], start[1], 0.),
             nodes: [[distance, 0.]; NODES],
             room: distance,
@@ -238,11 +230,8 @@ impl Goals<'_> {
         let now = self.start_speed;
         let gain = |accel: f64| now + self.cap.accel_max.clamp(0., accel) * time(node);
         let reach = best.1.map_or(gain(f64::INFINITY), |goal| {
-            // Keep up with a departing lead. Fade the extra allowance to 35%
-            // at road speed so repeated accelerations do not shake the car.
             let launch = self.tuning.start_accel * (1. - now / 8.);
-            let share = 1. - 0.65 * smoothstep((now - 7.) / 2.);
-            let start = launch.max(share * goal.pull).max(goal.catch_up);
+            let start = launch.max(goal.allowance);
             let match_lead = gain(self.tuning.match_accel + start).min(goal.nodes[node][1]);
             gain(self.tuning.close_accel + start).max(match_lead)
         });
