@@ -19,6 +19,7 @@ pub struct Config {
     pub identity_root: PathBuf,
     pub runner: PathBuf,
     pub worker: PathBuf,
+    pub local_only: bool,
 }
 
 fn write(config: &Config, model: &Manifest, phase: Phase, detail: &str) -> Result<(), Error> {
@@ -312,19 +313,25 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
                     }
                     if installed.is_none() {
                         integrity_failed = true;
-                        eprintln!("Refreshing the precompiled eGPU model");
-                        match precompiled::ensure_original_for_boot(
-                            &super::agent(8),
-                            &super::agent(30),
-                            &model,
-                            &config.paths.cache,
-                            &config.paths.assets,
-                            &mut progress,
-                        ) {
-                            Ok(Some(fresh)) => verified_generic = Some(fresh),
-                            Ok(None) => {}
-                            Err(error) => {
-                                eprintln!("Precompiled eGPU model unavailable: {error}");
+                        if config.local_only {
+                            eprintln!(
+                                "Skipping network refresh in --local-only boot check; deferring to background update."
+                            );
+                        } else {
+                            eprintln!("Refreshing the precompiled eGPU model");
+                            match precompiled::ensure_original_for_boot(
+                                &super::agent(8),
+                                &super::agent(30),
+                                &model,
+                                &config.paths.cache,
+                                &config.paths.assets,
+                                &mut progress,
+                            ) {
+                                Ok(Some(fresh)) => verified_generic = Some(fresh),
+                                Ok(None) => {}
+                                Err(error) => {
+                                    eprintln!("Precompiled eGPU model unavailable: {error}");
+                                }
                             }
                         }
                     }
@@ -340,6 +347,10 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
                 precompiled::bundled_or_reason(&model, &config.paths.cache, &config.paths.assets)
             {
                 installed = Some(path);
+            } else if config.local_only {
+                eprintln!(
+                    "No verified local eGPU model ready in --local-only boot check; deferring download to background update."
+                );
             } else if super::packaged::present(&config.paths.assets, &model)? {
                 match precompiled::ensure_fallible(
                     &super::agent(8),
@@ -621,6 +632,7 @@ mod p03_p13_tests {
                 identity_root: temp.path().join("id"),
                 worker: runner.clone(),
                 runner,
+                local_only: false,
             };
             Self {
                 temp,
@@ -905,6 +917,7 @@ mod p03_p13_tests {
             identity_root: root.join("id"),
             runner: "/bin/true".into(),
             worker: "/bin/true".into(),
+            local_only: false,
         };
         let cache = &cfg.paths.cache;
         let dir = precompiled::root(&model, cache);
@@ -1010,6 +1023,7 @@ mod p03_p13_tests {
                 identity_root: root.join("id"),
                 runner: "/bin/true".into(),
                 worker: "/bin/true".into(),
+                local_only: false,
             };
             let dir = precompiled::root(&model, &cfg.paths.cache);
             let runtime_dir = dir.join(format!("runtime-{}", &runtime_sha[..16]));
@@ -1157,6 +1171,7 @@ mod p03_p13_tests {
             identity_root: t0.path().join("id"),
             runner: PathBuf::from("/bin/true"),
             worker: PathBuf::from("/bin/true"),
+            local_only: false,
         };
         let res = record_failed_attempt(
             &cfg0,
@@ -1274,6 +1289,7 @@ mod p03_p13_tests {
             identity_root: id_root,
             runner: runner_bin.clone(),
             worker: worker_bin,
+            local_only: false,
         };
         let cancelled = AtomicBool::new(false);
 
@@ -1336,5 +1352,131 @@ mod p03_p13_tests {
         assert!(!install_root.join("boot_validation.json").exists());
         assert!(install_root.join("last_failure.json").is_file());
         crate::library::set_repository_for_test(None);
+    }
+
+    #[test]
+    fn local_only_skips_http_downloads_on_missing_and_corrupt_artifacts() {
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let hits_bg = Arc::clone(&hits);
+        let stop_bg = Arc::clone(&stop);
+        let server = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        hits_bg.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("cache");
+        let models = temp.path().join("models");
+        let assets = temp.path().join("assets");
+        fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(&models).unwrap();
+        fs::create_dir_all(&assets).unwrap();
+
+        let pkl_bytes = b"local-only-synthetic-pickle";
+        let pkl_sha = super::super::sha256_bytes(pkl_bytes);
+        let host = format!("https://{addr}");
+        let manifest_url = format!("{host}/manifest.json");
+        let model = Manifest {
+            model_id: "local-only-test".into(),
+            filename: "big_driving_tinygrad.pkl".into(),
+            size: pkl_bytes.len() as u64,
+            sha256: pkl_sha,
+            url: format!("{host}/big_driving_tinygrad.pkl"),
+        };
+        fs::write(cache.join(model.cache_filename()), pkl_bytes).unwrap();
+        select_fixture(
+            temp.path(),
+            json!({"manifest_url": manifest_url, "egpu": model}),
+        );
+        state::bind_manifest(&cache, &model, &manifest_url).unwrap();
+
+        let cfg = Config {
+            paths: Paths {
+                cache: cache.clone(),
+                models,
+                assets,
+            },
+            devices: temp.path().join("no-usb"),
+            identity_root: temp.path().join("id"),
+            runner: PathBuf::from("/bin/true"),
+            worker: PathBuf::from("/bin/true"),
+            local_only: true,
+        };
+        let cancelled = AtomicBool::new(false);
+
+        // 1. Missing installed precompiled artifacts: must NOT attempt HTTP download.
+        assert_eq!(prepare(&cfg, &cancelled).unwrap(), Preparation::Unavailable);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "--local-only must not make HTTP requests when precompiled artifacts are absent"
+        );
+
+        // 2. Installed generic artifacts with corrupted pickle: must NOT attempt HTTP redownload,
+        // and must preserve IntegrityFailed.
+        let temp2 = tempfile::tempdir().unwrap();
+        let (paths2, mut model2, install_root) =
+            setup_known_generic_install(temp2.path(), temp2.path().join("assets"));
+        model2.url = format!("{host}/big_driving_tinygrad.pkl");
+        fs::write(
+            paths2.cache.join(model2.cache_filename()),
+            b"tiny-pickle-for-test",
+        )
+        .unwrap();
+        select_fixture(
+            temp2.path(),
+            json!({"manifest_url": manifest_url, "egpu": model2}),
+        );
+        state::bind_manifest(&paths2.cache, &model2, &manifest_url).unwrap();
+        let installed_path = install_root.join("installed.json");
+        let mut installed: serde_json::Value =
+            serde_json::from_slice(&fs::read(&installed_path).unwrap()).unwrap();
+        installed["catalog_url"] = json!(format!("{host}/precompiled.json"));
+        fs::write(&installed_path, serde_json::to_vec(&installed).unwrap()).unwrap();
+        // Tamper model.pkl with same length so inspect_boot_generic returns Ok(Some(_))
+        // and verify_generic_artifacts triggers NeedsRedownload.
+        fs::write(install_root.join("model.pkl"), b"CORRUPTED-FOR-TEST!!").unwrap();
+        let cfg2 = Config {
+            paths: paths2,
+            devices: temp2.path().join("no-usb"),
+            identity_root: temp2.path().join("id"),
+            runner: PathBuf::from("/bin/true"),
+            worker: PathBuf::from("/bin/true"),
+            local_only: true,
+        };
+
+        assert_eq!(
+            prepare(&cfg2, &cancelled).unwrap(),
+            Preparation::IntegrityFailed
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "--local-only must not make HTTP requests when refreshing corrupted artifacts"
+        );
+
+        crate::library::set_repository_for_test(None);
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.join();
     }
 }

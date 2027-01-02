@@ -166,7 +166,7 @@ pub(super) fn prepare_and_boot_within(
 
     spinner.update("USB eGPU model\nchecking the eGPU for this boot");
     let mut boot = command(paths, "--boot");
-    boot.arg("--identity-root").arg(&paths.system);
+    boot.arg("--local-only").arg("--identity-root").arg(&paths.system);
     match run_step(boot, stopped, deadline)? {
         StepOutcome::Stopped => Ok(false),
         StepOutcome::SpawnFailed(error) => {

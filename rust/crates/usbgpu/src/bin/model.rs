@@ -72,6 +72,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut network_wait_seconds = 0.0;
     let mut retry_network = false;
     let mut defer_companion_verify = false;
+    let mut local_only = false;
     let model_path = if mode == "--smoke" {
         Some(PathBuf::from(argument(&mut args)?))
     } else {
@@ -90,6 +91,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             "--manifest-url" => manifest_url = Some(argument(&mut args)?),
             "--retry-network" => retry_network = true,
             "--defer-companion-verify" => defer_companion_verify = true,
+            "--local-only" => local_only = true,
             "--network-wait-seconds" => {
                 network_wait_seconds = argument(&mut args)?.parse::<f64>()?
             }
@@ -113,6 +115,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             "--defer-companion-verify is only valid with --prepare-for-startup",
         )
         .into());
+    }
+    if local_only && mode != "--boot" {
+        return Err(Error::Contract("--local-only is only valid with --boot").into());
     }
     let manifest_url = match manifest_url {
         Some(url) => url,
@@ -160,7 +165,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         "--boot" => {
             let preparation = boot::prepare(
-                &boot::Config { paths, worker, runner: std::env::current_exe()?, devices, identity_root },
+                &boot::Config { paths, worker, runner: std::env::current_exe()?, devices, identity_root, local_only },
                 &cancelled,
             )?;
             emit(serde_json::json!({
@@ -210,7 +215,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         "--ready" => return Ok(if model::compiled_path(&paths).is_some() {ExitCode::SUCCESS} else {ExitCode::FAILURE}),
         "--active-sha" => emit(model::selected_manifest(&paths).map_or_else(String::new, |model| model.sha256))?,
         "--active-path" => emit(model::selected_manifest(&paths).map_or_else(String::new, |model| paths.cache.join(model.cache_filename()).display().to_string()))?,
-        "--help" => emit("openpilot-usbgpu-model --boot|--present|--ready|--active-sha|--active-path|--ensure-if-egpu|--prepare-for-startup|--smoke MODEL.pkl --expect-model-sha256 SHA256 [--camera WIDTHxHEIGHT]")?,
+        "--help" => emit("openpilot-usbgpu-model --boot [--local-only]|--present|--ready|--active-sha|--active-path|--ensure-if-egpu|--prepare-for-startup|--smoke MODEL.pkl --expect-model-sha256 SHA256 [--camera WIDTHxHEIGHT]")?,
         _ => return Err(Error::Contract("unknown model command").into()),
     }
     Ok(ExitCode::SUCCESS)

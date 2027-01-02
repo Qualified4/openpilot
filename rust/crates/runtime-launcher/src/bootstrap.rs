@@ -2245,6 +2245,11 @@ mod p0_4_launcher_tests {
                 "boot must defer downloads to background instead of running --prepare-for-startup: {log}"
             );
             assert!(
+                log.lines()
+                    .any(|line| line.contains("MODEL:--boot") && line.contains("--local-only")),
+                "boot check must pass --local-only to openpilot-usbgpu-model: {log}"
+            );
+            assert!(
                 log.contains(&format!("MANAGER:STARTUP_FAILED={expect_fallback}\n")),
                 "boot_rc={boot_rc} expected STARTUP_FAILED={expect_fallback:?}, got:\n{log}"
             );
