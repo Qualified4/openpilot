@@ -43,7 +43,15 @@ pub fn saved(bytes: &[u8]) -> (Seed, Option<Error>) {
         seed.height = values(message.get_height()?);
         Ok(())
     })();
-    (seed, result.err())
+    let mut error = result.err();
+    if seed.rpy.len() != 3 || !seed.rpy.iter().all(|value| value.is_finite()) {
+        // The blocks count frames of these angles. Kept, they would call a
+        // camera calibrated whose angles are all 0 or not three.
+        seed.rpy = Seed::default().rpy;
+        seed.valid_blocks = 0;
+        error.get_or_insert(Error::Contract("saved angles are not three numbers"));
+    }
+    (seed, error)
 }
 
 fn identity(bytes: &[u8]) -> Result<(String, String), Error> {
@@ -162,5 +170,40 @@ mod car_change_tests {
         let mock = car("MOCK", "mock");
         assert!(!car_changed(&sonata, &mock).unwrap());
         assert!(!car_changed(&mock, &sonata).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Limits, Status};
+
+    #[test]
+    fn blocks_of_angles_that_are_not_usable_do_not_count() {
+        for (rpy, usable) in [
+            (vec![0., 0.03125, -0.015625], true),
+            (vec![0., f64::NAN, 0.], false),
+            (vec![0., 0., f64::INFINITY], false),
+            (vec![], false),
+            (vec![0., 0.], false),
+        ] {
+            let mut builder = Builder::new_default();
+            let mut message = builder
+                .init_root::<event::Builder<'_>>()
+                .init_live_calibration();
+            message.set_valid_blocks(20);
+            fill(message.reborrow().init_rpy_calib(rpy.len() as u32), &rpy);
+            fill(
+                message.reborrow().init_wide_from_device_euler(3),
+                &[0., 0.25, 0.],
+            );
+            fill(message.init_height(1), &[1.25]);
+            let (seed, error) = saved(&serialize::write_message_to_words(&builder));
+            assert_eq!(error.is_none(), usable, "{rpy:?}");
+            let calibrator = Calibrator::new(Limits::standard(), seed).unwrap();
+            assert_eq!(calibrator.status == Status::Calibrated, usable, "{rpy:?}");
+            assert_eq!(calibrator.rpy, if usable { rpy } else { vec![0.; 3] });
+            assert_eq!((calibrator.wide[1], calibrator.height), (0.25, 1.25));
+        }
     }
 }
