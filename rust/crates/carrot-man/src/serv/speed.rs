@@ -4,6 +4,11 @@ use super::{CarState, CarrotServ, RearEvent, SectionRelease};
 const SECTION_RELEASE_KPH_PER_S: f64 = 1.;
 /// A longer gap between ticks releases at once.
 const SECTION_RELEASE_MAX_GAP_S: f64 = 1.;
+/// Minimum upward margin required before raising a section target above the
+/// base or the previous target. Suppresses ±1 km/h chatter when the section
+/// average oscillates around the limit while keeping downward corrections
+/// immediate.
+const SECTION_RAISE_HYSTERESIS_KPH: f64 = 1.5;
 
 pub fn current_speed(distance: f64, target: (f64, f64), deceleration: f64) -> f64 {
     let (safe_kph, safe_time) = target;
@@ -130,7 +135,7 @@ impl CarrotServ {
         }
         Some(nearest)
     }
-    pub(super) fn section_cap(&self, car: &CarState) -> Option<f64> {
+    fn raw_section_cap(&self, car: &CarState) -> Option<f64> {
         let cap = car.vehicle_navi_section_cap;
         let base = car.vehicle_navi_speed * self.settings.safety_factor;
         if !self.vehicle_section(car)
@@ -155,38 +160,63 @@ impl CarrotServ {
             && car.v_cruise.is_finite()
             && car.v_cruise > base
             && car.v_cruise < 255.)
-            .then_some(cap.min(car.v_cruise))
+            .then_some(cap)
     }
     /// The raise cap, or a withdrawn one falling toward the base. Only a
     /// target above the base is returned. A new limit, the section end, a
     /// school zone, a real one-metre point or a tick gap release at once;
     /// point and camera limits stay separate minima and are never delayed.
+    /// Upward transitions require `SECTION_RAISE_HYSTERESIS_KPH` of margin
+    /// above the base or previous cap to suppress ±1 km/h chatter when the
+    /// section average oscillates near the limit.
     pub(super) fn section_target(&mut self, car: &CarState, now: f64) -> Option<f64> {
         let base = car.vehicle_navi_speed * self.settings.safety_factor;
         let previous = self.speed.section_release.take();
-        let target = self
-            .section_cap(car)
-            .or_else(|| {
-                let release = previous?;
-                let elapsed = now - release.time;
-                let floor_ok = car.speed_limit_distance != 1.
-                    || (car.speed_limit == car.vehicle_navi_speed
-                        && !car.vehicle_navi_exclude_virtual_1m);
-                (self.vehicle_section(car)
-                    && car.vehicle_navi_active
-                    && !self.school_control_active(car)
-                    && release.base == base
-                    && floor_ok
-                    && (0. ..=SECTION_RELEASE_MAX_GAP_S).contains(&elapsed)
-                    && car.v_cruise.is_finite()
-                    && car.v_cruise < 255.)
-                    .then(|| {
-                        (release.speed - SECTION_RELEASE_KPH_PER_S * elapsed).min(car.v_cruise)
-                    })
-            })
-            .filter(|target| *target > base)?;
+        let same_section = previous.filter(|r| {
+            let elapsed = now - r.time;
+            self.vehicle_section(car)
+                && car.vehicle_navi_active
+                && !self.school_control_active(car)
+                && r.base == base
+                && (0. ..=SECTION_RELEASE_MAX_GAP_S).contains(&elapsed)
+                && car.v_cruise.is_finite()
+                && car.v_cruise < 255.
+        });
+        let (target, held_cap) = if let Some(cap) = self.raw_section_cap(car) {
+            let held_cap = match same_section {
+                Some(prev) => {
+                    if cap > prev.cap && cap - prev.cap < SECTION_RAISE_HYSTERESIS_KPH {
+                        prev.cap
+                    } else {
+                        cap
+                    }
+                }
+                None => {
+                    if cap - base < SECTION_RAISE_HYSTERESIS_KPH {
+                        return None;
+                    }
+                    cap
+                }
+            };
+            (held_cap.min(car.v_cruise), held_cap)
+        } else {
+            let release = same_section?;
+            let elapsed = now - release.time;
+            let floor_ok = car.speed_limit_distance != 1.
+                || (car.speed_limit == car.vehicle_navi_speed
+                    && !car.vehicle_navi_exclude_virtual_1m);
+            if !floor_ok {
+                return None;
+            }
+            let target = (release.speed - SECTION_RELEASE_KPH_PER_S * elapsed).min(car.v_cruise);
+            (target, target)
+        };
+        if target <= base {
+            return None;
+        }
         self.speed.section_release = Some(SectionRelease {
             speed: target,
+            cap: held_cap,
             base,
             time: now,
         });

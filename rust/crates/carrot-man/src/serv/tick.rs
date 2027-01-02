@@ -1044,6 +1044,142 @@ mod tests {
     }
 
     #[test]
+    fn section_target_suppresses_one_kph_chatter_around_limit_and_raised_cap() {
+        let base_car = |limit: f64| {
+            let mut c = section_car(1.);
+            c.vehicle_navi_camera_points.clear();
+            c.vehicle_navi_speed = limit;
+            c.speed_limit = limit;
+            c.v_cruise = limit + 30.;
+            c.vehicle_navi_section_cap = 0.;
+            c
+        };
+        let trunc_changes = |speeds: &[i64]| -> usize {
+            speeds.windows(2).filter(|w| w[0] != w[1]).count()
+        };
+
+        // 1) Limit 100 (base 105.0): average oscillates 105 <-> 104 (cap 0 <-> 106.0).
+        let mut s = serv();
+        let mut c = base_car(100.);
+        let mut emitted = Vec::new();
+        for i in 0..40 {
+            c.vehicle_navi_section_cap = if i % 2 == 0 { 0. } else { 106. };
+            let d = tick_at(&mut s, c.clone(), 10. + f64::from(i) * 0.25);
+            emitted.push(d.desired_speed.trunc() as i64);
+        }
+        assert_eq!(trunc_changes(&emitted), 0);
+        assert!(emitted.iter().all(|&v| v == 105));
+
+        // 2) Limit 70 (base 73.5): average oscillates 74 <-> 73 (cap 0 <-> 74.0).
+        let mut s = serv();
+        let mut c = base_car(70.);
+        let mut emitted = Vec::new();
+        for i in 0..40 {
+            c.vehicle_navi_section_cap = if i % 2 == 0 { 0. } else { 74. };
+            let d = tick_at(&mut s, c.clone(), 10. + f64::from(i) * 0.25);
+            emitted.push(d.desired_speed.trunc() as i64);
+        }
+        assert_eq!(trunc_changes(&emitted), 0);
+        assert!(emitted.iter().all(|&v| v == 73));
+
+        // 3) Raised cap oscillates 109 <-> 108 (average 101 <-> 102): single drop 109 -> 108, 0 bounces.
+        let mut s = serv();
+        let mut c = base_car(100.);
+        c.vehicle_navi_section_cap = 109.;
+        let first = tick_at(&mut s, c.clone(), 10.);
+        assert_eq!(first.desired_speed, 109.);
+        let mut emitted = Vec::new();
+        for i in 1..=40 {
+            c.vehicle_navi_section_cap = if i % 2 == 1 { 108. } else { 109. };
+            let d = tick_at(&mut s, c.clone(), 10. + f64::from(i) * 0.25);
+            emitted.push(d.desired_speed.trunc() as i64);
+        }
+        assert_eq!(trunc_changes(&emitted), 0);
+        assert!(emitted.iter().all(|&v| v == 108));
+
+        // 4) Release boundary: 107 -> 106 -> 0 (release 105.95) -> 106 -> 0 never bounces back to 106.
+        let mut s = serv();
+        let mut c = base_car(100.);
+        c.vehicle_navi_section_cap = 107.;
+        assert_eq!(tick_at(&mut s, c.clone(), 10.00).desired_speed.trunc() as i64, 107);
+        c.vehicle_navi_section_cap = 106.;
+        assert_eq!(tick_at(&mut s, c.clone(), 10.05).desired_speed.trunc() as i64, 106);
+        let mut emitted = Vec::new();
+        for i in 0..20 {
+            c.vehicle_navi_section_cap = if i % 2 == 0 { 0. } else { 106. };
+            let d = tick_at(&mut s, c.clone(), 10.10 + f64::from(i) * 0.05);
+            emitted.push(d.desired_speed.trunc() as i64);
+        }
+        assert_eq!(trunc_changes(&emitted), 0);
+        assert!(emitted.iter().all(|&v| v == 105));
+    }
+
+    #[test]
+    fn section_target_preserves_clear_raises_drops_and_cruise_adjustments() {
+        let mut s = serv();
+        let mut c = section_car(1.);
+        c.vehicle_navi_camera_points.clear();
+        c.vehicle_navi_speed = 100.;
+        c.speed_limit = 100.;
+        c.v_cruise = 130.;
+
+        // Clear margin above base (>= 1.5 km/h) raises immediately.
+        c.vehicle_navi_section_cap = 107.;
+        assert_eq!(tick_at(&mut s, c.clone(), 10.0).desired_speed, 107.);
+        // Further clear margin (+2 km/h) raises immediately.
+        c.vehicle_navi_section_cap = 109.;
+        assert_eq!(tick_at(&mut s, c.clone(), 10.5).desired_speed, 109.);
+        // Downward correction drops immediately even for 1 km/h.
+        c.vehicle_navi_section_cap = 108.;
+        assert_eq!(tick_at(&mut s, c.clone(), 11.0).desired_speed, 108.);
+        c.vehicle_navi_section_cap = 106.;
+        assert_eq!(tick_at(&mut s, c.clone(), 11.5).desired_speed, 106.);
+        // Clear raise again (+4 km/h) takes effect immediately.
+        c.vehicle_navi_section_cap = 110.;
+        assert_eq!(tick_at(&mut s, c.clone(), 12.0).desired_speed, 110.);
+        // Driver +1 km/h cruise adjustment under an active higher cap is not blocked.
+        c.v_cruise = 108.;
+        assert_eq!(tick_at(&mut s, c.clone(), 12.5).desired_speed, 108.);
+        c.v_cruise = 109.;
+        assert_eq!(tick_at(&mut s, c.clone(), 13.0).desired_speed, 109.);
+    }
+
+    #[test]
+    fn section_target_reacts_immediately_to_entry_exit_and_limit_change() {
+        let mut s = serv();
+        let mut c = section_car(1.);
+        c.vehicle_navi_camera_points.clear();
+        c.vehicle_navi_speed = 100.;
+        c.speed_limit = 100.;
+        c.v_cruise = 130.;
+
+        // Immediate entry with clear headroom.
+        c.vehicle_navi_section_cap = 110.;
+        let d = tick_at(&mut s, c.clone(), 10.0);
+        assert_eq!((d.desired_speed, d.source.as_str()), (110., "hda_section"));
+
+        // Immediate reaction to speed limit change (100 -> 80, base 84).
+        c.vehicle_navi_speed = 80.;
+        c.speed_limit = 80.;
+        c.vehicle_navi_section_cap = 0.;
+        let d = tick_at(&mut s, c.clone(), 10.05);
+        assert_eq!((d.desired_speed, d.source.as_str()), (84., "hda"));
+
+        // Immediate raise in new section when headroom is clear.
+        c.vehicle_navi_section_cap = 88.;
+        let d = tick_at(&mut s, c.clone(), 10.10);
+        assert_eq!((d.desired_speed, d.source.as_str()), (88., "hda_section"));
+
+        // Immediate exit when section ends.
+        c.vehicle_navi_section_active = false;
+        c.speed_limit_distance = 0.;
+        c.vehicle_navi_section_cap = 0.;
+        let d = tick_at(&mut s, c, 10.15);
+        assert_eq!((d.desired_speed, d.source.as_str()), (200., "road"));
+        assert!(s.speed.section_release.is_none());
+    }
+
+    #[test]
     fn a_withdrawn_raise_yields_at_once_to_safety_limits() {
         // A forward camera point keeps its own deceleration.
         let (mut s, mut c) = withdrawn();

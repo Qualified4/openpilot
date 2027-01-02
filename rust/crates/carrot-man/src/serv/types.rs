@@ -242,6 +242,7 @@ pub struct SpeedState {
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct SectionRelease {
     pub speed: f64,
+    pub cap: f64,
     pub base: f64,
     pub time: f64,
 }
