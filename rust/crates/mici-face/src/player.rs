@@ -511,19 +511,22 @@ mod tests {
                 assert_eq!(shown(&s, &face.step(DT, &s)), [true, true, false, false]);
             }
         }
-        // A new average speed target rolls through the centre under the same camera.
+        // A new average speed target updates the corner quietly under the same camera.
         let (mut face, _) = player(&section(), 5.0);
         let moved = Signals {
             desired_speed: section().desired_speed + 6.0,
             ..section()
         };
         let mut rolled = false;
+        let mut last_target = None;
         for _ in 0..(8.0 / DT) as usize {
             let out = face.step(DT, &moved);
             rolled |= out.scene == Scene::Speedup;
+            last_target = targets(&out, &DAY).corner_target;
             assert_eq!(shown(&moved, &out), [true, true, false, false]);
         }
-        assert!(rolled);
+        assert!(!rolled);
+        assert_eq!(last_target, Some(moved.desired_speed as i32));
         // It leaves with the section and gives way to a warning.
         let after = Signals {
             section_hold: false,
@@ -1167,20 +1170,22 @@ mod tests {
     fn the_section_clock_runs_through_other_scenes() {
         let (mut face, _) = player(&section(), 3.0);
         let before = face.step(DT, &section()).overlays.section_age.expect("age");
-        let lower_target = Signals {
+        // A camera ahead inside the section still leaves Cruise (Scene::Cam) while section_active stays true.
+        let camera_ahead = Signals {
+            section_hold: false,
             desired_speed: 50.0,
             ..section()
         };
         let mut left_cruise = false;
         let mut last = before;
         for _ in 0..120 {
-            let out = face.step(DT, &lower_target);
+            let out = face.step(DT, &camera_ahead);
             left_cruise |= out.scene != Scene::Cruise;
             let age = out.overlays.section_age.expect("still in the section");
             assert!(age > last, "{age} after {last}");
             last = age;
         }
-        assert!(left_cruise, "the target change showed no number");
+        assert!(left_cruise, "the camera ahead did not leave Cruise");
         assert!(last > before + 5.0);
     }
 

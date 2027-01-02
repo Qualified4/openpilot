@@ -1111,7 +1111,7 @@ fn the_section_drive_counts_down_then_shows_every_section_target_and_frees_the_f
                     assert!(st.rig.v(F::Nm) > 0.98, "re-entered at {at}");
                 }
             }
-            // Each section target is up soon after it moves; a small step back waits its 1 s.
+            // Section target changes stay in the corner without popping the centre number.
             for (m, seen) in SECTION_MOVES.iter().zip(&mut moves_seen) {
                 *seen |= up && (m + 0.04..m + 1.2).contains(&at);
             }
@@ -1129,14 +1129,11 @@ fn the_section_drive_counts_down_then_shows_every_section_target_and_frees_the_f
             }
             if s.section_hold {
                 held += 1;
-                // A new section target takes the centre, lands, and the calm face comes back.
+                // Section target changes keep the calm face and update only the corner.
                 let calm = if lead { Scene::Lead } else { Scene::Cruise };
-                if up || scene == Scene::Speedup {
-                    assert_eq!(scene, Scene::Speedup, "{at}");
-                } else {
-                    assert_eq!(scene, calm, "{at}");
-                    assert!((t.face[F::Tilt as usize] + 0.15).abs() > 0.01, "{at}");
-                }
+                assert!(!up && scene != Scene::Speedup, "{at}");
+                assert_eq!(scene, calm, "{at}");
+                assert!((t.face[F::Tilt as usize] + 0.15).abs() > 0.01, "{at}");
                 assert_eq!(t.props[p::I_CAM] + t.props[p::LIMIT], 0., "{at}");
             } else {
                 assert!(
@@ -1146,10 +1143,10 @@ fn the_section_drive_counts_down_then_shows_every_section_target_and_frees_the_f
             }
         }
         println!("4c3 lead={lead}: pops {pops}, big {big} frames, corner {corner:?}, held {held}");
-        // Eight section targets, two of them while the one before is still up.
-        assert_eq!((pops, section_pops, previous, landed), (7, 6, 105, true));
-        assert!((760..=790).contains(&big), "{big}");
-        assert!(moves_seen.iter().all(|&seen| seen), "{moves_seen:?}");
+        // Only the camera approach pops the big number; the section target updates stay in the corner.
+        assert_eq!((pops, section_pops, previous, landed), (1, 0, 105, true));
+        assert!((340..=390).contains(&big), "{big}");
+        assert!(moves_seen.iter().all(|&seen| !seen), "{moves_seen:?}");
         let expected: Vec<_> = (105..=129)
             .rev()
             .chain([126, 123, 105, 100, 105, 100, 105, 100])
@@ -1175,18 +1172,27 @@ fn every_target_move_is_announced_and_lands() {
             st.step(s);
             big += usize::from(st.big());
         }
-        (big, st.rig.targets.val, st.out.unwrap().scene)
+        (
+            big,
+            st.rig.targets.val,
+            st.out.unwrap().scene,
+            st.rig.targets.corner_target,
+        )
     };
     assert!(count(camera_at(100, 129.), 160).0 > 40);
-    for (s, val, scene) in [
-        (hold(126.), 126, Scene::Cruise),
+    for (s, val, scene, pops) in [
+        (hold(126.), 126, Scene::Cruise, false),
         // The camera at the end of the section.
-        (camera_at(100, 120.), 120, Scene::Cam),
-        (hold(100.), 100, Scene::Cruise),
+        (camera_at(100, 120.), 120, Scene::Cam, true),
+        (hold(100.), 100, Scene::Cruise, false),
     ] {
-        let (big, shown, last) = count(s, 120);
-        assert!((60..=70).contains(&big), "{val}: {big}");
-        assert_eq!((shown, last), (val, scene));
+        let (big, shown, last, corner) = count(s, 120);
+        if pops {
+            assert!((60..=70).contains(&big), "{val}: {big}");
+        } else {
+            assert_eq!(big, 0, "{val}: {big}");
+        }
+        assert_eq!((shown, last, corner), (val, scene, Some(val)));
     }
     // A lower one ahead, from the section and while already slowing for a camera. Inside a section
     // the navigation keeps naming the section's own limit.
@@ -1196,10 +1202,10 @@ fn every_target_move_is_announced_and_lands() {
         navi_bare: true,
         ..camera_at(80, 99.)
     };
-    let (big, val, scene) = count(inside, 160);
+    let (big, val, scene, _) = count(inside, 160);
     assert!((66..=70).contains(&big), "{big}");
     assert_eq!((val, scene), (99, Scene::Cam));
-    let (big, val, _) = count(camera_at(60, 83.), 160);
+    let (big, val, _, _) = count(camera_at(60, 83.), 160);
     assert!((66..=70).contains(&big) && val == 83, "{big} {val}");
     // The braking curve running down to it keeps the number up.
     for kph in 63..=82 {
@@ -1749,8 +1755,8 @@ fn a_falling_target_keeps_the_centre_from_a_rising_setting_and_lands() {
     assert_eq!(after, [105]);
 }
 
-/// A section's average speed correction steps 112, 111, 110: each step takes the centre, lands in
-/// the corner and leaves the calm face, behind a lead as well.
+/// A section's average speed correction steps 112, 111, 110: each step updates only the corner
+/// without popping the centre number and leaves the calm face, behind a lead as well.
 #[test]
 fn a_section_target_step_is_shown_lands_and_frees_the_face() {
     for (lead, calm) in [(false, Scene::Cruise), (true, Scene::Lead)] {
@@ -1764,7 +1770,7 @@ fn a_section_target_step_is_shown_lands_and_frees_the_face() {
         assert_eq!(numbers(&mut st, &[(hold(112.), 10.)]), []);
         assert_eq!(st.out.unwrap().scene, calm);
         for kph in [111, 110] {
-            assert_eq!(numbers(&mut st, &[(hold(kph as f32), 5.)]), [(kph, 66)]);
+            assert_eq!(numbers(&mut st, &[(hold(kph as f32), 5.)]), []);
             assert_eq!(st.out.unwrap().scene, calm);
             assert_eq!(st.rig.targets.corner_target, Some(kph));
             assert!(st.rig.v(F::Nm) <= 0.02 && (st.split() - 1.).abs() < 0.01);

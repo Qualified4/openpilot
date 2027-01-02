@@ -2962,7 +2962,11 @@ impl Director {
             self.turning = false;
             self.last_speed = goal;
             self.speed_dir = if goal > prev_goal { 1 } else { -1 };
-            self.show_target(now, s, p, up);
+            // Inside section control, update the corner target quietly instead of popping the
+            // centre number; only camera (and non-section) slowdowns announce in the centre.
+            if !s.section_hold {
+                self.show_target(now, s, p, up);
+            }
         } else if set_moved && !limited {
             self.turning = true;
             self.last_speed = set;

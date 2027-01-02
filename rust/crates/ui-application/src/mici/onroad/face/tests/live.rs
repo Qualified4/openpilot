@@ -379,6 +379,80 @@ fn hda_school_zone_reaches_the_badge_and_worried_face() {
     });
 }
 
+#[test]
+fn hda_section_updates_corner_quietly_while_camera_pops_big_number() {
+    isolated("hda_section_updates_corner_quietly_while_camera_pops_big_number", || {
+        use super::{Scene, F};
+        let mut base = engaged();
+        base.retain(|(name, _)| *name != "carState");
+        let mut names: Vec<_> = base.iter().map(|(name, _)| *name).collect();
+        names.extend(["carState", "carrotMan"]);
+        let mut publisher = PubMaster::isolated(&names).expect("publish");
+        let mut sub = SubMaster::isolated(&SERVICES, Default::default()).expect("subscribe");
+        let mut ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui");
+        let mut light = Default::default();
+        let (mut director, mut now) = super::settled();
+        let mut step = |distance: f32, source: &str, desired: i32, frames: usize| {
+            let mut popped = false;
+            let mut last_scene = Scene::Cruise;
+            let mut last_corner = None;
+            for _ in 0..frames {
+                for (name, bytes) in &base {
+                    publisher.send(name, bytes).unwrap();
+                }
+                let car = message(true, |e| {
+                    let mut car = e.init_car_state();
+                    car.set_gear_shifter(GearShifter::Drive);
+                    car.set_can_valid(true);
+                    car.set_v_ego(28.);
+                    car.set_v_cruise(130.);
+                    car.set_v_cruise_cluster(130.);
+                    car.set_speed_limit(100.);
+                    car.set_speed_limit_distance(distance);
+                    car.set_vehicle_navi_speed(100.);
+                    car.set_vehicle_navi_section_active(true);
+                });
+                let man = message(true, |e| {
+                    let mut man = e.init_carrot_man();
+                    man.set_desired_source(source);
+                    man.set_desired_speed(desired);
+                    man.set_vehicle_navi_speed(105);
+                });
+                publisher.send("carState", &car).unwrap();
+                publisher.send("carrotMan", &man).unwrap();
+                sub.update(Duration::from_millis(100)).unwrap();
+                now += super::DT;
+                let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).unwrap();
+                ui.update(&input, &NoParams, Default::default()).unwrap();
+                let mut s = read(&ui, &sub.state, &mut light, now);
+                s.local_hour = None;
+                let out = director.step(now, s);
+                let t = targets(&out, &DAY);
+                popped |= t.face[F::Nm as usize] >= 0.5 || out.scene == Scene::Speedup;
+                last_scene = out.scene;
+                last_corner = t.corner_target;
+            }
+            (popped, last_scene, last_corner)
+        };
+        // Settle past startup Wake/Greeting inside the section before checking target steps.
+        let _ = step(1., "hda_section", 108, 120);
+        // Both section floor (distance = 1 m) and distant camera point (distance = 200 m) with
+        // desiredSource == "hda_section" update the corner target quietly without popping the centre.
+        for (distance, target) in [(1., 108), (1., 105), (200., 103)] {
+            let (popped, scene, corner) = step(distance, "hda_section", target, 25);
+            assert!(!popped, "hda_section popped at dist={distance} target={target}");
+            assert_eq!(scene, Scene::Cruise);
+            assert_eq!(corner, Some(target));
+        }
+        // Switching to an active camera slowdown (desiredSource == "hda" with distance > 1 m)
+        // still announces the big number in the centre.
+        let (popped, scene, corner) = step(150., "hda", 84, 25);
+        assert!(popped, "camera slowdown must pop the big number");
+        assert!(matches!(scene, Scene::Cam | Scene::Speedup), "{scene:?}");
+        assert_eq!(corner, Some(84));
+    });
+}
+
 /// `longitudinalPlan` bytes in, the lit icon out: 0 off, 1 red, 2 green, with the scene.
 #[test]
 fn planner_light_stop_reaches_the_traffic_light_icon() {

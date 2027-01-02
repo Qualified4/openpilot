@@ -530,6 +530,9 @@ fn carrot(s: &mut Signals, sm: &State, school_zone: bool) -> Read {
     if source == "hda_bump" && stamp == 0 {
         return Ok(());
     }
+    if source == "hda_section" && s.car_fresh {
+        s.section_hold = true;
+    }
     s.source = match source {
         // The HDA camera can own the target even with school control off.
         "hda" if school_zone && !s.section_hold => Source::School,
