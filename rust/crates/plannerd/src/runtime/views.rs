@@ -57,6 +57,12 @@ impl<'a> Views<'a> {
         CarrotMan,
         custom_capnp::carrot_man::Reader<'a>
     );
+    view!(
+        live_parameters,
+        "liveParameters",
+        LiveParameters,
+        log_capnp::live_parameters_data::Reader<'a>
+    );
     view!(pose, "livePose", LivePose, log_capnp::live_pose::Reader<'a>);
 
     pub fn available(&self, names: &[&str]) -> Result<bool, Error> {

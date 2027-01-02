@@ -1,5 +1,7 @@
 //! Project-owned planning policies derived from the original planning daemon.
 
+#[cfg(feature = "native-skip-miri")]
+pub mod autospeed;
 pub mod car_state;
 pub mod car_state_decode;
 pub mod carrot;

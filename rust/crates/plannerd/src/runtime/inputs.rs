@@ -126,6 +126,18 @@ impl Decoded {
                 yaw_rate: f64::from(angular.get_z()),
             },
             enabled: selfdrive.get_enabled(),
+            tick_ns: now_ns,
+            roll: if views.available(&["liveParameters"]).unwrap_or(false) {
+                views
+                    .live_parameters()
+                    .ok()
+                    .filter(|v| v.get_valid())
+                    .map(|v| f64::from(v.get_roll()))
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.)
+            } else {
+                0.
+            },
             experimental: selfdrive.get_experimental_mode(),
             control_state: control.get_long_control_state()?,
             force_deceleration: control.get_force_decel(),

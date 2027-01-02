@@ -1,0 +1,33 @@
+diff --git a/EN-NaviSpeedDecelRate-0.01m-s^2x(120).md b/EN-NaviSpeedDecelRate-0.01m-s^2x(120).md
+index 741690b..da15e98 100644
+--- a/EN-NaviSpeedDecelRate-0.01m-s^2x(120).md
++++ b/EN-NaviSpeedDecelRate-0.01m-s^2x(120).md
+@@ -38,4 +38,6 @@ The lower the value, the further away it decelerates.
+ Stock and external navigation cameras and bumps use the configured rate and completion margin directly. No fixed two-second lead or 80% rate scaling is added.
+
++
++When navigation lowers the target below the cruise setting, Autospeed E2E uses this rate for cruise braking and allows at least 1.2 m/s² of deceleration.
+ <!-- CARROT:SECTION:END BEHAVIOR -->
+
+diff --git a/KO-과속카메라-감속율-x0.01m-s^2(120).md b/KO-과속카메라-감속율-x0.01m-s^2(120).md
+index 7b2a073..b7f33c9 100644
+--- a/KO-과속카메라-감속율-x0.01m-s^2(120).md
++++ b/KO-과속카메라-감속율-x0.01m-s^2(120).md
+@@ -38,4 +38,6 @@
+ 순정·외부 내비의 카메라와 방지턱은 설정 감속률과 완료 거리로 계산합니다. 고정 2초 선행 거리나 감속률 80% 보정을 추가하지 않습니다.
+
++
++Autospeed E2E에서 내비 목표가 설정 속도보다 낮으면 크루즈 감속에 이 값을 적용합니다. 허용하는 감속 크기는 최소 1.2 m/s²입니다.
+ <!-- CARROT:SECTION:END BEHAVIOR -->
+
+diff --git a/ZH-导航减速效率-0.01m-s^2x(120).md b/ZH-导航减速效率-0.01m-s^2x(120).md
+index 3a4cf7c..d5aee40 100644
+--- a/ZH-导航减速效率-0.01m-s^2x(120).md
++++ b/ZH-导航减速效率-0.01m-s^2x(120).md
+@@ -33,4 +33,6 @@
+
+ 数值降低时更早减速，数值提高时更接近目标点才减速。原车及外部导航均使用设定减速度与完成距离直接计算，不额外增加固定两秒提前量，也不将减速度缩减为80%。
++
++当导航目标低于巡航设定速度时，Autospeed E2E 使用此减速度控制巡航制动，允许的减速度至少为 1.2 m/s²。
+ <!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END AutoNaviSpeedDecelRate -->

@@ -345,3 +345,13 @@ ONNX 时间戳是**推理完成时间，不是相机拍摄时间**；0.8 秒上�
 | 默认参数和本地化设置说明 | [`params_keys.h`](../../../openpilot/common/params_keys.h)、[`carrot_settings.json`](../../../openpilot/selfdrive/carrot_settings.json) |
 | 唤醒固件选择和电源/挡位逻辑 | [`tesla_wake.rs`](../../../rust/crates/pandad/src/firmware/tesla_wake.rs)、[`can_common.h`](../../../panda/board/drivers/can_common.h) |
 | 共享功能补充 | [English 变道](../en/lane-change.md)、[速度与减速](../en/speed-deceleration.md)、[巡航与跟车距离](../en/cruise-gap.md)、[雷达](../en/radar.md)、[Carrot Web](../en/carrot-web.md) |
+
+<a id="autospeed-e2e"></a>
+
+## 行驶中切换纵向控制
+
+在由 openpilot 控制加速和制动的车辆上，打开设备 → 开关 → **Autospeed E2E（实验模式）**，由模型规划速度和停车。关闭后恢复默认的 IDM v2.1。首次确认后无需重启。急刹车或碰撞警告期间会暂缓切换。屏幕上的实验模式按钮也会更改此设置，原先开启的设置会保留。
+
+第 1 档为敏捷（1.25 秒），第 2 档为标准（1.45 秒），第 3、4 档均为舒适（1.45 秒）。第 2–4 档跟车时间相同，其中只有第 2 档提供额外加速辅助。第 4 档有独立显示名称。此模式下 HDP 可变车距及指示会关闭。巡航设定速度和导航减速目标仍然有效，但不能保证经过测速点的实际速度。请注意车速和车距。
+
+当导航目标低于巡航设定速度时，Autospeed E2E 使用此减速度控制巡航制动，允许的减速度至少为 1.2 m/s²。 Tesla 停车控制生效时优先执行停车判断。

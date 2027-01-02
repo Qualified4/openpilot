@@ -1321,6 +1321,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             let name = match s.personality {
                 0 => "민첩",
                 2 => "편안",
+                3 => "여유",
                 _ => "표준",
             };
             x.on(p::TXT, 1.0);

@@ -27,6 +27,8 @@ impl Config {
         Ok(Self {
             brand,
             longitudinal: longitudinal_planner::Vehicle {
+                longitudinal_actuator_delay: f64::from(cp.get_longitudinal_actuator_delay())
+                    .max(0.05),
                 longitudinal_control: cp.get_openpilot_longitudinal_control(),
                 volkswagen_meb: meb,
                 tesla_traffic_stop,

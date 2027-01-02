@@ -1,6 +1,6 @@
 use super::{CarrotPlanner, Input, LongControlState, LongitudinalPlanner, Parameters};
 use crate::{
-    idm,
+    autospeed, idm,
     lane_change_gap::CreditInput,
     lead_obstacles::{cutout_relief, FollowGeometry},
     longitudinal_mpc,
@@ -12,7 +12,7 @@ use crate::{
 };
 use openpilot_control_policy::{
     drive::TIMES,
-    math::{clip, maximum, minimum},
+    math::{clip, interp, maximum, minimum},
 };
 
 /// What an ACC plan needs besides the frame itself.
@@ -35,7 +35,26 @@ impl LongitudinalPlanner {
         mono_clock: &mut impl FnMut() -> f64,
         suspended: bool,
     ) -> Result<Option<i32>, Error> {
-        self.mode = if input.experimental {
+        let previous = self.target_acceleration;
+        let requested = input.experimental && self.vehicle.longitudinal_control;
+        let blocked = input.emergency
+            || self.fcw
+            || previous <= -2.
+            || previous > 2.
+            || autospeed::imminent(input.carrot.radar, input.carrot.car.v_ego);
+        let selected = if blocked {
+            self.was_autospeed
+        } else {
+            requested
+        };
+        let elapsed = input.tick_ns.saturating_sub(self.last_tick_ns);
+        let dt = if self.last_tick_ns == 0 || elapsed == 0 {
+            self.dt
+        } else {
+            elapsed as f64 * 1e-9
+        };
+        self.last_tick_ns = input.tick_ns;
+        self.mode = if selected {
             PlannerMode::Blended
         } else {
             PlannerMode::Acc
@@ -88,6 +107,23 @@ impl LongitudinalPlanner {
             .as_ref()
             .filter(|d| d.active)
             .map(|d| maximum(0., d.distance - crate::tesla_traffic_stop::STOP_BUFFER));
+        let set_limit = car.v_cruise.min(145.) / 3.6
+            * if car.v_clu_ratio > 0.5 {
+                car.v_clu_ratio
+            } else {
+                1.
+            };
+        // At the speed ceiling, wait for IDM to remove positive acceleration
+        // before switching. The cap and the handover slew bound then agree.
+        let defer_at_limit = selected
+            && !self.was_autospeed
+            && !reset
+            && previous > 0.
+            && !input.force_deceleration
+            && speed >= cruise.min(set_limit);
+        if defer_at_limit {
+            self.mode = PlannerMode::Acc;
+        }
         let acc = self.mode == PlannerMode::Acc;
         let ceiling = if acc {
             carrot.acceleration(speed)?
@@ -116,8 +152,10 @@ impl LongitudinalPlanner {
             ceiling
         };
         let turn_blocked = turn_ceiling < ceiling - 0.05;
+        let active = selected && !defer_at_limit && tesla_stop_distance.is_none();
+        // Autospeed fuses the unmodified radar acceleration with the model once.
         let vision_radar = vision_lead::mpc_radar(
-            carrot.config.vision_lead_decel,
+            carrot.config.vision_lead_decel && !active,
             input.carrot.radar,
             input.carrot.model,
         );
@@ -142,7 +180,16 @@ impl LongitudinalPlanner {
         self.hdp_active = input.hdp_enabled && hdp_ready;
         self.hdp_level = input.carrot.personality.index() as u8 + 1;
         self.update_tracks(input.carrot.radar);
-        let warning = if acc {
+        let warning = if active {
+            self.hdp_active = false;
+            self.autospeed(
+                input,
+                carrot,
+                (radar, cruise, set_limit, reset),
+                dt,
+                mono_clock,
+            )?
+        } else if acc {
             self.follow(
                 input,
                 carrot,
@@ -159,6 +206,34 @@ impl LongitudinalPlanner {
         } else {
             self.blend(input, carrot, (radar, cruise, reset), mono_clock)?
         };
+        // IDM releases inherited braking at up to 4 m/s³. Limit that release
+        // through convergence, without resetting IDM's path on each frame.
+        let returning = self.was_autospeed || self.returning_to_idm;
+        self.returning_to_idm = false;
+        if returning
+            && !active
+            && !reset
+            && tesla_stop_distance.is_none()
+            && !self.fcw
+            && !input.emergency
+            && !autospeed::imminent(radar, speed)
+            && !car.gas_pressed
+            && !car.brake_pressed
+        {
+            let step = dt.min(self.dt);
+            let mut limited = self.target_acceleration.min(previous + 1.5 * step);
+            // Never soften the IDM safety boundary or delay a stop request.
+            if !self.should_stop && self.idm_log.safe_accel >= 0. {
+                limited = limited.max(previous - 3. * step);
+            }
+            if limited != self.target_acceleration {
+                self.returning_to_idm = true;
+                self.target_acceleration = limited;
+                self.desired_acceleration = limited;
+                self.target_jerk = (limited - previous) / dt;
+            }
+        }
+        self.was_autospeed = active;
         self.update_coasting(
             input,
             carrot,
@@ -318,7 +393,122 @@ impl LongitudinalPlanner {
         Ok(credit)
     }
 
-    /// The experimental mode: the acados MPC and the model's own action.
+    fn autospeed(
+        &mut self,
+        input: &Input<'_>,
+        carrot: &CarrotPlanner,
+        (radar, cruise, set_limit, reset): (&Radar, f64, f64, bool),
+        dt: f64,
+        clock: &mut impl FnMut() -> f64,
+    ) -> Result<Option<i32>, Error> {
+        let car = input.carrot.car;
+        let radar = &radar.without_unusable_leads();
+        let model = input.carrot.model;
+        let speed = car.v_ego;
+        let profile = autospeed::Profile::from(input.carrot.personality);
+        let previous = if reset {
+            car.a_ego
+        } else {
+            self.target_acceleration
+        }
+        .clamp(-3.5, 2.);
+        if !self.was_autospeed || reset {
+            self.set_speed_filter(speed);
+            self.autospeed.start(previous, speed, radar, profile, reset);
+            if !self.was_autospeed {
+                self.mpc.seed_autospeed(speed, previous)?;
+            } else {
+                self.mpc.hold(previous);
+            }
+        } else {
+            self.autospeed.advance(profile, dt.min(self.dt));
+        }
+        let filtered = self.desired_speed.update(speed).max(0.);
+        self.mpc.current_state(filtered, previous)?;
+        let warning = self.mpc.update_autospeed(
+            radar,
+            model,
+            &self.autospeed,
+            profile.jerk,
+            !(reset || car.standstill),
+            clock,
+        )?;
+        let threshold = if self.vehicle.volkswagen_meb { 15 } else { 2 };
+        let suppress = self.vehicle.volkswagen_meb && (car.gas_pressed || car.a_ego > 1.);
+        self.fcw = self.mpc.crashes(threshold) && !reset && !car.standstill && !suppress;
+        let speeds = self.mpc.x.map(|x| x[1]);
+        let accels = self.mpc.x.map(|x| x[2]);
+        for (i, &time) in TIMES[..17].iter().enumerate() {
+            self.speed_trajectory[i] = interp(time, &longitudinal_mpc::TIMES, &speeds)?;
+            self.accel_trajectory[i] = interp(time, &longitudinal_mpc::TIMES, &accels)?;
+            self.jerk_trajectory[i] = interp(time, &longitudinal_mpc::TIMES[..12], &self.mpc.jerk)?;
+        }
+        let mpc = autospeed::plan_accel(
+            &self.speed_trajectory,
+            self.accel_trajectory[0],
+            self.vehicle.longitudinal_actuator_delay + self.dt,
+        )?;
+        let (limit, floor) = if input.force_deceleration {
+            (0., -1.2)
+        } else if cruise < set_limit - 1e-6 {
+            (cruise, -carrot.config.navigation_decel.clamp(1.2, 3.5))
+        } else {
+            (set_limit, -0.5)
+        };
+        let mut cap = autospeed::cruise_accel(
+            limit,
+            filtered,
+            self.autospeed.cruise,
+            previous,
+            self.dt,
+            floor,
+        )?;
+        if speed >= limit {
+            cap = cap.min(0.);
+        }
+        self.autospeed.cruise = cap;
+        let e2e = self
+            .autospeed
+            .model_accel(model, speed, input.roll, profile, self.dt);
+        let mut raw = mpc;
+        if cap < raw {
+            raw = cap;
+            self.mpc.source = MpcSource::Cruise;
+        }
+        if e2e < raw {
+            raw = e2e;
+            self.mpc.source = MpcSource::E2e;
+        }
+        self.should_stop = model.action.should_stop || (speed < 0.3 && (mpc < 0.1 || cap < 0.1));
+        let danger = input.emergency || self.fcw || autospeed::imminent(radar, speed);
+        let mut output = self.autospeed.limit(
+            raw.clamp(-3.5, 2.),
+            previous,
+            dt.min(self.dt),
+            danger,
+            reset,
+        );
+        if speed >= limit {
+            output = output.min(0.);
+        }
+        self.set_speed_filter(filtered + self.dt * (previous + output) / 2.);
+        self.target_acceleration = output;
+        self.base_acceleration = mpc;
+        self.target_speed = speed;
+        let jerk = ((output - previous) / dt).clamp(-5., 5.);
+        let last_jerk = self.target_jerk.clamp(-5., 5.);
+        self.target_jerk = if reset {
+            0.
+        } else {
+            last_jerk + dt / (0.1 + dt) * (jerk - last_jerk)
+        };
+        self.desired_acceleration = output;
+        self.idm.restart(output);
+        self.idm_log = idm::Log::default();
+        Ok(warning)
+    }
+
+    /// Legacy temporary blend during E2ePrepare.
     fn blend(
         &mut self,
         input: &Input<'_>,

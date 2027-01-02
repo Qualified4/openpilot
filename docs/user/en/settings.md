@@ -536,3 +536,13 @@ Manual indication projects 0.3s of measured boundary approach, advancing the cen
 After confirmed turn entry, the TBT indicator ends its hold as the wheel returns within ±15 degrees while moving, without waiting for the remaining 30m. Pre-turn traffic-light waits remain held; see [lane changes](lane-change.md) for the entry conditions.
 
 The ATC right lane-change distance uses 0m for off and 50m steps up to 500m. The former ON setting migrates to 250m at restart.
+
+<a id="autospeed-e2e"></a>
+
+## Switching longitudinal control while driving
+
+When openpilot controls acceleration and braking, turn on **Autospeed E2E (Experimental Mode)** under Device → Toggles to let the model plan speed and stops. Turn it off to return to the default IDM v2.1. After the initial confirmation, changes take effect without restarting. Hard braking or a collision warning delays the switch. The on-screen experimental button changes the same saved setting. A previously enabled setting stays on.
+
+Gap level 1 selects Aggressive (1.25 s), 2 selects Standard (1.45 s), and 3 and 4 select Relaxed (1.45 s). Levels 2–4 share a following time. Only level 2 among those three adds acceleration assist. Level 4 has its own display label. HDP variable spacing and its indicator turn off in this mode. The cruise setting and navigation targets apply. Monitor speed and spacing because the actual speed at a camera can vary.
+
+When navigation lowers the target below the cruise setting, Autospeed E2E uses this rate for cruise braking and allows at least 1.2 m/s² of deceleration.
