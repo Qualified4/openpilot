@@ -135,7 +135,11 @@ impl State {
         if a < 0. {
             a
         } else {
-            a + gate * p.gain * a + self.bias
+            // Fade in the stored bias over 0..0.3 m/s² with zero slope
+            // at both ends so small sign changes cannot switch it all on.
+            let x = (a / 0.3).min(1.);
+            let fade = x * x * (3. - 2. * x);
+            a + gate * p.gain * a + self.bias * fade
         }
     }
 }

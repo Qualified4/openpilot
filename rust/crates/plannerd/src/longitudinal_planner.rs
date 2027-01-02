@@ -242,6 +242,8 @@ mod autospeed_tests {
         emergency: bool,
         force: bool,
         nav: Option<Navigation>,
+        tesla: crate::tesla_traffic_stop::Car,
+        off: bool,
     }
 
     impl Drive {
@@ -282,6 +284,8 @@ mod autospeed_tests {
                 emergency: false,
                 force: false,
                 nav: None,
+                tesla: Default::default(),
+                off: false,
             })
         }
 
@@ -306,7 +310,11 @@ mod autospeed_tests {
                 experimental,
                 tick_ns: boot_ns,
                 roll: 0.,
-                control_state: LongControlState::Pid,
+                control_state: if self.off {
+                    LongControlState::Off
+                } else {
+                    LongControlState::Pid
+                },
                 force_deceleration: self.force,
                 emergency: self.emergency,
                 actuator_accel: self.car.a_ego,
@@ -315,7 +323,11 @@ mod autospeed_tests {
                 curvature: 0.,
                 coasting_checks: false,
                 navigation_seen: self.nav.is_some(),
-                tesla: Default::default(),
+                tesla: crate::tesla_traffic_stop::Car {
+                    sample: if self.tesla.valid { boot_ns } else { 0 },
+                    v_ego: self.car.v_ego,
+                    ..self.tesla.clone()
+                },
                 long_active_checks: true,
                 lead_tuning_checks: true,
                 radar_valid: true,
@@ -575,6 +587,80 @@ mod autospeed_tests {
             }
         }
         assert!(!d.planner.returning_to_idm);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires pinned acados shared libraries"]
+    fn autospeed_regression_tesla_stop_keeps_model_braking() -> Result<(), Error> {
+        for brake in [-1.5, -2., -2.5] {
+            let mut d = Drive::new(15.)?;
+            d.planner.tesla_stop = Some(Default::default());
+            d.tesla = crate::tesla_traffic_stop::Car {
+                drive: true,
+                can_valid: true,
+                valid: true,
+                light: 1,
+                stop_line_distance: 110.,
+                ..Default::default()
+            };
+            d.model.action.desired_acceleration = brake;
+            let mut active_ticks = 0;
+            for _ in 0..50 {
+                let a = d.step(true)?;
+                if d.planner.tesla_decision.as_ref().unwrap().active {
+                    active_ticks += 1;
+                    assert!(!d.planner.was_autospeed && d.planner.tesla_blended);
+                    assert_eq!(a, brake);
+                }
+                d.tesla.stop_line_distance -= d.car.v_ego * 0.05;
+                d.car.a_ego = a;
+                d.car.v_ego += a * 0.05;
+            }
+            assert!(active_ticks >= 40);
+            d.step(false)?;
+            assert!(!d.planner.tesla_blended);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires pinned acados shared libraries"]
+    fn autospeed_regression_zero_crossing() -> Result<(), Error> {
+        for level in 0..=2 {
+            for speed in [20., 20.5, 21.] {
+                let mut d = Drive::new(20.)?;
+                d.personality = Personality::try_from(level)?;
+                d.model.position.x = TIMES.map(|t| t * speed).to_vec();
+                let mut peak = 0f64;
+                for i in 0..400 {
+                    let previous = d.planner.target_acceleration;
+                    d.model.action.desired_acceleration = if i % 2 == 0 { 0.01 } else { -0.01 };
+                    let a = d.step(true)?;
+                    if i > 200 {
+                        peak = peak.max((a - previous).abs());
+                    }
+                }
+                eprintln!("level {} offset {} peak {peak:.6}", level + 1, speed - 20.);
+                assert!((0.019..=0.024).contains(&peak));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires pinned acados shared libraries"]
+    fn autospeed_regression_invalid_accel_on_reset() -> Result<(), Error> {
+        let mut d = Drive::new(15.)?;
+        d.off = true;
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            d.car.a_ego = invalid;
+            assert!(d.step(true)?.is_finite());
+            assert!(d.planner.target_jerk.is_finite());
+        }
+        d.car.a_ego = 0.;
+        d.off = false;
+        assert!(d.step(true)?.is_finite());
         Ok(())
     }
 }

@@ -96,7 +96,9 @@ impl LongitudinalPlanner {
             } else if decision.warn {
                 carrot.add_tesla_event(false, mono_clock);
             }
-            self.tesla_blended = self.mode == PlannerMode::Blended && decision.active;
+            // Tesla owns the stop. Deferring an engine switch must not
+            // toggle model braking on alternate ticks of a hard stop.
+            self.tesla_blended = requested && decision.active;
             if decision.active {
                 self.mode = PlannerMode::Acc;
             }
@@ -407,7 +409,11 @@ impl LongitudinalPlanner {
         let speed = car.v_ego;
         let profile = autospeed::Profile::from(input.carrot.personality);
         let previous = if reset {
-            car.a_ego
+            if car.a_ego.is_finite() {
+                car.a_ego
+            } else {
+                0.
+            }
         } else {
             self.target_acceleration
         }
