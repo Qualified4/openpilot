@@ -70,11 +70,49 @@ impl Encoder {
     }
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub struct Frame {
     pub address: u32,
     pub src: u64,
-    pub data: Vec<u8>,
+    data: [u8; 64],
+    len: u8,
+}
+
+impl Frame {
+    pub fn new(address: u32, src: u64, payload: &[u8]) -> Result<Self, usize> {
+        if payload.len() > 64 {
+            return Err(payload.len());
+        }
+        let mut data = [0u8; 64];
+        data[..payload.len()].copy_from_slice(payload);
+        Ok(Self {
+            address,
+            src,
+            data,
+            len: payload.len() as u8,
+        })
+    }
+
+    pub fn data(&self) -> &[u8] {
+        &self.data[..usize::from(self.len)]
+    }
+}
+
+impl PartialEq for Frame {
+    fn eq(&self, other: &Self) -> bool {
+        self.address == other.address && self.src == other.src && self.data() == other.data()
+    }
+}
+
+impl Serialize for Frame {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("Frame", 3)?;
+        state.serialize_field("address", &self.address)?;
+        state.serialize_field("src", &self.src)?;
+        state.serialize_field("data", self.data())?;
+        state.end()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -131,14 +169,19 @@ impl Decoder {
             if flags & 2 != 0 {
                 source += 0x80;
             }
+            let mut data = [0u8; 64];
+            data[..length].copy_from_slice(&self.buffer[position + HEADER_SIZE..end]);
             frames.push(Frame {
                 address: flags >> 3,
                 src: source,
-                data: self.buffer[position + HEADER_SIZE..end].to_vec(),
+                data,
+                len: length as u8,
             });
             position = end;
         }
-        self.buffer.copy_within(position..self.used, 0);
+        if position > 0 && position < self.used {
+            self.buffer.copy_within(position..self.used, 0);
+        }
         self.used -= position;
         Ok(true)
     }
@@ -146,4 +189,49 @@ impl Decoder {
 
 pub fn checksum(bytes: &[u8]) -> u8 {
     bytes.iter().fold(0, |sum, byte| sum ^ byte)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_serialization_matches_vec_shape_and_eq_uses_active_len() {
+        let mut a = Frame::new(0x162, 2, &[1, 2, 3, 4]).unwrap();
+        let mut b = Frame::new(0x162, 2, &[1, 2, 3, 4]).unwrap();
+        a.data[10] = 0xaa;
+        b.data[10] = 0x55;
+        assert_eq!(a, b);
+        assert_eq!(a.data(), &[1, 2, 3, 4]);
+        assert_eq!(
+            serde_json::to_value(&a).unwrap(),
+            serde_json::json!({"address": 0x162, "src": 2, "data": [1, 2, 3, 4]})
+        );
+        assert_eq!(Frame::new(0x162, 2, &[0u8; 65]), Err(65));
+    }
+
+    #[test]
+    fn partial_can_header_is_retained_across_single_byte_reads() {
+        let mut wire = Vec::new();
+        let mut encoder = Encoder::new(0);
+        let payload = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+        let mut write = |chunk: &[u8]| -> Result<(), ()> {
+            wire.extend_from_slice(chunk);
+            Ok(())
+        };
+        encoder.push(0x161, 1, &payload, &mut write).unwrap();
+        encoder.finish(&mut write).unwrap();
+
+        let mut decoder = Decoder::new(0);
+        let mut frames = Vec::new();
+        for (idx, byte) in wire.iter().enumerate() {
+            assert!(decoder.push(&[*byte], &mut frames).unwrap());
+            if idx + 1 < wire.len() {
+                assert!(frames.is_empty());
+                assert_eq!(decoder.remaining().len(), idx + 1);
+            }
+        }
+        assert!(decoder.remaining().is_empty());
+        assert_eq!(frames, vec![Frame::new(0x161, 1, &payload).unwrap()]);
+    }
 }

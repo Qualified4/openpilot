@@ -110,7 +110,7 @@ pub fn receive(shared: &Shared) -> Result<(), Error> {
             let mut row = output.reborrow().get(index);
             row.set_address(frame.address);
             row.set_src(frame.src as u8);
-            row.set_dat(&frame.data);
+            row.set_dat(frame.data());
         }
         publisher.send("can", &capnp::serialize::write_message_to_words(&message))?;
         rate.keep_time()?;
