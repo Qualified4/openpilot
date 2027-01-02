@@ -37,7 +37,7 @@ impl LateralPlanner {
                     0.
                 }
             }),
-            solution_valid: self.invalid_count < 2,
+            solution_valid: self.invalid_count < super::MAX_INVALID,
             use_lane_lines: false,
             lane_width: self.lane.lane_width,
             position: [

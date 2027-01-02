@@ -226,11 +226,60 @@ impl LateralPlanner {
                 warning = true;
             }
         }
-        self.invalid_count = if self.mpc.cost > 1e6 || nan {
-            self.invalid_count + 1
-        } else {
-            0
-        };
+        self.invalid_count = record_invalid_count(
+            self.invalid_count,
+            nan || self.mpc.status != 0 || !self.mpc.cost.is_finite(),
+            self.mpc.cost,
+        );
         Ok(warning)
+    }
+}
+
+/// A plan that has only cost too much is still used once.
+pub(super) const MAX_INVALID: u64 = 2;
+
+fn record_invalid_count(invalid_count: u64, failed: bool, cost: f64) -> u64 {
+    if failed {
+        // What reset() leaves is zeros, a straight road: never valid, not even once.
+        invalid_count.saturating_add(MAX_INVALID)
+    } else if cost > 1e6 {
+        invalid_count.saturating_add(1)
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{record_invalid_count, MAX_INVALID};
+
+    #[test]
+    fn a_failed_solve_is_invalid_at_once_and_a_costly_one_on_the_second() {
+        let mut count = 0;
+        let costly: f64 = 1e6 + 1.;
+        for (status, cost, failed, valid) in [
+            (4, 0., true, false),
+            (0, 1e6, false, true),
+            (0, costly, false, true),
+            (0, costly, false, false),
+            (0, 0., false, true),
+            (3, 0., true, false),
+            (3, 0., true, false),
+            (0, costly, false, false),
+            (0, 0., false, true),
+        ] {
+            let is_failed = status != 0 || !cost.is_finite();
+            count = record_invalid_count(count, is_failed, cost);
+            assert_eq!((is_failed, count < MAX_INVALID), (failed, valid));
+        }
+    }
+
+    #[test]
+    fn non_finite_cost_or_state_invalidates_immediately() {
+        let mut count = 0;
+        count = record_invalid_count(count, true, 0.);
+        assert_eq!(count, MAX_INVALID);
+        count = record_invalid_count(count, !f64::NAN.is_finite(), f64::NAN);
+        assert_eq!(count, 2 * MAX_INVALID);
     }
 }
