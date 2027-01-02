@@ -340,15 +340,26 @@ impl Reader {
                 queue.words[READ_POINTERS + self.index].store(read.pack(), SeqCst);
                 continue;
             }
+            debug_assert!(bytes.is_empty());
+            bytes.clear();
             bytes.try_reserve_exact(size)?;
             fence(SeqCst);
             let first_word = HEADER_WORDS + offset_index(old_offset) / 8 + 1;
-            for index in 0..size.div_ceil(8) {
-                // Ordered by the surrounding fences, like the original memcpy.
-                let value = queue.words[first_word + index].load(Relaxed).to_ne_bytes();
-                let remaining = size - bytes.len();
-                bytes.extend_from_slice(&value[..remaining.min(8)]);
+            // Preserve the relaxed word loads between the two publication fences.
+            let (chunks, tail) = bytes.spare_capacity_mut()[..size].as_chunks_mut::<8>();
+            let words = &queue.words[first_word..first_word + size.div_ceil(8)];
+            // Splitting checks that the zip below reaches every chunk.
+            let (full, last) = words.split_at(chunks.len());
+            for (chunk, word) in chunks.iter_mut().zip(full) {
+                chunk.write_copy_of_slice(&word.load(Relaxed).to_ne_bytes());
             }
+            if !tail.is_empty() {
+                let last = last[0].load(Relaxed).to_ne_bytes();
+                tail.write_copy_of_slice(&last[..tail.len()]);
+            }
+            // SAFETY: `clear` and `try_reserve_exact` leave room for `size` bytes, and the
+            // chunks and the tail together wrote every one of them.
+            unsafe { bytes.set_len(size) };
             fence(SeqCst);
             queue.words[READ_POINTERS + self.index].store(read.pack(), SeqCst);
             if !self.valid(queue) {

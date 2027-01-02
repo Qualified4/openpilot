@@ -68,6 +68,52 @@ fn reusable_receive_keeps_storage_across_wraps_and_clears_empty_and_evicted_data
 }
 
 #[test]
+fn receive_fills_every_byte_across_sizes_and_wraps() {
+    let words = memory(1536);
+    let queue = QueueMemory::new(&words).unwrap();
+    queue.initialize_publisher(10);
+    let reader = queue.register(20, false, |_| {}).unwrap();
+    let mut bytes = Vec::new();
+    for size in (1..=504).chain((1..=504).rev()) {
+        let payload: Vec<u8> = (0..size).map(|i| (i * 131 + size) as u8).collect();
+        bytes.fill(0xa5);
+        queue.send(10, &payload, |_| {}).unwrap();
+        assert_eq!(
+            reader.receive_into(&queue, &mut bytes).unwrap(),
+            Ready::Message
+        );
+        assert_eq!(bytes, payload);
+    }
+    // Empty payload is rejected by queue send; verify pre-sized buffer reuse after eviction
+    // and 505-byte payload in a larger queue.
+    assert!(queue.send(10, &[], |_| {}).is_err());
+    let words_large = memory(2048);
+    let queue_large = QueueMemory::new(&words_large).unwrap();
+    queue_large.initialize_publisher(10);
+    let reader_large = queue_large.register(20, false, |_| {}).unwrap();
+    let mut large = Vec::with_capacity(2048);
+    large.extend_from_slice(&[0x5a; 1024]);
+    let saved_capacity = large.capacity();
+    queue_large.initialize_publisher(11);
+    assert_eq!(
+        reader_large.receive_into(&queue_large, &mut large).unwrap(),
+        Ready::Evicted
+    );
+    assert!(large.is_empty());
+    let reader2 = queue_large.register(21, false, |_| {}).unwrap();
+    for size in [1, 7, 8, 9, 15, 16, 17, 503, 504, 505] {
+        let payload: Vec<u8> = (0..size).map(|i| (i * 29 + 3) as u8).collect();
+        queue_large.send(11, &payload, |_| {}).unwrap();
+        assert_eq!(
+            reader2.receive_into(&queue_large, &mut large).unwrap(),
+            Ready::Message
+        );
+        assert_eq!(large, payload);
+        assert_eq!(large.capacity(), saved_capacity);
+    }
+}
+
+#[test]
 fn reusable_receive_preserves_conflation_and_overwrite_reset() {
     let words = memory(1024);
     let queue = QueueMemory::new(&words).unwrap();
