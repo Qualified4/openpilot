@@ -15,6 +15,7 @@ pub mod param_conversion;
 mod publication;
 mod radar_warning;
 mod sampling;
+mod silent_start;
 pub mod snapshot;
 mod startup_events;
 mod subscriptions;
@@ -79,6 +80,9 @@ pub struct Controller {
     pub(crate) impact: Option<openpilot_impact_dashcam::ImpactDashcam>,
     pub(crate) impact_detector: crate::impact_detector::ImpactDetector,
     pub(crate) radar_warning: crate::radar_only_warning::Warning,
+    /// Ticks since the car refused the steering that ran without cruise.
+    #[serde(skip)]
+    pub(crate) steering_refused: Option<u32>,
     pub(crate) initialized: bool,
     pub(crate) enabled: bool,
     pub(crate) active: bool,
@@ -110,6 +114,9 @@ pub struct Controller {
     pub(crate) model_startup_complete: bool,
     #[serde(skip)]
     pub(crate) model_starting_current: bool,
+    /// The driver has been told that the model is silent, since it fell silent.
+    #[serde(skip)]
+    pub(crate) model_silence_told: bool,
     pub(crate) car_state_time_s: f64,
     pub(crate) big_model_loading: bool,
     pub(crate) big_model_active: bool,

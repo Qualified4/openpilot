@@ -7,7 +7,7 @@ use openpilot_cereal::{car_capnp::car_state, log_capnp};
 use openpilot_messaging::state::State;
 
 /// Frames (1 s) without a modelV2. Leave three seconds before controlsd releases steering.
-const MODEL_SILENT: i64 = 100;
+pub(super) const MODEL_SILENT: i64 = 100;
 
 impl Controller {
     fn alert_snapshot(
@@ -142,6 +142,11 @@ impl Controller {
     ) -> Result<(), Error> {
         use crate::{callbacks::Context, events::CreateAlertError, state::EventType};
         self.refresh_runtime_settings()?;
+        if self.starts_without_model(cs, state, effects)? {
+            self.state_machine
+                .current_alert_types
+                .push(EventType::SoftDisable);
+        }
         let mut clear = Vec::new();
         if !self
             .state_machine
@@ -155,21 +160,42 @@ impl Controller {
         }
         let personality = self.personality.wire()?;
         let mut types = std::borrow::Cow::Borrowed(&self.state_machine.current_alert_types);
-        let mut soft_disable_time = self.state_machine.soft_disable_timer;
+        // What is left of a cruise's soft disable is no time for the driver.
+        let soft_disable_time = if self.enabled {
+            self.state_machine.soft_disable_timer
+        } else {
+            0
+        };
         // Steering without cruise: no soft disable speaks when the model stops, and
-        // controlsd lets the wheel go 3 s from now (`RELEASE_S`).
-        if !self.enabled
-            && state
-                .topic("modelV2")
-                .is_ok_and(|t| t.seen && state.frame() - t.receive_frame > MODEL_SILENT)
+        // controlsd lets the wheel go 3 s from now (`RELEASE_S`). Without card or controlsd
+        // nothing holds the wheel already.
+        // `latActive` stays set when controlsd has died: over once the car stands or the driver
+        // has switched steering off. A CAN error has an immediate disable only and hides the rest.
+        let model_silent = state
+            .topic("modelV2")
+            .is_ok_and(|t| t.seen && state.frame() - t.receive_frame > MODEL_SILENT);
+        let let_go = !self.enabled
+            && cs.get_lat_enabled()
+            && !cs.get_standstill()
             && (Views { state })
                 .control()
                 .is_ok_and(|c| c.get_lat_active())
-        {
-            types.to_mut().push(EventType::SoftDisable);
-            // A cancelled cruise soft disable can leave a timer counting down.
-            // It must not downgrade this independent takeover to a user prompt.
-            soft_disable_time = 0;
+            && (model_silent
+                || state
+                    .all_alive(&["carOutput", "carControl"])
+                    .is_ok_and(|alive| !alive));
+        if let_go {
+            types
+                .to_mut()
+                .extend([EventType::SoftDisable, EventType::ImmediateDisable]);
+        }
+        // The same when the car refuses to steer for a while: controlsd lets go at once.
+        // 0.12 s as with cruise (`Events::create_alerts`).
+        let refused = !self.enabled && self.steering_refused.is_some_and(|ticks| ticks >= 12);
+        if refused {
+            types
+                .to_mut()
+                .extend([EventType::SoftDisable, EventType::Warning]);
         }
         let mut alerts = self
             .events
@@ -198,6 +224,25 @@ impl Controller {
                 CreateAlertError::UndefinedEvent(event) => Error::UndefinedEvent(event),
                 CreateAlertError::Callback(error) => error,
             })?;
+        if refused {
+            // Only that alert, and once: it stays up for its own time (`clear` must not end it).
+            alerts.retain_mut(|alert| {
+                if !matches!(
+                    alert.event_type,
+                    Some(EventType::SoftDisable | EventType::Warning)
+                ) {
+                    return true;
+                }
+                let ours = alert.alert_type.starts_with("steerTempUnavailable");
+                if ours {
+                    alert.event_type = None;
+                    // Between equals the later one wins, and BRAKE! must stay.
+                    alert.priority = alert.priority.min(crate::alerts::Priority::High);
+                    self.steering_refused = None;
+                }
+                ours
+            });
+        }
         if !self.enabled
             && self
                 .events
@@ -206,6 +251,14 @@ impl Controller {
         {
             alerts.retain(|alert| alert.alert_type != "wrongGear/noEntry");
             self.alerts.remove("wrongGear/noEntry");
+        }
+        // Between equals the later one wins, and BRAKE! of a model that runs must stay.
+        if let_go && !model_silent {
+            for alert in &mut alerts {
+                if alert.alert_type.ends_with("Disable") {
+                    alert.priority = alert.priority.min(crate::alerts::Priority::High);
+                }
+            }
         }
         self.alerts.add_many(state.frame(), alerts);
         self.alerts.process_alerts(state.frame(), &clear);

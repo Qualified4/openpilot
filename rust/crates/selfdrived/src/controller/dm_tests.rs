@@ -13,7 +13,8 @@ use openpilot_messaging::state::Options;
 use openpilot_msgq::VisionStream;
 
 #[derive(Default)]
-struct Params {
+pub(in crate::controller) struct Params {
+    pub(in crate::controller) always_lateral: bool,
     now: f64,
     writes: Vec<(String, bool)>,
     removed: Vec<String>,
@@ -34,8 +35,8 @@ impl AlertParams for Params {
 }
 impl CarSpecificParams for Params {
     type Error = callbacks::Error;
-    fn get_bool(&mut self, _: &str) -> Result<bool, Self::Error> {
-        Ok(false)
+    fn get_bool(&mut self, key: &str) -> Result<bool, Self::Error> {
+        Ok(key == "AlwaysLateral" && self.always_lateral)
     }
     fn put_bool(&mut self, key: &str, value: bool) -> Result<(), Self::Error> {
         self.writes.push((key.into(), value));
@@ -93,7 +94,7 @@ impl Effects for Params {
         Ok(vec![])
     }
 }
-fn fixture() -> (Controller, Params, State) {
+pub(in crate::controller) fn fixture() -> (Controller, Params, State) {
     fixture_for("tici")
 }
 fn fixture_for(device_type: &str) -> (Controller, Params, State) {
@@ -663,18 +664,80 @@ fn model_stopped(frames: u32, enabled: bool, lat_active: bool, timer: u32) -> Ve
     let control = packet(&|event| event.init_car_control().set_lat_active(lat_active));
     let panda = packet(&|event| drop(event.init_panda_states(0)));
     let radar = packet(&|event| drop(event.init_radar_state()));
-    state.update(1., &[model, control, panda, radar]).unwrap();
+    let output = packet(&|event| drop(event.init_car_output()));
+    state
+        .update(1., &[model, control, panda, radar, output])
+        .unwrap();
     for i in 1..=frames {
         state.update(1. + 0.01 * f64::from(i), &[]).unwrap();
     }
     let mut car = capnp::message::Builder::new_default();
-    car.init_root::<car_state::Builder>().set_can_valid(true);
+    let mut cs = car.init_root::<car_state::Builder>();
+    cs.set_can_valid(true);
+    cs.set_lat_enabled(true);
     let cs = car.get_root_as_reader().unwrap();
     c.health_events(cs, &state, false, &mut effects).unwrap();
     c.update_alerts(cs, &state, &mut effects).unwrap();
     let mut sink = Sink::default();
     c.publish(&state, &mut effects, &mut sink).unwrap();
     sink.0
+}
+
+/// The selected alert `frames` after the last message of `silent`.
+fn stopped(silent: &str, frames: u32, enabled: bool, lat_active: bool) -> crate::alerts::Alert {
+    stopped_in(silent, frames, enabled, lat_active, |_, _| {})
+}
+
+fn stopped_in(
+    silent: &str,
+    frames: u32,
+    enabled: bool,
+    lat_active: bool,
+    scene: impl FnOnce(&mut Controller, car_state::Builder<'_>),
+) -> crate::alerts::Alert {
+    let mut names = super::super::BASE_TOPICS.to_vec();
+    names.push("roadCameraState");
+    let others: Vec<_> = names
+        .iter()
+        .filter(|name| **name != silent)
+        .map(ToString::to_string)
+        .collect();
+    let options = Options {
+        ignore_alive: others.clone(),
+        ignore_valid: others.clone(),
+        ignore_frequency: others,
+        ..Options::default()
+    };
+    let (mut c, mut effects, _) = fixture_for("mici");
+    (c.enabled, c.initialized, c.model_startup_complete) = (enabled, true, true);
+    let mut state = State::new(&names, options).unwrap();
+    let packet = |fill: &dyn Fn(log_capnp::event::Builder)| {
+        let mut message = capnp::message::Builder::new_default();
+        let mut event = message.init_root::<log_capnp::event::Builder>();
+        event.set_valid(true);
+        fill(event);
+        capnp::serialize::write_message_to_words(&message)
+    };
+    let model = packet(&|event| drop(event.init_model_v2()));
+    let control = packet(&|event| event.init_car_control().set_lat_active(lat_active));
+    let panda = packet(&|event| drop(event.init_panda_states(0)));
+    let radar = packet(&|event| drop(event.init_radar_state()));
+    let output = packet(&|event| drop(event.init_car_output()));
+    state
+        .update(1., &[model, control, panda, radar, output])
+        .unwrap();
+    for i in 1..=frames {
+        state.update(1. + 0.01 * f64::from(i), &[]).unwrap();
+    }
+    let mut car = capnp::message::Builder::new_default();
+    let mut cs = car.init_root::<car_state::Builder>();
+    cs.set_can_valid(true);
+    cs.set_lat_enabled(true);
+    scene(&mut c, cs);
+    let cs = car.get_root_as_reader().unwrap();
+    c.health_events(cs, &state, false, &mut effects).unwrap();
+    c.update_alerts(cs, &state, &mut effects).unwrap();
+    c.alerts.current().clone()
 }
 
 #[test]
@@ -706,6 +769,60 @@ fn steering_without_cruise_calls_the_driver_when_the_model_stops() {
             assert_eq!(ss.get_alert_status().unwrap(), AlertStatus::Critical);
         } else {
             assert_eq!(kind, "");
+        }
+    }
+}
+
+#[test]
+fn steering_without_cruise_calls_the_driver_when_nothing_holds_the_wheel() {
+    for silent in ["carOutput", "carControl"] {
+        let alert = stopped(silent, 11, false, true);
+        assert_eq!(alert.alert_type, "commIssue/softDisable", "{silent}");
+        for (frames, enabled, lat_active) in
+            [(5, false, true), (11, true, true), (11, false, false)]
+        {
+            let alert = stopped(silent, frames, enabled, lat_active);
+            assert_eq!(alert.alert_type, "", "{silent}");
+        }
+    }
+}
+
+#[test]
+fn the_call_to_a_driver_whose_wheel_is_let_go_is_neither_hidden_nor_left_over() {
+    use log_capnp::onroad_event::EventName;
+    use openpilot_cereal::log_capnp::selfdrive_state::AlertStatus;
+    type Scene = fn(&mut Controller, car_state::Builder<'_>);
+    let scenes: [(Scene, &str); 7] = [
+        // BRAKE! stays on the screen.
+        (|c, _| c.events.add(EventName::Fcw, false), "fcw/permanent"),
+        (
+            |c, mut cs| {
+                c.events.add(EventName::Fcw, false);
+                cs.set_can_valid(false);
+            },
+            "fcw/permanent",
+        ),
+        (
+            |_, mut cs| cs.set_can_valid(false),
+            "canError/immediateDisable",
+        ),
+        (
+            |_, mut cs| cs.set_can_timeout(true),
+            "canBusMissing/immediateDisable",
+        ),
+        // The driver has just ended a cruise that was in its soft disable.
+        (
+            |c, _| c.state_machine.soft_disable_timer = 250,
+            "commIssue/softDisable",
+        ),
+        (|_, mut cs| cs.set_standstill(true), ""),
+        (|_, mut cs| cs.set_lat_enabled(false), ""),
+    ];
+    for silent in ["carOutput", "carControl"] {
+        for (scene, kind) in scenes {
+            let alert = stopped_in(silent, 11, false, true, scene);
+            assert_eq!(alert.alert_type, kind, "{silent}");
+            assert!(kind.is_empty() || alert.alert_status == AlertStatus::Critical);
         }
     }
 }
