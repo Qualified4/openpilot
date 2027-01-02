@@ -262,7 +262,8 @@ impl State {
                 .raw
                 .get(&0x374)
                 .map_or(&[][..], Vec::as_slice);
-            let speed = f64::from(ret.reborrow_as_reader().get_v_ego());
+            // Not v_ego: its filter goes below zero at a stop, and that is no speed.
+            let speed = f64::from(ret.reborrow_as_reader().get_v_ego_raw());
             let reverse = ret.reborrow_as_reader().get_gear_shifter()? == GearShifter::Reverse;
             self.vehicle_gps
                 .update(
@@ -423,5 +424,88 @@ mod tests {
         let out = state.out.get_root_as_reader::<car_state::Reader>().unwrap();
         assert_eq!(out.get_v_ego(), 20.);
         assert_eq!(out.get_button_events().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn the_cars_position_stays_valid_at_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = canfd_state(dir.path());
+        if !super::super::vehicle_gps::supported(&state.inputs.pt.dbc) {
+            return;
+        }
+        let dbc_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc");
+        let wheel_def = state.inputs.pt.dbc.message("WHEEL_SPEEDS").unwrap().clone();
+        let pos_def = state
+            .inputs
+            .pt
+            .dbc
+            .message(super::super::vehicle_gps::MESSAGE)
+            .unwrap()
+            .clone();
+        let mut writer = super::super::wire::CanWriter::new(&dbc_path).unwrap();
+
+        let mut below = false;
+        let mut now: u64 = 1_000_000_000;
+        let mut lat = 37.5;
+        let mut step_speed = |i: usize, kph: f64| {
+            now += 10_000_000;
+            let mut wheel_vals = super::super::wire::Values::new();
+            for s in [
+                "WHEEL_SPEED_1",
+                "WHEEL_SPEED_2",
+                "WHEEL_SPEED_3",
+                "WHEEL_SPEED_4",
+            ] {
+                wheel_vals.insert(s.into(), kph);
+            }
+            let wheel_frame = writer
+                .frame(&wheel_def.name, state.config.bus.ecan, &wheel_vals, None)
+                .unwrap();
+            let mut frames = vec![wheel_frame];
+            if i % 100 == 0 {
+                if kph > 0. {
+                    lat += 0.00005;
+                }
+                let mut pos_vals = super::super::wire::Values::new();
+                pos_vals.insert("LATITUDE".into(), lat);
+                pos_vals.insert("LONGITUDE".into(), 127.0);
+                frames.push(
+                    writer
+                        .frame(&pos_def.name, state.config.bus.ecan, &pos_vals, None)
+                        .unwrap(),
+                );
+            }
+            let msg = state
+                .update(&[Packet { mono_time: now, frames }], now)
+                .unwrap();
+            let cs = msg.get_root_as_reader::<car_state::Reader>().unwrap();
+            (
+                cs.get_v_ego(),
+                cs.get_v_ego_raw(),
+                cs.get_vehicle_gps().unwrap().get_valid(),
+            )
+        };
+        // Warm up vehicle_gps acceptance (needs >=3 samples at 1 Hz) and wheel speed filter.
+        for i in 0..300 {
+            step_speed(i, 20.);
+        }
+        // Decelerate to 0 km/h and hold stop: filtered v_ego dips below 0,
+        // while vehicle_gps uses v_ego_raw (>= 0) and stays valid.
+        for (j, kph) in (0..20)
+            .rev()
+            .map(f64::from)
+            .chain(std::iter::repeat_n(0., 100))
+            .enumerate()
+        {
+            let (v_ego, v_ego_raw, valid) = step_speed(300 + j, kph);
+            below |= v_ego < 0.;
+            assert!(
+                valid,
+                "step {}, kph {kph}, v_ego={v_ego}, v_ego_raw={v_ego_raw}",
+                300 + j
+            );
+        }
+        assert!(below, "expected v_ego filter to dip below 0 during stop");
     }
 }

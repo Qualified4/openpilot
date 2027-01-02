@@ -213,10 +213,11 @@ pub fn messages(
             {
                 data.insert("ADAPTIVE_CRUISE_MAIN_BTN".into(), 1.);
             }
-            if lfa == 0. && !frame.is_multiple_of(200) && frame % 200 < 12 {
+            if lfa == 0. && !driver_pressed && !frame.is_multiple_of(200) && frame % 200 < 12 {
                 data.insert("LFA_BTN".into(), 1.);
             }
-            if i.hud.enabled && !i.interlock {
+            // What the driver presses goes to the camera as it is: no SET over a cancel.
+            if i.hud.enabled && !i.interlock && !driver_pressed {
                 if !i.main_mode {
                     if frame % 200 > 10 && frame % 200 <= 16 && i.speed > 3. {
                         data.insert("ADAPTIVE_CRUISE_MAIN_BTN".into(), 1.);
@@ -482,4 +483,83 @@ pub fn lfa_icon(
         &data,
         counter,
     )?])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn the_camera_gets_what_the_driver_presses_and_no_set_in_its_place() {
+        let dbc_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc");
+        let dbc = openpilot_can::dbc::Dbc::load(&dbc_path).unwrap();
+        let mut writer = CanWriter::new(&dbc_path).unwrap();
+        let bus = CanBus::with_offset(0, false, 1);
+        let msg_def = dbc.message("CRUISE_BUTTONS").unwrap();
+        let read_sig = |frame: &Frame, name: &str| {
+            let sig = msg_def.signals.iter().find(|s| s.name == name).unwrap();
+            sig.physical(&sig.raw(&frame.data).unwrap()).unwrap()
+        };
+        let mut lfahda = Values::new();
+        lfahda.insert("HDA_CntrlModSta".into(), 0.);
+        lfahda.insert("HDA_LFA_SymSta".into(), 0.);
+
+        for button in [0., 1., 2., 3., 4.] {
+            let mut state = ClusterState::default();
+            let mut buttons = Values::new();
+            buttons.insert("LFA_BTN".into(), 0.);
+            buttons.insert("CRUISE_BUTTONS".into(), button);
+            buttons.insert("ADAPTIVE_CRUISE_MAIN_BTN".into(), 0.);
+            buttons.insert("NORMAL_CRUISE_MAIN_BTN".into(), 0.);
+            let source = ClusterMessages {
+                lfahda: Some(&lfahda),
+                buttons: Some(&buttons),
+                ..ClusterMessages::default()
+            };
+            let mut injected = 0usize;
+            for frame in (2..=400).step_by(2) {
+                let input = ClusterInput {
+                    bus,
+                    flags: f::CAMERA_SCC,
+                    hud: HudInput {
+                        enabled: true,
+                        frame,
+                        ..HudInput::default()
+                    },
+                    main_mode: true,
+                    acc_mode: 0.,
+                    speed: 10.,
+                    stopping: false,
+                    interlock: false,
+                    button_name: "CRUISE_BUTTONS",
+                    lane_changing: 0,
+                    corner_radar: 0,
+                    debug: 0,
+                    leads: &[],
+                    path: (&[], &[]),
+                    hud_lateral: None,
+                    lane_warnings: [false; 2],
+                    scc_main_ready: false,
+                    set_kph: 60.,
+                    v_ego_cluster: 10.,
+                    metric: true,
+                    map: None,
+                    local_slots: None,
+                    lanes: None,
+                };
+                let out = messages(&mut writer, &mut state, &input, &source).unwrap();
+                let copy = out
+                    .iter()
+                    .find(|fr| fr.address == msg_def.address && fr.bus == bus.cam)
+                    .unwrap();
+                let vals = [read_sig(copy, "CRUISE_BUTTONS"), read_sig(copy, "LFA_BTN")];
+                if vals != [button, 0.] {
+                    injected += 1;
+                }
+            }
+            assert_eq!(injected > 0, button == 0., "button={button}");
+        }
+    }
 }

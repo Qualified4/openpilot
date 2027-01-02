@@ -106,9 +106,17 @@ impl CruiseCarrot {
         self.s.auto_speed_upto_road_speed_limit = self.float("AutoSpeedUptoRoadSpeedLimit")? * 0.01;
         self.s.auto_road_speed_adjust = self.float("AutoRoadSpeedAdjust")? * 0.01;
         self.s.speed_from_pcm = 2;
-        self.s._cruise_speed_unit = self.int("CruiseSpeedUnit")?;
+        // A step of 0 (a lost file, an old backup) would end card at the next press.
+        let step = |value, installed| {
+            if (1..=100).contains(&value) {
+                value
+            } else {
+                installed
+            }
+        };
+        self.s._cruise_speed_unit = step(self.int("CruiseSpeedUnit")?, 10);
         self.s._cruise_button_long_delay = self.int("CruiseButtonLongDelay")?;
-        self.s._cruise_speed_unit_basic = self.int("CruiseSpeedUnitBasic")?;
+        self.s._cruise_speed_unit_basic = step(self.int("CruiseSpeedUnitBasic")?, 1);
         self.s._paddle_mode = self.int("PaddleMode")?;
         self.s._cruise_button_mode = self.int("CruiseButtonMode")?;
         self.s._cancel_button_mode = self.int("CancelButtonMode")?;

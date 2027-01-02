@@ -1388,4 +1388,46 @@ mod tests {
             assert_eq!((s.value, out), (91., (0., false, 0)));
         }
     }
+
+    #[test]
+    fn a_speed_step_outside_the_menu_is_the_installed_one() {
+        use openpilot_cereal::car_capnp::car_state;
+        let root = tempfile::tempdir().unwrap();
+        let mut c = super::super::pedals::tests::cruise();
+        c.params = openpilot_params::Params::open(root.path(), "d").unwrap();
+        c.params.put("CruiseButtonLongDelay", b"50").unwrap();
+        for (stored, steps) in [
+            (None, (1, 10)),
+            (Some("0"), (1, 10)),
+            (Some("-5"), (1, 10)),
+            (Some("101"), (1, 10)),
+            (Some("5"), (5, 5)),
+        ] {
+            if let Some(stored) = stored {
+                for key in ["CruiseSpeedUnitBasic", "CruiseSpeedUnit"] {
+                    c.params.put(key, stored.as_bytes()).unwrap();
+                }
+            }
+            c.s.frame = 0;
+            c.update_params(true).unwrap();
+            let read = (c.s._cruise_speed_unit_basic, c.s._cruise_speed_unit);
+            assert_eq!(read, steps, "{stored:?}");
+            // Short press+release of AccelCruise and DecelCruise must not return Error::Numeric.
+            c.s.button_long_time = 50;
+            for bt in [Button::AccelCruise, Button::DecelCruise] {
+                for (t, pressed) in [(1.0, true), (1.01, false)] {
+                    let mut msg = capnp::message::Builder::new_default();
+                    let mut cs = msg.init_root::<car_state::Builder<'_>>();
+                    cs.set_can_valid(true);
+                    cs.set_v_ego(20.);
+                    cs.reborrow().init_cruise_state().set_available(true);
+                    let mut list = cs.reborrow().init_button_events(1);
+                    list.reborrow().get(0).set_pressed(pressed);
+                    list.reborrow().get(0).set_type(bt);
+                    let reader = cs.into_reader();
+                    let _ = c.update_buttons(reader, true, Number::int(60.), t).unwrap();
+                }
+            }
+        }
+    }
 }
