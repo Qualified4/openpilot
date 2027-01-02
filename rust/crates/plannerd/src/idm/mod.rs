@@ -227,9 +227,7 @@ pub struct Engine {
     path: Path,
     stop: Stop,
     pending: Pending,
-    elastic: spacing::Elastic,
-    level: Option<usize>,
-    short: f64,
+    spacing: spacing::Spacing,
     hold_time: f64,
     /// Time without news from the radar and without a solution, s.
     silent: f64,
@@ -248,8 +246,6 @@ impl Engine {
     const KNOWN: f64 = 1.;
     /// Slower than this the car starts or lands a stop, and nothing slows its request down, m/s.
     const ROLLS: f64 = 2.;
-    /// Missing room is worked off this fast, m/s.
-    const OPENING: f64 = 0.5;
 
     pub fn new(dt: f64) -> Self {
         Self {
@@ -261,9 +257,7 @@ impl Engine {
             path: Path::default(),
             stop: Stop::default(),
             pending: Pending::default(),
-            elastic: spacing::Elastic::default(),
-            level: None,
-            short: 0.,
+            spacing: spacing::Spacing::default(),
             hold_time: 0.,
             silent: 0.,
             unsolved: 0.,
@@ -292,7 +286,7 @@ impl Engine {
     }
 
     pub fn elastic(&self) -> f64 {
-        self.elastic.fraction
+        self.spacing.fraction
     }
 
     pub fn update(&mut self, input: &Input<'_>) -> Plan {
@@ -321,7 +315,8 @@ impl Engine {
         let changes = [0, 1]
             .map(|i| self.trackers[i].update(input.fresh.then_some(input.leads[i]), speed, dt));
         let leads = [0, 1].map(|i| self.trackers[i].target);
-        self.settle_short(input, changes[0], leads[0].as_ref(), speed);
+        self.spacing
+            .update(input, changes[0], leads[0].as_ref(), speed, dt);
         // The second lead was followed all along: it takes over without a pause.
         let handed_over =
             matches!((leads[0], second), (Some(a), Some(b)) if (a.gap - b.gap).abs() < 5.);
@@ -332,14 +327,6 @@ impl Engine {
             && !input.driver;
         let mut hold = self.pending.update(lost, input, dt);
 
-        let elastic = self.elastic.update(&spacing::Room {
-            level: input.level,
-            hdp: input.hdp,
-            inhibit: input.lane_change || input.driver || self.short > 0.,
-            speed,
-            lead: leads[0].as_ref().filter(|lead| lead.radar),
-            dt,
-        });
         if self.stop.active && self.leaves(input, &leads, speed) {
             self.stop.active = false;
             if !input.driver {
@@ -364,8 +351,11 @@ impl Engine {
                 self.trackers[index].trend,
                 Gap {
                     level: input.level,
-                    elastic: if first { elastic } else { 0. },
-                    short: if first { self.short } else { 0. },
+                    adjustment: if first {
+                        self.spacing.adjustment
+                    } else {
+                        spacing::Adjustment::None
+                    },
                 },
                 if first { &input.credit } else { &[0.; NODES] },
                 start,
@@ -529,38 +519,13 @@ impl Engine {
         if input.driver {
             return speed > 0.1;
         }
-        let gap = spacing::STANDSTILL - self.short;
+        let gap = self.spacing.adjustment.behind(input.level, 0.);
         let nearest = leads
             .iter()
             .flatten()
             .min_by(|a, b| a.gap.total_cmp(&b.gap));
         let free = nearest.is_none_or(|lead| self.stop.lead_leaves(lead, lead.gap - gap));
         free && input.stop_line.is_none() && input.cap.speed > 0.5
-    }
-
-    /// A gap that a setting, the driver or a new car made too short opens by coasting. Only a car
-    /// that closes in is braked for.
-    fn settle_short(
-        &mut self,
-        input: &Input<'_>,
-        change: Change,
-        lead: Option<&Target>,
-        speed: f64,
-    ) {
-        self.short = (self.short - Self::OPENING * self.dt).max(0.);
-        let wider = self.level.is_some_and(|level| input.level > level);
-        self.level = Some(input.level);
-        let Some(lead) = lead else {
-            self.short = 0.;
-            return;
-        };
-        if (wider || input.driver || change == Change::New) && speed - lead.speed < 0.5 {
-            self.short = (spacing::gap(input.level, lead.speed) - lead.gap).max(self.short);
-        }
-        // Nothing is missing any more once the car has the room.
-        self.short = self
-            .short
-            .min((spacing::gap(input.level, lead.speed) - lead.gap).max(0.));
     }
 }
 

@@ -758,3 +758,35 @@ fn an_accelerating_lead_beyond_twice_the_gap_can_be_matched_within_the_cap() {
     assert!(run(0.8, speed) <= 0.01);
     assert!(run(-1., 25.) <= rolling + 0.01);
 }
+
+#[test]
+fn a_wider_setting_replaces_hdp_credit_instead_of_stacking_it() {
+    let none = Lead::default();
+    let mut input = frame([&none, &none], 20., 0., 1, 30.);
+    input.hdp = true;
+    let lead = Target {
+        gap: 23.,
+        speed: 19.,
+        radar: true,
+        track: 1,
+        ..Target::default()
+    };
+    let mut spacing = spacing::Spacing::default();
+    let mut step = |input: &Input<'_>, lead: Option<&Target>, change| {
+        spacing.update(input, change, lead, 20., DT);
+        (
+            spacing.adjustment.behind(input.level, 20.),
+            spacing.fraction,
+        )
+    };
+    step(&input, Some(&lead), Change::New);
+    let (gap, fraction) = step(&input, Some(&lead), Change::Same);
+    assert!(fraction > 0. && gap < spacing::gap(1, 20.));
+    input.level = 2;
+    let near = Target { speed: 20., ..lead };
+    assert_eq!(step(&input, Some(&near), Change::Same), (near.gap, 0.));
+    let (recovering, fraction) = step(&input, Some(&near), Change::Same);
+    assert!((recovering - near.gap - 0.5 * DT).abs() < 1e-9);
+    assert_eq!(fraction, 0.);
+    assert_eq!(step(&input, None, Change::Lost), (spacing::gap(2, 20.), 0.));
+}

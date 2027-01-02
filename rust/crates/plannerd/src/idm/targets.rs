@@ -26,17 +26,12 @@ pub(super) struct Goal {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Gap {
     pub level: usize,
-    /// Following time that HDP gives away, s.
-    pub elastic: f64,
-    /// Metres still missing that open up by coasting only.
-    pub short: f64,
+    pub adjustment: spacing::Adjustment,
 }
 
 impl Gap {
     pub fn behind(&self, speed: f64) -> f64 {
-        let full = spacing::gap(self.level, speed);
-        let least = spacing::gap(self.level.saturating_sub(1), speed).min(full);
-        (full - self.elastic * speed).max(least) - self.short
+        self.adjustment.behind(self.level, speed)
     }
 }
 

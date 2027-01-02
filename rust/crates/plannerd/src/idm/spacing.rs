@@ -1,5 +1,8 @@
 //! The wanted gap `3.5 + u * T(u)` behind a lead at `u` m/s, and the part HDP may take off it.
-use super::estimate::Target;
+use super::{
+    estimate::{Change, Target},
+    Input,
+};
 
 /// Gap behind a standing lead, m.
 pub const STANDSTILL: f64 = 3.5;
@@ -25,65 +28,104 @@ pub fn gap(level: usize, speed: f64) -> f64 {
     STANDSTILL + speed * time(level, speed)
 }
 
-/// What the driver allows the gap to be right now.
-pub(super) struct Room<'a> {
-    pub level: usize,
-    pub hdp: bool,
-    /// Something else already changes the gap, or the lead is too new.
-    pub inhibit: bool,
-    pub speed: f64,
-    pub lead: Option<&'a Target>,
-    pub dt: f64,
+/// A first lead can borrow distance while coasting, or time under HDP, never both.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum Adjustment {
+    #[default]
+    None,
+    Coast(f64),
+    Hdp {
+        seconds: f64,
+        filtered: f64,
+    },
 }
 
-/// HDP lets a closing car use part of the next lower level instead of braking.
+impl Adjustment {
+    pub fn behind(self, level: usize, speed: f64) -> f64 {
+        let full = gap(level, speed);
+        match self {
+            Self::None => full,
+            Self::Coast(metres) => full - metres,
+            Self::Hdp { seconds, .. } => {
+                (full - seconds * speed).max(gap(level.saturating_sub(1), speed).min(full))
+            }
+        }
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Elastic {
-    seconds: f64,
-    filtered: f64,
+pub(super) struct Spacing {
+    pub adjustment: Adjustment,
     track: i32,
     level: usize,
     pub fraction: f64,
 }
 
-impl Elastic {
-    /// Kept back for the actuator delay when a slow approach turns into a hard brake, s.
+impl Spacing {
+    /// Kept back for actuator delay if a slow approach becomes a hard brake, s.
     const RESERVE: f64 = 0.15;
+    /// Fastest recovery of missing room, m/s.
+    const OPENING: f64 = 0.5;
 
-    /// Seconds taken off the following time of the first lead.
-    pub fn update(&mut self, room: &Room<'_>) -> f64 {
-        let Some(lead) = room.lead.filter(|_| room.level > 0 && room.speed >= 5.) else {
+    pub fn update(
+        &mut self,
+        input: &Input<'_>,
+        change: Change,
+        lead: Option<&Target>,
+        speed: f64,
+        dt: f64,
+    ) {
+        let Some(lead) = lead else {
             *self = Self::default();
-            return 0.;
+            return;
         };
-        let speed = room.speed;
-        let cap = (time(room.level, speed) - time(room.level - 1, speed)).max(0.);
-        let limit = (cap - Self::RESERVE).max(0.);
-        let same = lead.track == self.track && room.level == self.level;
-        (self.track, self.level) = (lead.track, room.level);
-        let closing = (speed - lead.speed).max(0.);
-        let short = ((gap(room.level, lead.speed) - lead.gap) / speed).clamp(0., cap);
-        let floor = gap(room.level - 1, lead.speed);
-        let need = (-lead.accel).max(0.) + closing * closing / (2. * (lead.gap - floor).max(1.));
-        if !same || !room.hdp || room.inhibit {
-            self.filtered = 0.;
-            self.seconds -= (cap / 8.).min(0.5 / speed) * room.dt;
-        } else {
-            let pulled = self.filtered + room.dt / (0.5 + room.dt) * (short - self.filtered);
-            self.filtered = pulled.min(short);
-            if need < 0.6 && closing <= 0.2 {
-                self.seconds -= (cap / 8.).min(0.5 / speed) * room.dt;
-            } else if need < 0.6 {
-                self.seconds +=
-                    (self.filtered.min(limit) - self.seconds).clamp(0., cap / 1.5 * room.dt);
-            }
-        }
-        self.seconds = self.seconds.clamp(0., limit);
-        self.fraction = if room.hdp && cap > 0. {
-            self.seconds / cap
+        let level = input.level;
+        let wider = level > self.level;
+        let same = self.track == lead.track && self.level == level;
+        (self.track, self.level) = (lead.track, level);
+        self.fraction = 0.;
+        let missing = (gap(level, lead.speed) - lead.gap).max(0.);
+        let closing = speed - lead.speed;
+        // Coast after a cut-in, wider setting or pedal intervention. This
+        // replaces any HDP credit, so the same deficit is never counted twice.
+        let coast = if (wider || input.driver || change == Change::New) && closing < 0.5 {
+            missing
+        } else if let Adjustment::Coast(m) = self.adjustment {
+            (m - Self::OPENING * dt).min(missing)
         } else {
             0.
         };
-        self.seconds
+        if coast > 0. {
+            self.adjustment = Adjustment::Coast(coast);
+            return;
+        }
+        if !lead.radar || level == 0 || speed < 5. {
+            self.adjustment = Adjustment::None;
+            return;
+        }
+
+        let (mut seconds, filtered) = match self.adjustment {
+            Adjustment::Hdp { seconds, filtered } => (seconds, filtered),
+            _ => (0., 0.),
+        };
+        let cap = (time(level, speed) - time(level - 1, speed)).max(0.);
+        let limit = (cap - Self::RESERVE).max(0.);
+        let active = same && input.hdp && !input.lane_change && !input.driver;
+        let short = (missing / speed).min(cap);
+        let pulled = filtered + dt / (0.5 + dt) * (short - filtered);
+        let filtered = if active { pulled.min(short) } else { 0. };
+        let floor = gap(level - 1, lead.speed);
+        let need =
+            (-lead.accel).max(0.) + closing.max(0.).powi(2) / (2. * (lead.gap - floor).max(1.));
+        if !active || (need < 0.6 && closing <= 0.2) {
+            seconds -= (cap / 8.).min(Self::OPENING / speed) * dt;
+        } else if need < 0.6 {
+            seconds += (filtered.min(limit) - seconds).clamp(0., cap / 1.5 * dt);
+        }
+        seconds = seconds.clamp(0., limit);
+        self.adjustment = Adjustment::Hdp { seconds, filtered };
+        if input.hdp && cap > 0. {
+            self.fraction = seconds / cap;
+        }
     }
 }
