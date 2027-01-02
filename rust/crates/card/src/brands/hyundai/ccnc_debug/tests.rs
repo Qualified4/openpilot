@@ -636,3 +636,19 @@ fn ccnc_offline_status_uses_only_fresh_owned_files() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(read_status(&path, "first", 100.05).is_err());
 }
+
+#[test]
+fn only_confirmed_esc_standstill_acknowledges_the_scc_stop() {
+    let mut rig = Rig::new();
+    let bus = rig.state.config.bus.ecan;
+    let mut writer = CanWriter::from_dbc(rig.controller.writer.packer.dbc.clone());
+    for (tick, status) in [0, 1, 2, 3].into_iter().enumerate() {
+        let fields = [("ESC_StdStillVal".into(), f64::from(status))].into();
+        let mono_time = 1_000_000_000 + tick as u64 * 10_000_000;
+        let frames = vec![writer.frame("TCS", bus, &fields, None).unwrap()];
+        rig.state
+            .update(&[Packet { mono_time, frames }], mono_time)
+            .unwrap();
+        assert_eq!(rig.state.scc_hold, status == 1);
+    }
+}

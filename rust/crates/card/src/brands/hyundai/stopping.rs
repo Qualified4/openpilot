@@ -1,7 +1,9 @@
-//! Pinned Hyundai CAN-FD zero-aReq stopping sequence, without release/retry.
+//! Hyundai CAN-FD stop handover, without release/retry.
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 pub const DT: f64 = 0.02;
+// Bound the overlap even if ESC confirmation or wheel speed gets stuck.
+const HANDOVER_TIMEOUT: f64 = 1.5;
 pub const ENTRY_SPEED: f64 = 0.18;
 pub const FALLBACK_ENTRY_SPEED: f64 = 0.70;
 pub const APPROACH_STALL_TIMEOUT: f64 = 1.5;
@@ -62,7 +64,7 @@ pub struct CanfdStopping {
     pub last_scc_jerk_upper: f64,
     pub phase: StopPhase,
     pub reason: Cow<'static, str>,
-    pub stopped_time: f64,
+    pub request_time: f64,
     pub low_speed_approach_time: f64,
     pub stall_time: f64,
     #[serde(skip)]
@@ -77,7 +79,7 @@ impl Default for CanfdStopping {
             last_scc_jerk_upper: 1.,
             phase: StopPhase::Idle,
             reason: Cow::Borrowed("inactive"),
-            stopped_time: 0.,
+            request_time: 0.,
             low_speed_approach_time: 0.,
             stall_time: 0.,
             stall_ref_speed: f64::INFINITY,
@@ -101,7 +103,7 @@ impl CanfdStopping {
     pub fn reset(&mut self) {
         self.phase = StopPhase::Idle;
         self.reason = Cow::Borrowed("inactive");
-        self.stopped_time = 0.;
+        self.request_time = 0.;
         self.low_speed_approach_time = 0.;
         self.stall_time = 0.;
         self.stall_ref_speed = f64::INFINITY;
@@ -154,23 +156,28 @@ impl CanfdStopping {
                 self.stall_ref_speed = f64::INFINITY;
             }
         }
-        self.stopped_time = if i.speed <= 0.05 {
-            self.stopped_time + DT
-        } else {
-            0.
-        };
-        if (i.held && i.speed <= MOVING_SPEED) || self.stopped_time >= 0.2 {
+        if i.held && i.speed <= MOVING_SPEED {
             if self.phase != StopPhase::Held {
                 self.enter(StopPhase::Held, "stop_observed");
             }
-        } else if self.phase == StopPhase::Held {
+        } else if self.phase == StopPhase::Held && i.speed > MOVING_SPEED {
             self.enter(StopPhase::Request, "motion_after_hold");
         }
         if matches!(self.phase, StopPhase::Request | StopPhase::Held) {
+            // Keep the brake already on the bus until ESC takes over. Wheel
+            // speed can reach zero first. Never introduce drive or a stronger
+            // brake, and do not restart the overlap on a hold signal dropout.
+            let brake = if self.phase == StopPhase::Request && self.request_time < HANDOVER_TIMEOUT
+            {
+                self.request_time += DT;
+                i.previous_value.min(0.)
+            } else {
+                0.
+            };
             return Some(StopCommand {
                 stop_req: 1,
-                raw: 0.,
-                value: 0.,
+                raw: brake,
+                value: brake,
                 lower: STOP_LOWER_BAND,
             });
         }
@@ -197,6 +204,45 @@ impl CanfdStopping {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handover_waits_for_esc_but_is_bounded_and_releases_immediately() {
+        let mut s = CanfdStopping::default();
+        let mut i = StopInput {
+            active: true,
+            requested: true,
+            speed: 0.3,
+            held: false,
+            accel: -0.52,
+            previous_value: -0.52,
+            jerk_u: 1.,
+            jerk_l: 1.,
+            soft_hold: false,
+            close_lead: false,
+        };
+        for held in [true, false] {
+            i.speed = 0.3;
+            i.held = false;
+            i.requested = true;
+            assert_eq!(s.update(i).unwrap().stop_req, 0);
+            i.speed = 0.;
+            for _ in 0..60 {
+                let cmd = s.update(i).unwrap();
+                assert_eq!((cmd.stop_req, cmd.raw, cmd.value), (1, -0.52, -0.52));
+            }
+            i.held = held;
+            if !held {
+                for _ in 0..15 {
+                    s.update(i).unwrap();
+                }
+            }
+            let cmd = s.update(i).unwrap();
+            assert_eq!((cmd.stop_req, cmd.raw, cmd.value), (1, 0., 0.));
+            i.requested = false;
+            assert!(s.update(i).is_none());
+            assert_eq!(s.phase, StopPhase::Idle);
+        }
+    }
 
     #[test]
     fn approach_stall_fallback_triggers_at_019_mps() {

@@ -17,7 +17,11 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
     let lamp = state
         .inputs
         .signal(Channel::Pt, "ESP_STATUS", "AVH_LAMP", now)?;
-    state.scc_hold = avh == 1.;
+    // AVH describes Auto Hold, not the ESC standstill acknowledgement.
+    state.scc_hold = state
+        .inputs
+        .signal(Channel::Pt, "TCS", "ESC_StdStillVal", now)?
+        == 1.;
     if lamp == 2. {
         state.avh_latched = true;
         state.avh_grace = 50;

@@ -76,6 +76,8 @@ pub(super) struct Tracker {
     pub target: Option<Target>,
     /// Time that this car has been the lead, s.
     pub age: f64,
+    /// Sustained lead acceleration for comfort only. Starts neutral on acquisition.
+    pub trend: f64,
     /// Gap and speed still to be worked off after a change of sensor.
     offset: [f64; 2],
     offset_left: f64,
@@ -130,6 +132,11 @@ impl Tracker {
         }
         self.age = if change == Change::Same {
             self.age + dt
+        } else {
+            0.
+        };
+        self.trend = if change == Change::Same {
+            self.trend + (accel - self.trend) * dt / (2. + dt)
         } else {
             0.
         };
@@ -245,6 +252,22 @@ mod tests {
             radar,
             ..Lead::default()
         }
+    }
+
+    #[test]
+    fn the_next_lead_does_not_inherit_the_previous_acceleration_trend() {
+        let mut tracker = Tracker::default();
+        let mut car = lead(20., true);
+        car.a_lead_k = 1.;
+        for _ in 0..60 {
+            tracker.update(Some(&car), 10., 0.05);
+        }
+        assert!(tracker.trend > 0.7);
+        assert_eq!(
+            tracker.update(Some(&lead(9., true)), 10., 0.05),
+            Change::New
+        );
+        assert_eq!(tracker.trend, 0.);
     }
 
     #[test]

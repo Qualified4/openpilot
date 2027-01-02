@@ -1,8 +1,12 @@
 //! From the plan to the request: rate limits, stop and start.
 use super::estimate::Target;
+use openpilot_control_policy::math::smoothstep;
 
 /// The hydraulic brake is held at least this hard at the very end of a stop, m/s2. card uses the same.
 pub const FINAL_BRAKE: f64 = -0.30;
+/// Keep an established brake just below the observed lamp release threshold.
+/// Do not step up a gentler stop merely to reach this value.
+pub(super) const ESTABLISHED_BRAKE: f64 = -0.52;
 /// Fastest change of the planned request, m/s3: the limit of card downwards. Letting go of the brake
 /// and picking up drive are gentler, or every flicker of the lead's speed is felt.
 const HARDER: f64 = 5.;
@@ -40,6 +44,16 @@ pub(super) struct Shaper {
 }
 
 impl Shaper {
+    /// Only constrain release, never add pressure or weaken a stronger request.
+    /// Fade the extra margin out as the lead slows to a crawl.
+    pub fn following_brake(&self, target: f64, lead_speed: f64, rolls: f64) -> f64 {
+        if self.request > ESTABLISHED_BRAKE {
+            return target;
+        }
+        let brake = ESTABLISHED_BRAKE - 0.16 * smoothstep((lead_speed - rolls) / rolls);
+        target.min(self.request.max(brake))
+    }
+
     /// A boundary that is gone after this many frames was a flicker of the lead's data.
     const FLICKER: u32 = 2;
 
@@ -158,6 +172,18 @@ impl Stop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_brief_lull_does_not_release_or_deepen_an_established_brake() {
+        let mut s = Shaper::default();
+        s.restart(-1.);
+        assert!((s.following_brake(-0.2, 6., 2.) + 0.68).abs() < 1e-9);
+        assert_eq!(s.following_brake(-2., 6., 2.), -2.);
+        s.restart(-0.55);
+        assert_eq!(s.following_brake(-0.2, 6., 2.), -0.55);
+        s.restart(-0.3);
+        assert_eq!(s.following_brake(-0.2, 6., 2.), -0.2);
+    }
 
     #[test]
     fn the_request_does_not_rest_at_zero_between_drive_and_brake() {

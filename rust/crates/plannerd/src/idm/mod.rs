@@ -18,7 +18,7 @@ pub use targets::{SpeedAhead, SpeedCap};
 use crate::lead::Lead;
 use estimate::{Change, Response, Tracker};
 use openpilot_control_policy::math::smoothstep;
-use output::{Motion, Shaper, Stop, FINAL_BRAKE};
+use output::{Motion, Shaper, Stop, ESTABLISHED_BRAKE, FINAL_BRAKE};
 use solve::Path;
 use targets::{Gap, Goal, Goals};
 
@@ -361,6 +361,7 @@ impl Engine {
             goals.push(Goal::lead(
                 if first { Source::Lead0 } else { Source::Lead1 },
                 lead,
+                self.trackers[index].trend,
                 Gap {
                     level: input.level,
                     elastic: if first { elastic } else { 0. },
@@ -424,7 +425,29 @@ impl Engine {
         }
         if self.stop.active {
             hold = Hold::Standstill;
-            target = target.min(FINAL_BRAKE);
+            let brake = if self.shaper.request <= ESTABLISHED_BRAKE {
+                ESTABLISHED_BRAKE
+            } else {
+                FINAL_BRAKE
+            };
+            target = target.min(brake);
+        } else if let Some(goal) = binding {
+            // The same lead is still slowing and the gap is closing. Leave
+            // speed caps, distant leads and the last metres to the normal plan.
+            let tracker = match goal.source {
+                Source::Lead0 => Some(&self.trackers[0]),
+                Source::Lead1 => Some(&self.trackers[1]),
+                _ => None,
+            };
+            if let Some(lead) = tracker.filter(|t| t.trend < -0.7).and_then(|t| t.target) {
+                if goal.room < 0.6
+                    && lead.accel < -0.2
+                    && lead.speed > Self::ROLLS
+                    && lead.speed < speed
+                {
+                    target = self.shaper.following_brake(target, lead.speed, Self::ROLLS);
+                }
+            }
         }
         let follows = [binding, end]
             .into_iter()

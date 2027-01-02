@@ -741,3 +741,20 @@ fn a_launch_picks_up_drive_without_weakening_a_rolling_sign_change() {
     let calm = shaper.step(1., 0., true, Motion::Calm, DT);
     assert!((calm - 0.55 * DT).abs() < 1e-9);
 }
+
+#[test]
+fn an_accelerating_lead_beyond_twice_the_gap_can_be_matched_within_the_cap() {
+    let none = Lead::default();
+    let speed = 10.;
+    let gap = 2.5 * spacing::gap(0, speed + 2.);
+    let run = |accel, cap| {
+        let lead = lead_at(gap, speed + 2., accel, speed);
+        let input = frame([&lead, &none], speed, 0., 0, cap);
+        follow(&mut Engine::new(DT), 60, &input).request
+    };
+    let rolling = run(0., 25.);
+    let pulling = run(0.8, 25.);
+    assert!(pulling > rolling + 0.3, "{pulling} vs {rolling}");
+    assert!(run(0.8, speed) <= 0.01);
+    assert!(run(-1., 25.) <= rolling + 0.01);
+}

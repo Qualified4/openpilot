@@ -79,7 +79,7 @@ fn send(
 }
 
 #[test]
-fn a_hill_does_not_change_the_final_brake_before_zero_areq() {
+fn a_hill_does_not_change_the_final_brake_through_handover() {
     let mut writer = writer();
     let original = stock(&writer);
     let mut state = state(&original);
@@ -102,13 +102,15 @@ fn a_hill_does_not_change_the_final_brake_before_zero_areq() {
         assert!((signal(&writer, &frame, "JerkUpperLimit") - 1.6).abs() < 1e-12);
         input.value_last = value;
     }
-    // Below ENTRY_SPEED (0.18 m/s), transition cleanly to StopReq=1 with aReqValue=0 and JerkLowerLimit=1.
+    // Below ENTRY_SPEED (0.18 m/s), keep the last brake with StopReq=1 and JerkLowerLimit=1.
     state.v_ego = 0.16;
     state.v_ego_raw = 0.16;
     state.wheels = [0.16; 4];
     let frame = send(&mut writer, &state, Some(&mut controller), &input);
     assert_eq!(signal(&writer, &frame, "StopReq"), 1.);
-    assert!(signal(&writer, &frame, "aReqValue").abs() < 1e-12);
+    for name in ["aReqValue", "aReqRaw"] {
+        assert!((signal(&writer, &frame, name) - input.value_last).abs() < 1e-12);
+    }
     assert_eq!(signal(&writer, &frame, "JerkLowerLimit"), 1.);
     state.gas = true;
     let frame = send(&mut writer, &state, Some(&mut controller), &input);
