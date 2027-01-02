@@ -19,6 +19,10 @@ pub enum State {
 }
 pub struct Longitudinal {
     pub state: State,
+    /// The first plan and the first valid carState have come. Until then one of the two speeds
+    /// reads 0, and a controlsd that restarts while the cruise drives would brake or pull with
+    /// all it has.
+    speeds_known: bool,
     pub pid: Pid,
     pub last: f64,
     pub correction: f64,
@@ -75,6 +79,7 @@ impl Longitudinal {
         const STOPPING_ACCEL: f64 = -0.5;
         let mut out = Self {
             state: State::Off,
+            speeds_known: false,
             pid: Pid::new(gains, [-1e308, 1e308]),
             last: 0.,
             correction: 0.,
@@ -112,6 +117,7 @@ impl Longitudinal {
         self.pid.high = limits[1];
         let plan = &input.longitudinal;
         let cs = &input.car;
+        self.speeds_known |= input.long_time != 0 && cs.can_valid;
         if !active {
             self.reset();
             self.state = State::Off;
@@ -131,6 +137,12 @@ impl Longitudinal {
             } else {
                 self.last.min(0.)
             };
+            // No plan yet on restart: a car that is already braking keeps braking.
+            let hold_accel = if input.long_time == 0 && cs.can_valid && cs.accel.is_finite() {
+                minimum(hold_accel, cs.accel).min(0.)
+            } else {
+                hold_accel
+            };
             let accel = limit_accel(hold_accel, limits, &mut self.last);
             return Ok([accel, accel, 0.]);
         }
@@ -145,7 +157,11 @@ impl Longitudinal {
             if relief == 0. {
                 self.correction = 0.;
             }
-            let error = if config.brand == "toyota" {
+            // Not off: that makes the planner start over, and a car that brakes then brakes
+            // less for seconds.
+            let error = if !self.speeds_known {
+                0.
+            } else if config.brand == "toyota" {
                 plan.acceleration - cs.accel
             } else {
                 plan.speed - cs.speed
@@ -182,8 +198,7 @@ impl Longitudinal {
             brake: cs.brake,
             gas: cs.gas,
             stop_accel: config.stop_accel,
-            starting: config
-                .starting_state
+            starting: (config.starting_state && self.speeds_known)
                 .then_some([config.starting_speed, config.start_accel]),
         };
         let accel;
@@ -467,5 +482,75 @@ mod tests {
             "valid plan must resume tracking: a_fail={a_fail}, a_rec={a_rec}"
         );
         assert_eq!(t_rec, 0.8);
+    }
+
+    #[test]
+    fn a_restarted_controller_follows_the_plan_alone_until_it_knows_both_speeds() {
+        let mut message = capnp::message::Builder::new_default();
+        let mut cp = message.init_root::<car_params::Builder<'_>>();
+        cp.set_brand("hyundai");
+        let mut config =
+            Config::decode(&capnp::serialize::write_message_to_words(&message)).unwrap();
+        config.starting_state = true;
+        config.start_accel = 1.;
+        let root = std::env::temp_dir().join(format!(
+            "controlsd-restart-guard-{}",
+            std::process::id()
+        ));
+        let mut params = openpilot_params::Params::open(&root, "d").unwrap();
+        // (plan_arrived, can_valid, speed, expected_accel, expected_state)
+        let car_first = [
+            (false, true, 21., -1., State::Off),
+            (true, true, 21., -2.5, State::Pid),
+        ];
+        let plan_first = [
+            (true, false, 0., -1.5, State::Pid),
+            (true, true, 21., -2.5, State::Pid),
+        ];
+        for order in [car_first, plan_first] {
+            let mut loc = Longitudinal::new(&config, &mut params).unwrap();
+            // A later CAN gap after both speeds were known keeps normal PID tracking.
+            for (plan, valid, speed, expected, state) in
+                order.into_iter().chain([(true, false, 21., -2.5, State::Pid)])
+            {
+                let mut input = Inputs::default();
+                if plan {
+                    input.long_time = 1;
+                    input.longitudinal.valid = true;
+                    (input.longitudinal.speed, input.longitudinal.acceleration) = (20., -1.5);
+                } else {
+                    input.longitudinal.valid = false;
+                }
+                (input.car.can_valid, input.car.speed) = (valid, speed);
+                input.car.accel = if valid { -1. } else { 0. };
+                let [accel, ..] = loc
+                    .update(&config, &mut params, true, &input, [-3.5, 2.])
+                    .unwrap();
+                assert_eq!((accel, loc.state), (expected, state));
+            }
+        }
+        // Non-finite car accel before first plan keeps hold_accel (0.0).
+        let mut nan_input = Inputs::default();
+        nan_input.longitudinal.valid = false;
+        nan_input.car.can_valid = true;
+        nan_input.car.accel = f64::NAN;
+        let mut loc = Longitudinal::new(&config, &mut params).unwrap();
+        let [accel, ..] = loc
+            .update(&config, &mut params, true, &nan_input, [-3.5, 2.])
+            .unwrap();
+        assert_eq!(accel, 0.);
+
+        // Off state preserves [0, plan.acceleration, plan.jerk].
+        let mut off_input = Inputs::default();
+        off_input.car.accel = -1.;
+        off_input.longitudinal.acceleration = 0.5;
+        off_input.longitudinal.jerk = 0.2;
+        let mut loc = Longitudinal::new(&config, &mut params).unwrap();
+        let off = loc
+            .update(&config, &mut params, false, &off_input, [-3.5, 2.])
+            .unwrap();
+        assert_eq!(off, [0., 0.5, 0.2]);
+        assert_eq!(loc.state, State::Off);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
