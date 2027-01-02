@@ -220,10 +220,62 @@ pub fn hyundai_fd(address: u32, data: &[u8]) -> u16 {
     }
 }
 
-fn crc16(mut value: u16, byte: u8) -> u16 {
-    value ^= u16::from(byte) << 8;
-    for _ in 0..8 {
+const fn crc16_bit(mut value: u16, byte: u8) -> u16 {
+    value ^= (byte as u16) << 8;
+    let mut bit = 0;
+    while bit < 8 {
         value = value.wrapping_shl(1) ^ if value & 0x8000 != 0 { 0x1021 } else { 0 };
+        bit += 1;
     }
     value
+}
+
+const CRC16_XMODEM_TABLE: [u16; 256] = {
+    let mut table = [0u16; 256];
+    let mut index = 0;
+    while index < 256 {
+        table[index] = crc16_bit(0, index as u8);
+        index += 1;
+    }
+    table
+};
+
+fn crc16(value: u16, byte: u8) -> u16 {
+    (value << 8) ^ CRC16_XMODEM_TABLE[((value >> 8) as u8 ^ byte) as usize]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{crc16, crc16_bit, hyundai_fd};
+
+    #[test]
+    fn crc16_table_matches_bitwise_for_all_states_and_bytes() {
+        for initial in 0..=u16::MAX {
+            for byte in 0..=u8::MAX {
+                assert_eq!(crc16(initial, byte), crc16_bit(initial, byte));
+            }
+        }
+    }
+
+    #[test]
+    fn hyundai_fd_lengths_match_bitwise_reference() {
+        for (len, xor_out) in [(8, 0x5f29u16), (16, 0x041d), (24, 0x819d), (32, 0x9f5b)] {
+            let mut data = vec![0u8; len];
+            for (i, slot) in data.iter_mut().enumerate() {
+                *slot = (i as u8).wrapping_mul(37).wrapping_add(11);
+            }
+            for address in [0u32, 0x161, 0x162, 0x7ff, 0x1fff_ffff] {
+                let mut expected = 0u16;
+                for byte in data
+                    .iter()
+                    .skip(2)
+                    .copied()
+                    .chain(address.to_le_bytes().into_iter().take(2))
+                {
+                    expected = crc16_bit(expected, byte);
+                }
+                assert_eq!(hyundai_fd(address, &data), expected ^ xor_out);
+            }
+        }
+    }
 }

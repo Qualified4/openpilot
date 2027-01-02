@@ -5,21 +5,39 @@ use super::{
 };
 use openpilot_can::Frame;
 
+const fn crc16_bit(mut value: u16, byte: u8) -> u16 {
+    value ^= (byte as u16) << 8;
+    let mut bit = 0;
+    while bit < 8 {
+        value = if value & 0x8000 != 0 {
+            (value << 1) ^ 0x1021
+        } else {
+            value << 1
+        };
+        bit += 1;
+    }
+    value
+}
+
+const CRC16_XMODEM_TABLE: [u16; 256] = {
+    let mut table = [0u16; 256];
+    let mut index = 0;
+    while index < 256 {
+        table[index] = crc16_bit(0, index as u8);
+        index += 1;
+    }
+    table
+};
+
 pub(super) fn checksum(address: u32, data: &[u8]) -> u16 {
     let mut crc = 0u16;
     for byte in data
         .iter()
         .skip(2)
-        .chain(address.to_le_bytes().iter().take(2))
+        .copied()
+        .chain(address.to_le_bytes().into_iter().take(2))
     {
-        crc ^= u16::from(*byte) << 8;
-        for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 {
-                (crc << 1) ^ 0x1021
-            } else {
-                crc << 1
-            };
-        }
+        crc = (crc << 8) ^ CRC16_XMODEM_TABLE[((crc >> 8) as u8 ^ byte) as usize];
     }
     crc ^ match data.len() {
         8 => 0x5f29,
