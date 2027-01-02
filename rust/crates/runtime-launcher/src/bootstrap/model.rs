@@ -15,6 +15,10 @@ use std::{
 /// yet" (usbgpu `STARTUP_NETWORK_UNAVAILABLE_EXIT`, EX_UNAVAILABLE).
 const NETWORK_UNAVAILABLE: i32 = 69;
 
+/// Bounded wait before manager startup so a held lock or slow download never
+/// stalls booting onto the internal model.
+const LIMIT: Duration = Duration::from_secs(20);
+
 fn command(paths: &Paths, mode: &str) -> Command {
     let mut command = Command::new(paths.binary("openpilot-usbgpu-model"));
     command.arg(mode);
@@ -35,20 +39,48 @@ pub(super) fn prepare(
     stopped: &AtomicBool,
     spinner: &mut openpilot_runtime_installer::progress::Spinner,
 ) -> Result<bool, Error> {
+    prepare_within(paths, stopped, spinner, LIMIT)
+}
+
+fn prepare_within(
+    paths: &Paths,
+    stopped: &AtomicBool,
+    spinner: &mut openpilot_runtime_installer::progress::Spinner,
+    limit: Duration,
+) -> Result<bool, Error> {
+    let started = Instant::now();
+    let over = || started.elapsed() >= limit;
     spinner.update("USB eGPU model\nchecking the selected model");
     // carrot launch: accept the pending external model once per real boot,
     // before delivery and modeld read the selection.
     if !Server(command(paths, "--freeze-boot").spawn()?)
-        .finish(stopped)?
+        .finish_when(|| stopped.load(Ordering::Relaxed) || over())?
         .success()
     {
+        if stopped.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        if over() {
+            eprintln!(
+                "External model --freeze-boot took over {} s; starting on the internal model.",
+                limit.as_secs_f64()
+            );
+            return Ok(false);
+        }
         eprintln!("Big model selection could not be frozen for this boot.");
     }
     if !Server(command(paths, "--present").spawn()?)
-        .finish(stopped)?
+        .finish_when(|| stopped.load(Ordering::Relaxed) || over())?
         .success()
         || stopped.load(Ordering::Relaxed)
     {
+        return Ok(false);
+    }
+    if over() {
+        eprintln!(
+            "External model preparation exceeded {} s before lock; starting on the internal model.",
+            limit.as_secs_f64()
+        );
         return Ok(false);
     }
     let lock = OpenOptions::new()
@@ -58,6 +90,13 @@ pub(super) fn prepare(
         .open(paths.temporary.join("big_model_update.lock"))?;
     loop {
         if stopped.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        if over() {
+            eprintln!(
+                "External model update lock held over {} s; starting on the internal model.",
+                limit.as_secs_f64()
+            );
             return Ok(false);
         }
         match lock.try_lock() {
@@ -96,6 +135,14 @@ pub(super) fn prepare(
                 "Selected eGPU model preparation failed; using the internal model this boot."
             );
             return Ok(true);
+        }
+        if over() {
+            let _ = child.finish_when(|| true);
+            eprintln!(
+                "Selected eGPU model preparation took over {} s; deferring to background update.",
+                limit.as_secs_f64()
+            );
+            return Ok(false);
         }
         if refreshed.elapsed() >= Duration::from_millis(250) {
             if let Some(text) = progress(paths, prepare_started) {
@@ -246,5 +293,47 @@ mod tests {
         assert_eq!(read_status(&paths, future), None);
         let past = SystemTime::now() - Duration::from_secs(60);
         assert!(read_status(&paths, past).is_some());
+    }
+
+    #[test]
+    fn held_lock_and_slow_prepare_do_not_stall_past_limit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            repository: dir.path().to_path_buf(),
+            data: dir.path().to_path_buf(),
+            temporary: dir.path().to_path_buf(),
+            system: dir.path().to_path_buf(),
+        };
+        let binary = paths.binary("openpilot-usbgpu-model");
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\nif [ \"$1\" = \"--prepare-for-startup\" ]; then sleep 10; fi\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(paths.temporary.join("big_model_update.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let stopped = AtomicBool::new(false);
+        let mut spinner = openpilot_runtime_installer::progress::Spinner::disabled();
+        let t0 = Instant::now();
+        let failed = prepare_within(&paths, &stopped, &mut spinner, Duration::from_millis(250))
+            .unwrap();
+        assert!(!failed);
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        drop(lock);
+
+        let t1 = Instant::now();
+        let failed = prepare_within(&paths, &stopped, &mut spinner, Duration::from_millis(250))
+            .unwrap();
+        assert!(!failed);
+        assert!(t1.elapsed() < Duration::from_secs(3));
     }
 }

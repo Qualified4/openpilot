@@ -61,7 +61,14 @@ pub(crate) struct Server(pub(crate) Child);
 
 impl Server {
     pub(crate) fn finish(&mut self, stopped: &AtomicBool) -> Result<ExitStatus, Error> {
-        while !stopped.load(Ordering::Relaxed) {
+        self.finish_when(|| stopped.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn finish_when(
+        &mut self,
+        mut stop: impl FnMut() -> bool,
+    ) -> Result<ExitStatus, Error> {
+        while !stop() {
             if let Some(status) = self.0.try_wait()? {
                 return Ok(status);
             }

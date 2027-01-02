@@ -439,11 +439,9 @@ fn model_boot_fallback(
 ) -> Result<bool, Error> {
     match status.code() {
         Some(0) => Ok(delivery_failed),
-        // EX_TEMPFAIL (75) is reserved by openpilot-usbgpu-model --boot for a
-        // bounded smoke timeout; 76 is reserved for explicit artifact/companion
-        // integrity failure. Both force the internal-model startup path for this boot.
-        Some(75 | 76) => Ok(true),
-        _ => Err(Error::Configuration("native model readiness failed".into())),
+        // Any non-zero exit (including EX_TEMPFAIL 75, integrity 76, or other
+        // failure) falls back to the internal model rather than blocking boot.
+        _ => Ok(true),
     }
 }
 
@@ -517,7 +515,13 @@ fn ready(
             "carrot_server.log",
         )?;
     }
-    let mut startup_failed = model::prepare(paths, stopped, spinner)?;
+    let mut startup_failed = match model::prepare(paths, stopped, spinner) {
+        Ok(failed) => failed,
+        Err(error) => {
+            eprintln!("Selected eGPU model preparation error: {error}; using the internal model.");
+            true
+        }
+    };
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -554,7 +558,9 @@ fn ready(
         .args(["capture-pane", "-pq", "-S-1500"])
         .stdout(Stdio::from(capture))
         .status();
-    model_update(paths)?;
+    if let Err(error) = model_update(paths) {
+        eprintln!("external model update: {error}");
+    }
     if let Some(sent_at) = ready_sent_at {
         const READY_VISIBLE: Duration = Duration::from_millis(500);
         while !stopped.load(Ordering::Relaxed) && spinner.is_alive() {
@@ -896,7 +902,7 @@ mod boot_fallback_tests {
         assert!(!model_boot_fallback(status(0), false).unwrap());
         assert!(model_boot_fallback(status(0), true).unwrap());
         assert!(model_boot_fallback(status(75), false).unwrap());
-        assert!(model_boot_fallback(status(1), false).is_err());
+        assert!(model_boot_fallback(status(1), false).unwrap());
     }
 }
 
@@ -2134,7 +2140,7 @@ mod p0_4_launcher_tests {
         assert!(model_boot_fallback(std::process::ExitStatus::from_raw(0), true).unwrap());
         assert!(model_boot_fallback(std::process::ExitStatus::from_raw(75 << 8), false).unwrap());
         assert!(model_boot_fallback(std::process::ExitStatus::from_raw(76 << 8), false).unwrap());
-        assert!(model_boot_fallback(std::process::ExitStatus::from_raw(1 << 8), false).is_err());
+        assert!(model_boot_fallback(std::process::ExitStatus::from_raw(1 << 8), false).unwrap());
 
         // 2026-12-16 13:56: a boot without DNS set the boot-wide failure flag.
         // Preparation exit 69 (no network) leaves it off; any other failure sets it.
