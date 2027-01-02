@@ -8,6 +8,10 @@ pub struct Entry {
     pub descriptor: Descriptor,
     pub process: Option<ManagedProcess>,
 }
+/// Programs that need files besides their own binary and that no drive needs.
+/// Without such a file one of them stays away; any other program that is
+/// missing ends the manager.
+const OPTIONAL: [&str; 3] = ["carrot_server", "webjoystick", "xiaoge_data"];
 pub struct Processes {
     pub entries: Vec<Entry>,
 }
@@ -49,13 +53,12 @@ impl Processes {
                 && !ignore.iter().any(|name| name == entry.descriptor.name)
                 && entry.descriptor.predicate.evaluate(state, params, paths)?;
             if wanted {
-                if entry.descriptor.optional && entry.process.is_none() {
-                    continue;
-                }
-                let process = entry
-                    .process
-                    .as_mut()
-                    .ok_or_else(|| Error::Unavailable(entry.descriptor.name.into()))?;
+                let Some(process) = entry.process.as_mut() else {
+                    if entry.descriptor.optional || OPTIONAL.contains(&entry.descriptor.name) {
+                        continue;
+                    }
+                    return Err(Error::Unavailable(entry.descriptor.name.into()));
+                };
                 if entry.descriptor.restart_if_crash
                     && process.has_process()
                     && process.exit_code()?.is_some()
@@ -142,5 +145,44 @@ impl Processes {
                 }),
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openpilot_manager_catalog::{catalog, ImportConfig, SystemGpsPaths};
+
+    #[test]
+    fn only_a_missing_program_that_driving_needs_ends_the_manager() {
+        let root = tempfile::tempdir().unwrap();
+        let mut params = openpilot_params::Params::open(root.path(), "d").unwrap();
+        params.put("ShareData", b"1").unwrap();
+        let entries = catalog(ImportConfig {
+            pc: false,
+            tici: true,
+            webcam: false,
+            carrot_web_external: false,
+            darwin: false,
+            bodyteleop_available: false,
+            comma_connect: false,
+        });
+        let missing = |name: &str| Entry {
+            descriptor: *entries.iter().find(|entry| entry.name == name).unwrap(),
+            process: None,
+        };
+        let state = State {
+            started: true,
+            not_car: false,
+        };
+        let mut processes = Processes {
+            entries: ["carrot_server", "xiaoge_data"].map(missing).into(),
+        };
+        processes
+            .ensure(state, &mut params, &mut SystemGpsPaths, &[])
+            .unwrap();
+        processes.entries.push(missing("controlsd"));
+        let error = processes.ensure(state, &mut params, &mut SystemGpsPaths, &[]);
+        assert!(matches!(error, Err(Error::Unavailable(name)) if name == "controlsd"));
     }
 }
