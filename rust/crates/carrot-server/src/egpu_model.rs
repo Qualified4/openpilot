@@ -19,6 +19,7 @@ use std::{
 const STATUS_ROUTE: &str = "/api/egpu/model";
 const DIAGNOSTICS_ROUTE: &str = "/api/egpu/model/diagnostics";
 const RESTART_ROUTE: &str = "/api/egpu/model/compile-restart";
+pub const RETRY_ROUTE: &str = "/api/egpu/model/retry-verification";
 const DEFAULT_MANIFEST_URL: &str = model::DEFAULT_MANIFEST_URL;
 const STATES: [&str; 11] = [
     "checking",
@@ -426,6 +427,16 @@ impl ModelFiles {
         // Boot preparation lifts a quarantine the worker's environment caused,
         // so only a model quarantine keeps the restart (reboot) button off.
         let blocked = quarantine == Some(failure::Cause::Model);
+        let mut rejection = match root
+            .as_deref()
+            .filter(|_| same_model && quarantine != Some(failure::Cause::Environment))
+        {
+            Some(root) => {
+                let boot = fs::read_to_string(&self.telemetry.boot_id).unwrap_or_default();
+                failure::rejection_status(root, boot.trim())
+            }
+            None => serde_json::json!({"blocked": false}),
+        };
         if boolean("UsbGpuStartupFailed") && !active {
             let failure = manifest.as_ref().map_or_else(
                 || Value::Object(Vec::new()),
@@ -487,6 +498,25 @@ impl ModelFiles {
         }
         // Percent of the start in progress; `progress` above is the model download.
         let egpu_progress = recovery.get("progress").clone();
+        let mut compiled = compiled;
+        if blocked && same_model && !active {
+            compiled = false;
+            state = Value::text("error");
+            error_code = Value::text("rejected");
+            detail = rejection["error"].as_str().map_or(Value::Null, Value::text);
+        }
+        let can_request = rejection["can_request"] == true
+            && same_model
+            && !active
+            && !engaged
+            && boolean("IsOffroad")
+            && !boolean("IsOnroad")
+            && !boolean("UsbGpuLoading")
+            && !BUSY.iter().any(|busy| phase.text_eq(busy))
+            && !["waiting", "recovering", "ready"]
+                .iter()
+                .any(|busy| recovery.get("state").text_eq(busy));
+        rejection["can_request"] = can_request.into();
         // A worker that could not start is retried by a reboot even with the model compiled.
         let environment = error_code.text_eq("environment");
         let can_restart = !blocked
@@ -526,6 +556,7 @@ impl ModelFiles {
             ("active", Value::Bool(active)),
             ("egpu_progress", egpu_progress),
             ("recovery", recovery),
+            ("rejection", Value::parse(&rejection.to_string())?),
             ("started_at", status.get("started_at").clone()),
             ("updated_at", status.get("updated_at").clone()),
             ("compiled", Value::Bool(compiled)),
@@ -668,6 +699,60 @@ impl ModelFiles {
         Ok(())
     }
 
+    /// `api_retry_verification`: leave a request for a later boot's installer.
+    /// Nothing is unblocked and no GPU work starts now.
+    pub fn retry_verification(
+        &self,
+        params: &Backend,
+        body: &serde_json::Value,
+    ) -> Result<(StatusCode, Value), Error> {
+        let reject = |code, error: &str| {
+            (
+                code,
+                Value::object([("ok", Value::Bool(false)), ("error", Value::text(error))]),
+            )
+        };
+        if !params.has_params() {
+            return Ok(reject(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "params unavailable",
+            ));
+        }
+        let manifest = self.active_manifest()?;
+        let Some(manifest) = manifest.filter(|manifest| {
+            body.as_object().is_some_and(|body| body.len() == 1)
+                && body["sha256"] == manifest.sha256
+        }) else {
+            return Ok(reject(
+                StatusCode::CONFLICT,
+                "model changed; refresh before requesting verification",
+            ));
+        };
+        if !self
+            .status(params)?
+            .get("rejection")
+            .get("can_request")
+            .truth()
+        {
+            return Ok(reject(
+                StatusCode::CONFLICT,
+                "turn ignition off and wait for offroad; matching blocked-model diagnostics are required",
+            ));
+        }
+        let root = self.paths.cache.join("precompiled").join(&manifest.sha256);
+        let boot = fs::read_to_string(&self.telemetry.boot_id).unwrap_or_default();
+        if let Err(error) = failure::request_retry(&root, boot.trim()) {
+            return Ok(reject(StatusCode::CONFLICT, &error.to_string()));
+        }
+        Ok((
+            StatusCode::OK,
+            Value::object([
+                ("ok", Value::Bool(true)),
+                ("reboot_required", Value::Bool(true)),
+            ]),
+        ))
+    }
+
     pub fn restart(&self, params: &mut Backend) -> Result<(StatusCode, Value), Error> {
         let reject = |code, error| {
             (
@@ -732,6 +817,49 @@ impl ModelFiles {
             ]),
         ))
     }
+}
+
+pub async fn retry(
+    request: Request<crate::http::RequestBody>,
+    app: Arc<Application>,
+    files: Arc<ModelFiles>,
+) -> Response<crate::http::Body> {
+    if request.method() != Method::POST {
+        let mut response = http_response::text(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "405: Method Not Allowed",
+            false,
+        );
+        response
+            .headers_mut()
+            .insert(header::ALLOW, header::HeaderValue::from_static("POST"));
+        return response;
+    }
+    let body = crate::http::read_json(request)
+        .await
+        .ok()
+        .and_then(|value| value.encode().ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let result = tokio::task::spawn_blocking(move || {
+        let params = app
+            .params
+            .lock()
+            .map_err(|_| Error::Source("Params lock poisoned".into()))?;
+        files.retry_verification(&params, &body)
+    })
+    .await;
+    let answer = match result {
+        Ok(Ok((code, payload))) => http_response::json_response(code, payload, false, "").ok(),
+        _ => None,
+    };
+    answer.unwrap_or_else(|| {
+        http_response::text(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "500 Internal Server Error",
+            false,
+        )
+    })
 }
 
 pub async fn handle<T>(

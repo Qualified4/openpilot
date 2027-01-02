@@ -5,7 +5,10 @@ mod terminal;
 #[cfg(test)]
 mod tests;
 pub use cause::{classify, Cause, Evidence};
-pub use retry::{environment_failure, quarantine, reconsider, retry_rejection};
+pub use retry::{
+    consume_retry_request, environment_failure, quarantine, reconsider, rejection_status,
+    request_retry, retry_rejection,
+};
 pub use terminal::{
     artifact_damaged, gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable,
     gpu_usb_link_failure, gpu_worker_busy, native_gpu_timeout, native_usb_transfer_failure,
