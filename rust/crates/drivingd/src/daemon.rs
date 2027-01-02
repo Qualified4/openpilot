@@ -74,10 +74,13 @@ pub fn run(
     // non-CD210 model is a catalog next to CD210's. Any failure to load it
     // keeps driving on CD210, and the screen badge and Carrot Web show it
     // through InternalDrivingModelStatus.
-    let (wanted, mut selection_error) = openpilot_driving_modeld::internal_model::of_this_drive(
-        parameters::integer(&params, "InternalDrivingModel").unwrap_or(0),
-        params.get("InternalDrivingModelStatus")?.as_deref(),
-    );
+    let (wanted, mut selection_error) = read_internal_model_selection(&params, |message| {
+        if let Err(log_error) =
+            logger.emit(log_site!(), Record::text(Level::Error, message.to_owned()))
+        {
+            eprintln!("{message} (logging failed: {log_error})");
+        }
+    });
     let cd210 = &openpilot_driving_modeld::internal_model::CD210;
     let alternative = if wanted == cd210 || selection_error.is_some() {
         None
@@ -570,4 +573,188 @@ pub fn run(
     }
     diagnostics.flush(process::monotonic(), timing_log);
     Ok(())
+}
+
+fn read_internal_model_selection(
+    params: &openpilot_params::Params,
+    mut record_diagnostic: impl FnMut(&str),
+) -> (
+    &'static openpilot_driving_modeld::internal_model::Model,
+    Option<String>,
+) {
+    let choice = parameters::integer(params, "InternalDrivingModel").unwrap_or(0);
+    match params.get("InternalDrivingModelStatus") {
+        Ok(bytes) => {
+            openpilot_driving_modeld::internal_model::of_this_drive(choice, bytes.as_deref())
+        }
+        Err(error) => {
+            let detail = format!("status read: {error}");
+            let message =
+                format!("InternalDrivingModelStatus read failed, using CD210: {error}");
+            record_diagnostic(&message);
+            (
+                &openpilot_driving_modeld::internal_model::CD210,
+                Some(detail),
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_internal_model_selection;
+    use openpilot_cereal::{
+        car_capnp::car_state,
+        custom_capnp::carrot_man,
+        log_capnp::{event, radar_state},
+    };
+    use openpilot_desire::types::{Config, Indicator};
+    use openpilot_driving_modeld::{
+        internal_model::CD210,
+        publication::{Output, Publication, Sources},
+        state::{Settings, State},
+    };
+    use openpilot_modeld::{
+        model_wire::ModelTiming,
+        parse::Normal,
+        prediction::DrivingPrediction,
+    };
+    use openpilot_params::Params;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn zero_prediction() -> DrivingPrediction {
+        DrivingPrediction {
+            plan: [[0.0; 15]; 33],
+            plan_std: [[0.0; 15]; 33],
+            pose: Normal {
+                mean: [0.0; 6],
+                std: [0.0; 6],
+            },
+            wide_euler: Normal {
+                mean: [0.0; 3],
+                std: [0.0; 3],
+            },
+            road_transform: Normal {
+                mean: [0.0; 6],
+                std: [0.0; 6],
+            },
+            lanes: Normal {
+                mean: [0.0; 264],
+                std: [0.0; 264],
+            },
+            edges: Normal {
+                mean: [0.0; 132],
+                std: [0.0; 132],
+            },
+            leads: Normal {
+                mean: [0.0; 72],
+                std: [0.0; 72],
+            },
+            lane_prob: [0.0; 8],
+            lead_prob: [0.0; 3],
+            meta: [0.0; 55],
+            desire_state: [0.0; 8],
+            desire_prediction: [0.0; 32],
+            direct_action: Some([0.0, 0.0]),
+        }
+    }
+
+    fn publish_first_frame() {
+        let mut state = State::new(Settings {
+            custom_lateral_delay: 0.2,
+            lateral_smooth: 0.2,
+            longitudinal_delay: 0.275,
+            v_ego_stopping: 0.5,
+            camera_yaw_trim: 0,
+        });
+        let mut car_msg = capnp::message::Builder::new_default();
+        car_msg.init_root::<car_state::Builder>().set_v_ego(10.0);
+        let mut nav_msg = capnp::message::Builder::new_default();
+        nav_msg.init_root::<carrot_man::Builder>();
+        let mut radar_msg = capnp::message::Builder::new_default();
+        radar_msg.init_root::<radar_state::Builder>();
+        let prediction = zero_prediction();
+        let mut publication = Publication::default();
+        let messages = publication
+            .build(
+                &mut state,
+                Output {
+                    prediction: &prediction,
+                    timing: ModelTiming {
+                        log_mono_time: 1_000_000,
+                        frame_id: 1,
+                        frame_id_extra: 1,
+                        camera_state_frame_id: 1,
+                        frame_drop: 0.0,
+                        timestamp_eof: 1_000_000,
+                        model_execution_time: 0.01,
+                        valid: true,
+                    },
+                    simulation: false,
+                    dropped: 0,
+                    raw_predictions: None,
+                    calibration: None,
+                },
+                Sources {
+                    car: car_msg.get_root_as_reader().unwrap(),
+                    navigation: nav_msg.get_root_as_reader().unwrap(),
+                    radar: radar_msg.get_root_as_reader().unwrap(),
+                    lateral_active: false,
+                    seed_curvature: None,
+                    live_lateral_delay: 0.2,
+                    yellow_solid: [false; 2],
+                    indicator: Indicator::default(),
+                },
+                Config::default,
+            )
+            .unwrap();
+        let ev = messages
+            .model
+            .get_root_as_reader::<event::Reader>()
+            .unwrap();
+        let event::ModelV2(model) = ev.which().unwrap() else {
+            panic!("expected modelV2 first frame");
+        };
+        assert_eq!(model.unwrap().get_frame_id(), 1);
+    }
+
+    #[test]
+    fn status_read_errors_fall_back_to_cd210_and_publish_first_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let params = Params::open(dir.path(), "d").unwrap();
+        let params_dir = dir.path().join("d");
+        std::fs::create_dir_all(&params_dir).unwrap();
+        let status_path = params_dir.join("InternalDrivingModelStatus");
+
+        // 1. Directory at InternalDrivingModelStatus path
+        std::fs::create_dir(&status_path).unwrap();
+        let mut diagnostics = Vec::new();
+        let (wanted, error) = read_internal_model_selection(&params, |msg| {
+            diagnostics.push(msg.to_owned());
+        });
+        assert_eq!(wanted, &CD210);
+        assert!(
+            error.as_deref().is_some_and(|e| e.starts_with("status read:")),
+            "expected status read diagnostic error, got {error:?}"
+        );
+        assert_eq!(diagnostics.len(), 1);
+        publish_first_frame();
+        std::fs::remove_dir(&status_path).unwrap();
+
+        // 2. Unreadable file (permission denied) at InternalDrivingModelStatus path
+        std::fs::write(&status_path, b"{\"selected\":\"cheddar\"}").unwrap();
+        std::fs::set_permissions(&status_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        diagnostics.clear();
+        let (wanted, error) = read_internal_model_selection(&params, |msg| {
+            diagnostics.push(msg.to_owned());
+        });
+        std::fs::set_permissions(&status_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(wanted, &CD210);
+        assert!(
+            error.as_deref().is_some_and(|e| e.starts_with("status read:")),
+            "expected permission denied diagnostic error, got {error:?}"
+        );
+        assert_eq!(diagnostics.len(), 1);
+        publish_first_frame();
+    }
 }

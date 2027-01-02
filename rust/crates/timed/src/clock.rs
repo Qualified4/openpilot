@@ -188,7 +188,7 @@ impl ClockSync {
         }
         let temporary = self.saved.with_extension("tmp");
         std::fs::write(&temporary, format!("{}", wall.trunc()))?;
-        std::fs::rename(temporary, &self.saved)
+        rustix::fs::rename(&temporary, &self.saved).map_err(std::io::Error::from)
     }
 }
 

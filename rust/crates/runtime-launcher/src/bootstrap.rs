@@ -9,7 +9,7 @@ use paths::acquire;
 pub use paths::Paths;
 use services::{background, model_update, recovery};
 
-use crate::{handoff, overlay, package::Manifest, watchdog::Server, Error};
+use crate::{handoff, overlay, package::Manifest, Error};
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -500,6 +500,26 @@ fn ready(
     package_digest: Option<String>,
     spinner: &mut openpilot_runtime_installer::progress::Spinner,
 ) -> Result<(), Error> {
+    ready_with_model_limit(
+        paths,
+        lock,
+        stopped,
+        signals,
+        package_digest,
+        spinner,
+        model::LIMIT,
+    )
+}
+
+fn ready_with_model_limit(
+    paths: &Paths,
+    lock: &File,
+    stopped: &AtomicBool,
+    signals: &mut signal_hook::iterator::Signals,
+    package_digest: Option<String>,
+    spinner: &mut openpilot_runtime_installer::progress::Spinner,
+    model_limit: Duration,
+) -> Result<(), Error> {
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -515,35 +535,13 @@ fn ready(
             "carrot_server.log",
         )?;
     }
-    let mut startup_failed = match model::prepare(paths, stopped, spinner) {
+    let startup_failed = match model::prepare_and_boot_within(paths, stopped, spinner, model_limit) {
         Ok(failed) => failed,
         Err(error) => {
-            eprintln!("Selected eGPU model preparation error: {error}; using the internal model.");
+            eprintln!("Selected eGPU model boot check error: {error}; using the internal model.");
             true
         }
     };
-    if stopped.load(Ordering::Relaxed) {
-        return Ok(());
-    }
-    // The boot smoke can take minutes on the first boot of a new runtime.
-    spinner.update("USB eGPU model\nchecking the eGPU for this boot");
-    let mut model = Command::new(paths.binary("openpilot-usbgpu-model"));
-    model.env_remove("CARROT_BIG_MODEL_STARTUP_FAILED");
-    if startup_failed {
-        model.env("CARROT_BIG_MODEL_STARTUP_FAILED", "1");
-    }
-    model
-        .args(["--boot", "--root"])
-        .arg(&paths.repository)
-        .arg("--devices")
-        .arg(paths.system.join("sys/bus/usb/devices"))
-        .arg("--identity-root")
-        .arg(&paths.system)
-        .current_dir(&paths.repository);
-    let model_status = Server(model.spawn()?).finish(stopped)?;
-    if !stopped.load(Ordering::Relaxed) {
-        startup_failed = model_boot_fallback(model_status, startup_failed)?;
-    }
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -2134,7 +2132,7 @@ mod p0_4_launcher_tests {
     }
 
     #[test]
-    fn egpu_boot_integrity_failure_forces_internal_model_fallback_and_passes_defer_flag() {
+    fn egpu_boot_local_checks_fallback_and_shared_deadline_reach_manager() {
         use std::os::unix::process::ExitStatusExt;
         assert!(!model_boot_fallback(std::process::ExitStatus::from_raw(0), false).unwrap());
         assert!(model_boot_fallback(std::process::ExitStatus::from_raw(0), true).unwrap());
@@ -2142,11 +2140,7 @@ mod p0_4_launcher_tests {
         assert!(model_boot_fallback(std::process::ExitStatus::from_raw(76 << 8), false).unwrap());
         assert!(model_boot_fallback(std::process::ExitStatus::from_raw(1 << 8), false).unwrap());
 
-        // 2026-12-16 13:56: a boot without DNS set the boot-wide failure flag.
-        // Preparation exit 69 (no network) leaves it off; any other failure sets it.
-        for (prepare_rc, boot_rc, expect_fallback) in
-            [(0, 76, "1"), (0, 0, ""), (69, 0, ""), (1, 0, "1")]
-        {
+        let run_case = |helper_script: Option<&str>, hold_lock: bool, limit: Duration| -> (String, Duration) {
             let temp = tempfile::tempdir().unwrap();
             let paths = Paths {
                 repository: temp.path().join("openpilot"),
@@ -2159,16 +2153,14 @@ mod p0_4_launcher_tests {
             fs::create_dir_all(&paths.temporary).unwrap();
             fs::create_dir_all(paths.system.join("sys/bus/usb/devices")).unwrap();
             git(&paths.repository, &["init", "-q"]);
-            let sha = git(&paths.repository, &["commit", "--allow-empty", "-qm", "v1"]);
-            let _ = sha;
+            let _ = git(&paths.repository, &["commit", "--allow-empty", "-qm", "v1"]);
             let events = temp.path().join("events.log");
-            write_script(
-                &paths.repository.join("rust/bin/openpilot-usbgpu-model"),
-                &format!(
-                    "#!/bin/sh\necho \"MODEL:$*\" >> \"{}\"\ncase \"$1\" in\n  --freeze-boot|--present) exit 0 ;;\n  --prepare-for-startup) exit {prepare_rc} ;;\n  --boot) exit {boot_rc} ;;\n  *) exit 0 ;;\nesac\n",
-                    events.display(),
-                ),
-            );
+            if let Some(script) = helper_script {
+                write_script(
+                    &paths.repository.join("rust/bin/openpilot-usbgpu-model"),
+                    &script.replace("EVENTS_LOG", &events.display().to_string()),
+                );
+            }
             let exe = env::current_exe().unwrap();
             write_script(
                 &paths.repository.join("rust/bin/openpilot-manager"),
@@ -2190,7 +2182,6 @@ mod p0_4_launcher_tests {
                     exe.display(),
                 ),
             );
-            // Minimal valid sealed manifest so Manifest::bind_descendant succeeds.
             let head = git(&paths.repository, &["rev-parse", "HEAD"]);
             let manifest = serde_json::json!({
                 "schema": 1,
@@ -2204,7 +2195,19 @@ mod p0_4_launcher_tests {
             )
             .unwrap();
             let digest = "0".repeat(64);
-            let lock = File::create(paths.temporary.join("boot.lock")).unwrap();
+            let boot_lock = File::create(paths.temporary.join("boot.lock")).unwrap();
+            let _update_lock = if hold_lock {
+                let lock = fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(paths.temporary.join("big_model_update.lock"))
+                    .unwrap();
+                lock.try_lock().unwrap();
+                Some(lock)
+            } else {
+                None
+            };
             let stopped = AtomicBool::new(false);
             let mut signals = signal_hook::iterator::Signals::new([
                 signal_hook::consts::SIGTERM,
@@ -2215,31 +2218,60 @@ mod p0_4_launcher_tests {
                 paths.binary("openpilot-spinner"),
                 paths.repository.clone(),
             );
-            ready(
+            let started = Instant::now();
+            ready_with_model_limit(
                 &paths,
-                &lock,
+                &boot_lock,
                 &stopped,
                 &mut signals,
                 Some(digest),
                 &mut spinner,
+                limit,
             )
             .unwrap();
-            let log = fs::read_to_string(&events).unwrap();
+            let elapsed = started.elapsed();
+            (fs::read_to_string(&events).unwrap(), elapsed)
+        };
+
+        // 1. Local boot checks only (never --prepare-for-startup before manager);
+        // integrity failure (76), timeout (75), generic error (1) fall back; 0 succeeds.
+        for (boot_rc, expect_fallback) in [(0, ""), (75, "1"), (76, "1"), (1, "1")] {
+            let script = format!(
+                "#!/bin/sh\necho \"MODEL:$*\" >> \"EVENTS_LOG\"\ncase \"$1\" in\n  --freeze-boot|--present) exit 0 ;;\n  --boot) exit {boot_rc} ;;\n  *) exit 0 ;;\nesac\n"
+            );
+            let (log, _) = run_case(Some(&script), false, Duration::from_secs(5));
             assert!(
-                log.contains("--prepare-for-startup") && log.contains("--defer-companion-verify"),
-                "launcher must pass --defer-companion-verify to --prepare-for-startup: {log}"
+                !log.contains("--prepare-for-startup"),
+                "boot must defer downloads to background instead of running --prepare-for-startup: {log}"
             );
             assert!(
                 log.contains(&format!("MANAGER:STARTUP_FAILED={expect_fallback}\n")),
-                "prepare_rc={prepare_rc} boot_rc={boot_rc} expected STARTUP_FAILED={expect_fallback:?}, got:\n{log}"
-            );
-            assert!(
-                log.lines()
-                    .filter(|line| line.contains("--prepare-for-startup"))
-                    .all(|line| !line.contains("--retry-network")),
-                "boot-time preparation must not wait on the network: {log}"
+                "boot_rc={boot_rc} expected STARTUP_FAILED={expect_fallback:?}, got:\n{log}"
             );
         }
+
+        // 2. Lock contention falls back to internal model within the shared deadline and enters manager.
+        let (log, elapsed) = run_case(
+            Some("#!/bin/sh\necho \"MODEL:$*\" >> \"EVENTS_LOG\"\nexit 0\n"),
+            true,
+            Duration::from_millis(300),
+        );
+        assert!(elapsed < Duration::from_secs(2), "lock contention exceeded budget: {elapsed:?}");
+        assert!(log.contains("MANAGER:STARTUP_FAILED=1\n"), "missing manager entry: {log}");
+        assert!(!log.contains("MODEL:--boot"), "budget exhaustion on lock must skip --boot: {log}");
+
+        // 3. Slow --boot is terminated within the shared deadline and enters manager on internal model.
+        let (log, elapsed) = run_case(
+            Some("#!/bin/sh\necho \"MODEL:$*\" >> \"EVENTS_LOG\"\nif [ \"$1\" = \"--boot\" ]; then sleep 10; fi\nexit 0\n"),
+            false,
+            Duration::from_millis(350),
+        );
+        assert!(elapsed < Duration::from_secs(2), "slow --boot exceeded budget: {elapsed:?}");
+        assert!(log.contains("MANAGER:STARTUP_FAILED=1\n"), "missing manager entry: {log}");
+
+        // 4. Missing openpilot-usbgpu-model helper binary falls back instead of aborting boot.
+        let (log, _) = run_case(None, false, Duration::from_secs(2));
+        assert!(log.contains("MANAGER:STARTUP_FAILED=1\n"), "missing helper must enter manager: {log}");
     }
 
     #[test]
@@ -2504,7 +2536,7 @@ mod p0_4_launcher_tests {
             );
         }
 
-        // 7. Stale status.json with state=ready from previous boot + prepare failure:
+        // 7. Stale status.json with state=ready from previous boot + local boot check failure:
         // must never emit ready to spinner, and must pass FAILED=1 to manager.
         {
             let (_tmp, paths, events, pid) = setup(None, 0);
@@ -2518,7 +2550,7 @@ mod p0_4_launcher_tests {
             .unwrap();
             write_script(
                 &paths.repository.join("rust/bin/openpilot-usbgpu-model"),
-                "#!/bin/sh\ncase \"$1\" in\n  --freeze-boot|--present) exit 0 ;;\n  --prepare-for-startup) sleep 0.4; exit 1 ;;\n  --boot) exit 0 ;;\n  *) exit 0 ;;\nesac\n",
+                "#!/bin/sh\ncase \"$1\" in\n  --freeze-boot|--present) exit 0 ;;\n  --boot) sleep 0.1; exit 1 ;;\n  *) exit 0 ;;\nesac\n",
             );
             let script = format!(
                 "#!/bin/sh\necho $$ > \"{}\"\nwhile IFS= read -r line; do\n  echo \"SPINNER:$line\" >> \"{}\"\ndone\n",

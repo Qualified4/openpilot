@@ -59,9 +59,76 @@ impl Drop for Owner {
 
 pub(crate) struct Server(pub(crate) Child);
 
+pub(crate) enum WaitOutcome {
+    Exited(ExitStatus),
+    TimedOut,
+    Stopped,
+}
+
 impl Server {
     pub(crate) fn finish(&mut self, stopped: &AtomicBool) -> Result<ExitStatus, Error> {
         self.finish_when(|| stopped.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn finish_until(
+        &mut self,
+        stopped: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<WaitOutcome, Error> {
+        let now = Instant::now();
+        let remaining = deadline.saturating_duration_since(now);
+        let grace = Duration::from_secs(2).min(remaining / 4);
+        let soft_deadline = deadline.checked_sub(grace).unwrap_or(now);
+
+        let mut timed_out = false;
+        loop {
+            if let Some(status) = self.0.try_wait()? {
+                return Ok(WaitOutcome::Exited(status));
+            }
+            if stopped.load(Ordering::Relaxed) {
+                break;
+            }
+            if Instant::now() >= soft_deadline {
+                timed_out = true;
+                break;
+            }
+            thread::sleep(
+                soft_deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(25)),
+            );
+        }
+        if let Some(pid) = i32::try_from(self.0.id()).ok().and_then(Pid::from_raw) {
+            let _ = kill_process(pid, Signal::TERM);
+        }
+        let kill_at = if timed_out {
+            deadline
+        } else {
+            (Instant::now() + Duration::from_secs(2)).min(deadline)
+        };
+        while Instant::now() < kill_at {
+            if let Some(status) = self.0.try_wait()? {
+                return Ok(if timed_out {
+                    WaitOutcome::TimedOut
+                } else if stopped.load(Ordering::Relaxed) {
+                    WaitOutcome::Stopped
+                } else {
+                    WaitOutcome::Exited(status)
+                });
+            }
+            thread::sleep(
+                kill_at
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(25)),
+            );
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait()?;
+        Ok(if timed_out {
+            WaitOutcome::TimedOut
+        } else {
+            WaitOutcome::Stopped
+        })
     }
 
     pub(crate) fn finish_when(

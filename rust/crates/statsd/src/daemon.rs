@@ -12,7 +12,6 @@ use openpilot_messaging::{runtime::SubMaster, state::Options};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -235,10 +234,18 @@ impl Storage {
             .iter()
             .filter(|entry| entry.file_name().to_str().is_some_and(completed))
             .filter_map(|entry| {
-                // Neither call follows a link.
-                let metadata = entry.metadata().ok()?;
-                (metadata.is_file() && metadata.nlink() == 1)
-                    .then(|| ((metadata.mtime(), metadata.mtime_nsec()), entry.path()))
+                // Direct statat avoids following symlinks and avoids glibc 2.33 fstatat64.
+                let path = entry.path();
+                let stat = rustix::fs::statat(
+                    rustix::fs::CWD,
+                    &path,
+                    rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+                )
+                .ok()?;
+                let is_file =
+                    rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile;
+                (is_file && stat.st_nlink == 1)
+                    .then_some(((stat.st_mtime, stat.st_mtime_nsec), path))
             })
             .collect();
         candidates.sort();

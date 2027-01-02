@@ -213,26 +213,57 @@ impl LateralPlanner {
             &self.mpc.x.map(|row| row[3]),
         )?;
         let nan = self.mpc.x.iter().any(|row| row[3].is_nan());
-        self.mpc_ok =
-            !nan && self.mpc.status == 0 && self.mpc.cost.is_finite() && self.mpc.cost <= 1e6;
-        let now = clock();
-        let mut warning = false;
-        if nan || self.mpc.status != 0 {
-            self.initial = [0.; 4];
-            self.mpc.reset(self.initial)?;
-            self.initial[3] = input.curvature * self.ego_speed;
-            if now > self.last_warning + 5. {
-                self.last_warning = now;
-                warning = true;
-            }
-        }
-        self.invalid_count = record_invalid_count(
-            self.invalid_count,
-            nan || self.mpc.status != 0 || !self.mpc.cost.is_finite(),
-            self.mpc.cost,
-        );
-        Ok(warning)
+        let status = self.mpc.status;
+        let cost = self.mpc.cost;
+        finalize_lateral_solve(
+            SolveState {
+                initial: &mut self.initial,
+                invalid_count: &mut self.invalid_count,
+                mpc_ok: &mut self.mpc_ok,
+                last_warning: &mut self.last_warning,
+            },
+            self.ego_speed,
+            input.curvature,
+            clock(),
+            nan,
+            status,
+            cost,
+            |initial| self.mpc.reset(initial),
+        )
     }
+}
+
+struct SolveState<'a> {
+    initial: &'a mut [f64; 4],
+    invalid_count: &'a mut u64,
+    mpc_ok: &'a mut bool,
+    last_warning: &'a mut f64,
+}
+
+fn finalize_lateral_solve(
+    state: SolveState<'_>,
+    ego_speed: f64,
+    curvature: f64,
+    now: f64,
+    nan: bool,
+    status: i32,
+    cost: f64,
+    reset: impl FnOnce([f64; 4]) -> Result<(), Error>,
+) -> Result<bool, Error> {
+    let failed = nan || status != 0 || !cost.is_finite();
+    *state.mpc_ok = !failed && cost <= 1e6;
+    let mut warning = false;
+    if nan || status != 0 {
+        *state.initial = [0.; 4];
+        reset(*state.initial)?;
+        state.initial[3] = curvature * ego_speed;
+        if now > *state.last_warning + 5. {
+            *state.last_warning = now;
+            warning = true;
+        }
+    }
+    *state.invalid_count = record_invalid_count(*state.invalid_count, failed, cost);
+    Ok(warning)
 }
 
 /// A plan that has only cost too much is still used once.
@@ -251,7 +282,9 @@ fn record_invalid_count(invalid_count: u64, failed: bool, cost: f64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{record_invalid_count, MAX_INVALID};
+    use super::{finalize_lateral_solve, record_invalid_count, SolveState, MAX_INVALID};
+    use capnp::{message::Builder, serialize};
+    use openpilot_cereal::log_capnp::event;
 
     #[test]
     fn a_failed_solve_is_invalid_at_once_and_a_costly_one_on_the_second() {
@@ -281,5 +314,116 @@ mod tests {
         assert_eq!(count, MAX_INVALID);
         count = record_invalid_count(count, !f64::NAN.is_finite(), f64::NAN);
         assert_eq!(count, 2 * MAX_INVALID);
+    }
+
+    #[test]
+    fn finite_status_4_after_reset_publishes_invalid_first_frame_and_preserves_cost_threshold() {
+        let mut initial = [1.0, 2.0, 0.3, 0.4];
+        let mut invalid_count = 0;
+        let mut mpc_ok = true;
+        let mut last_warning = 0.0;
+        let mut x: [[f64; 4]; 33] = [[0.25; 4]; 33];
+        let mut u: [[f64; 1]; 32] = [[0.1; 1]; 32];
+        let mut status = 4;
+        let mut cost = 0.0;
+        let mut reset_called = false;
+
+        let nan = x.iter().any(|row| row[3].is_nan());
+        assert!(!nan);
+        let warning = finalize_lateral_solve(
+            SolveState {
+                initial: &mut initial,
+                invalid_count: &mut invalid_count,
+                mpc_ok: &mut mpc_ok,
+                last_warning: &mut last_warning,
+            },
+            15.0,
+            0.01,
+            10.0,
+            nan,
+            status,
+            cost,
+            |_| {
+                // Mirror LateralMpc::reset clearing x/u/status/cost to zero.
+                reset_called = true;
+                x = [[0.; 4]; 33];
+                u = [[0.; 1]; 32];
+                status = 0;
+                cost = 0.;
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert!(warning);
+        assert!(reset_called);
+        assert_eq!(status, 0);
+        assert_eq!(cost, 0.0);
+        assert_eq!(x, [[0.; 4]; 33]);
+        assert_eq!(u, [[0.; 1]; 32]);
+        assert!(!mpc_ok);
+        assert_eq!(invalid_count, MAX_INVALID);
+
+        // Verify the published lateralPlan.mpcSolutionValid matches invalid_count < MAX_INVALID.
+        let solution_valid = invalid_count < MAX_INVALID;
+        assert!(!solution_valid);
+        let mut message = Builder::new_default();
+        let mut ev = message.init_root::<event::Builder<'_>>();
+        ev.reborrow().init_lateral_plan().set_mpc_solution_valid(solution_valid);
+        let words = serialize::write_message_to_words(&message);
+        let reader = serialize::read_message_from_flat_slice(
+            &mut &words[..],
+            capnp::message::ReaderOptions::default(),
+        )
+        .unwrap();
+        let event::LateralPlan(plan) = reader
+            .get_root::<event::Reader<'_>>()
+            .unwrap()
+            .which()
+            .unwrap()
+        else {
+            panic!("expected lateralPlan");
+        };
+        assert!(!plan.unwrap().get_mpc_solution_valid());
+
+        // Recover with a healthy solve, then verify finite high cost still allows 1 frame and invalidates on the 2nd.
+        finalize_lateral_solve(
+            SolveState {
+                initial: &mut initial,
+                invalid_count: &mut invalid_count,
+                mpc_ok: &mut mpc_ok,
+                last_warning: &mut last_warning,
+            },
+            15.0,
+            0.0,
+            20.0,
+            false,
+            0,
+            100.0,
+            |_| panic!("healthy solve must not reset"),
+        )
+        .unwrap();
+        assert_eq!(invalid_count, 0);
+        assert!(invalid_count < MAX_INVALID);
+
+        for (step, expect_valid) in [(1, true), (2, false)] {
+            finalize_lateral_solve(
+                SolveState {
+                    initial: &mut initial,
+                    invalid_count: &mut invalid_count,
+                    mpc_ok: &mut mpc_ok,
+                    last_warning: &mut last_warning,
+                },
+                15.0,
+                0.0,
+                20.0 + f64::from(step),
+                false,
+                0,
+                1e6 + 1.0,
+                |_| panic!("finite high-cost solve must not reset"),
+            )
+            .unwrap();
+            assert_eq!(invalid_count < MAX_INVALID, expect_valid);
+        }
     }
 }

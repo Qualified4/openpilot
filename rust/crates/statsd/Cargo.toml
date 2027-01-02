@@ -21,7 +21,7 @@ openpilot-params = { path = "../params" }
 openpilot-params-typed = { path = "../params-typed" }
 openpilot-runtime-core = { path = "../runtime-core" }
 openpilot-runtime-version = { path = "../runtime-version" }
-rustix = { version = "1", features = ["time"] }
+rustix = { version = "1", features = ["time", "fs"] }
 signal-hook = "0.3"
 tempfile = "3"
 thiserror = "2"

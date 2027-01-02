@@ -21,7 +21,7 @@ openpilot-messaging = { path = "../messaging" }
 openpilot-logging = { path = "../logging" }
 capnp = "=0.27.2"
 chrono = "=0.4.45"
-rustix = { version = "1", features = ["time"] }
+rustix = { version = "1", features = ["time", "fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
