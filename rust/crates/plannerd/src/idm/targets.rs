@@ -5,6 +5,7 @@ use super::{
     solve::{State, Wanted, NODES, STEP},
     spacing, Source, Tuning,
 };
+use openpilot_control_policy::math::smoothstep;
 use serde::{Deserialize, Serialize};
 
 /// A leader and the gap wanted behind it, or a line to stop at.
@@ -12,6 +13,8 @@ use serde::{Deserialize, Serialize};
 pub(super) struct Goal {
     pub source: Source,
     law: Law,
+    /// Confirmed acceleration away from this car, m/s2.
+    pull: f64,
     /// Position the car may reach and the goal's speed, per node.
     nodes: [[f64; 2]; NODES],
     /// Metres left to that position now.
@@ -48,13 +51,34 @@ impl Goal {
         tuning: Tuning,
     ) -> Self {
         let mut nodes = lead.path(DEAD_TIME);
-        for (node, more) in nodes.iter_mut().zip(credit) {
-            node[0] += more - gap.behind(node[1]);
+        // A lead pulling away has already gained speed by the time drive arrives.
+        // Carry only confirmed acceleration briefly, then coast. Drop the gain
+        // immediately if the latest sample no longer supports it.
+        let accel = lead.accel.min(lead.raw[2]).clamp(0., 2.);
+        let wanted_gap = gap.behind(lead.speed);
+        // Once rolling, ignore small fluctuations in relative speed. Far beyond
+        // the following gap, keep the existing gentle recovery instead.
+        let opening = lead.speed - start[1];
+        // Below the requested gap, require stronger acceleration before
+        // following a rolling lead. At launch the stop gate confirms movement.
+        let rolling = smoothstep((start[1] - 2.) / 4.);
+        let short = smoothstep((wanted_gap + 1. - lead.gap) / 1.5);
+        let threshold = 0.3 + 0.9 * rolling * short;
+        let pull = accel
+            * smoothstep((accel - threshold) / 0.6)
+            * smoothstep((opening - 0.5 * rolling) / 0.6)
+            * smoothstep((2. * wanted_gap - lead.gap) / (0.5 * wanted_gap.max(1.)));
+        for (i, (node, more)) in nodes.iter_mut().zip(credit).enumerate() {
+            let t = DEAD_TIME + time(i);
+            let duration = t.min(1.2);
+            let gain = pull * duration;
+            node[1] += gain;
+            node[0] += gain * (t - 0.5 * duration) + more - gap.behind(node[1]);
         }
         let [seen, speed] = lead.at(DEAD_TIME);
-        let wanted_gap = gap.behind(lead.speed);
         Self {
             source,
+            pull,
             law: Law::new(
                 tuning,
                 seen - start[0] - gap.behind(speed),
@@ -70,6 +94,7 @@ impl Goal {
     pub fn line(distance: f64, start: State, tuning: Tuning) -> Self {
         Self {
             source: Source::StopLine,
+            pull: 0.,
             law: Law::new(tuning, distance - start[0], start[1], 0.),
             nodes: [[distance, 0.]; NODES],
             room: distance,
@@ -201,7 +226,11 @@ impl Goals<'_> {
         let now = self.start_speed;
         let gain = |accel: f64| now + self.cap.accel_max.clamp(0., accel) * time(node);
         let reach = best.1.map_or(gain(f64::INFINITY), |goal| {
-            let start = self.tuning.start_accel * (1. - now / 8.).max(0.);
+            // Keep up with a departing lead. Fade the extra allowance to 35%
+            // at road speed so repeated accelerations do not shake the car.
+            let launch = self.tuning.start_accel * (1. - now / 8.);
+            let share = 1. - 0.65 * smoothstep((now - 7.) / 2.);
+            let start = launch.max(share * goal.pull);
             let match_lead = gain(self.tuning.match_accel + start).min(goal.nodes[node][1]);
             gain(self.tuning.close_accel + start).max(match_lead)
         });

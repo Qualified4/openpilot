@@ -18,7 +18,7 @@ pub use targets::{SpeedAhead, SpeedCap};
 use crate::lead::Lead;
 use estimate::{Change, Response, Tracker};
 use openpilot_control_policy::math::smoothstep;
-use output::{Shaper, Stop, FINAL_BRAKE};
+use output::{Motion, Shaper, Stop, FINAL_BRAKE};
 use solve::Path;
 use targets::{Gap, Goal, Goals};
 
@@ -449,7 +449,14 @@ impl Engine {
                 && status == Status::Ok
                 && !self.stop.active
                 && speed > Self::ROLLS;
-            self.shaper.step(target, safe, follows, calm, dt)
+            let motion = if calm {
+                Motion::Calm
+            } else if speed < Stop::HANDOVER && follows && !self.stop.active {
+                Motion::Launch
+            } else {
+                Motion::Normal
+            };
+            self.shaper.step(target, safe, follows, motion, dt)
         };
         self.hold_time = if hold == Hold::None {
             0.

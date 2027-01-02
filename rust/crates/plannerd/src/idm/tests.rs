@@ -672,3 +672,72 @@ fn the_engine_brakes_at_once_when_it_must() {
     let (need, rate) = steepest(35., 10.);
     assert!(need > 1. && rate > 1., "{need} {rate}");
 }
+
+#[test]
+fn an_opening_gap_does_not_lose_drive_as_launch_speed_rises() {
+    for kph in [15., 25., 40., 60.] {
+        let speed = kph * KPH;
+        let rows = drive(
+            &Scene {
+                level: 0,
+                response: USUAL,
+                gap: spacing::gap(0, speed),
+                speed,
+                cruise: 100. * KPH,
+                seconds: 14.,
+            },
+            |t| speed + (1.8 * (t - 2.)).clamp(0., 7.2),
+        );
+        let at = |seconds: f64| rows[(seconds / DT) as usize];
+        let peak = rows.iter().map(|r| r.gap).fold(0., f64::max);
+        println!(
+            "{kph} km/h: {:.2} at 4 s, {:.2} at 5 s, peak gap {peak:.2} m",
+            at(4.).plan.request,
+            at(5.).plan.request
+        );
+        assert!(at(5.).plan.request > 1., "{kph}: {:?}", at(5.));
+        assert!(rows.iter().all(|r| r.plan.request <= 1.5 && !r.plan.stop));
+    }
+}
+
+#[test]
+fn a_lead_that_changes_its_mind_on_launch_still_has_room_to_stop() {
+    for response in [FAST, USUAL, SLOW] {
+        for pull_time in [0.5, 1., 2., 3.] {
+            let rows = drive(
+                &Scene {
+                    level: 0,
+                    response,
+                    gap: 3.1,
+                    speed: 0.,
+                    cruise: 60. * KPH,
+                    seconds: 15.,
+                },
+                |t| {
+                    let elapsed = (t - 2.).max(0.);
+                    (2. * elapsed.min(pull_time) - 4. * (elapsed - pull_time).max(0.)).max(0.)
+                },
+            );
+            assert!(
+                least_gap(&rows) > 1.,
+                "{response} {pull_time}: {}",
+                least_gap(&rows)
+            );
+            let last = rows.last().unwrap();
+            assert!(last.plan.stop && last.speed == 0., "{last:?}");
+        }
+    }
+}
+
+#[test]
+fn a_launch_picks_up_drive_without_weakening_a_rolling_sign_change() {
+    let mut shaper = Shaper::default();
+    shaper.restart(0.);
+    let first = shaper.step(1., 0., true, Motion::Launch, DT);
+    let next = shaper.step(1., 0., true, Motion::Launch, DT);
+    assert!(first <= 2.5 * DT && next > 0.2);
+    assert_eq!(shaper.step(1., -3., true, Motion::Launch, DT), -3.);
+    shaper.restart(0.);
+    let calm = shaper.step(1., 0., true, Motion::Calm, DT);
+    assert!((calm - 0.55 * DT).abs() < 1e-9);
+}

@@ -7,12 +7,21 @@ pub const FINAL_BRAKE: f64 = -0.30;
 /// and picking up drive are gentler, or every flicker of the lead's speed is felt.
 const HARDER: f64 = 5.;
 const SOFTER: f64 = 0.9;
+/// Drive pickup after the stop has been released behind a moving lead, m/s3.
+const LAUNCH: f64 = 2.5;
 /// Letting go of the brake without a lead to follow, or of one that no lead was the reason for, m/s3.
 const FREE: f64 = 4.;
 /// Fastest change of the plan's request, m/s3, within this much of zero, m/s2. The gearbox shifts there,
 /// and the logs show the least shake for 0.3 to 0.6 m/s3.
 const NEAR_ZERO: f64 = 0.55;
 const BAND: f64 = 0.35;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Motion {
+    Normal,
+    Calm,
+    Launch,
+}
 
 #[derive(Debug, Default)]
 pub(super) struct Shaper {
@@ -64,18 +73,32 @@ impl Shaper {
     /// The lower of the comfort plan and the safety boundary. The plan moves within the jerk limits.
     /// The boundary passes as it is: card limits the value that it sends to 5 m/s3 in any case, and
     /// the same limit here once more would cost the metre that a hard stop is short of.
-    /// `calm`: the car rolls and needs no hard braking, so the request may take its time around zero.
-    pub fn step(&mut self, target: f64, boundary: f64, follows: bool, calm: bool, dt: f64) -> f64 {
+    /// `Motion::Calm`: the car rolls and needs no hard braking, so the request may take its time around zero.
+    pub fn step(
+        &mut self,
+        target: f64,
+        boundary: f64,
+        follows: bool,
+        motion: Motion,
+        dt: f64,
+    ) -> f64 {
         self.inherited &= self.request < 0. && target > self.request + SOFTER * dt;
-        let mut most = self.request + SOFTER * dt;
-        if calm && self.request.abs() < BAND {
+        // At a confirmed launch the brake has already been handed back and the
+        // request starts at zero. Leave rolling sign changes and brake release alone.
+        let rise = if motion == Motion::Launch && self.request >= 0. {
+            LAUNCH
+        } else {
+            SOFTER
+        };
+        let mut most = self.request + rise * dt;
+        if motion == Motion::Calm && self.request.abs() < BAND {
             most = self.request + NEAR_ZERO * dt;
         }
         if self.request < 0. && (self.inherited || !follows) {
             most = most.max((self.request + FREE * dt).min(0.));
         }
         let mut least = self.request - HARDER * dt;
-        if calm && self.request > -BAND {
+        if motion == Motion::Calm && self.request > -BAND {
             least = least.max(self.request.min(BAND) - NEAR_ZERO * dt);
         }
         let mut next = target.clamp(least, most);
@@ -142,7 +165,7 @@ mod tests {
             let mut s = Shaper::default();
             s.restart(from);
             (0..3)
-                .map(|_| s.step(target, 0., true, false, 0.05))
+                .map(|_| s.step(target, 0., true, Motion::Normal, 0.05))
                 .collect::<Vec<_>>()
         };
         assert_eq!(steps(0.1, -0.2)[1..], [-0.2; 2]);
@@ -160,7 +183,7 @@ mod tests {
             let mut last = from;
             (0..60)
                 .map(|_| {
-                    let next = s.step(target, 0., true, true, 0.05);
+                    let next = s.step(target, 0., true, Motion::Calm, 0.05);
                     let step = next - std::mem::replace(&mut last, next);
                     (next, step.abs() / 0.05)
                 })
@@ -182,30 +205,39 @@ mod tests {
 
     #[test]
     fn needed_braking_does_not_wait_around_zero() {
-        let first = |calm, boundary| {
+        let first = |motion, boundary| {
             let mut s = Shaper::default();
             s.restart(0.1);
-            s.step(-3., boundary, true, calm, 0.05)
+            s.step(-3., boundary, true, motion, 0.05)
         };
-        assert!((first(false, 0.) - (0.1 - HARDER * 0.05)).abs() < 1e-12);
-        assert_eq!(first(true, -3.), -3., "the boundary passes even so");
+        assert!((first(Motion::Normal, 0.) - (0.1 - HARDER * 0.05)).abs() < 1e-12);
+        assert_eq!(first(Motion::Calm, -3.), -3., "the boundary passes even so");
     }
 
     #[test]
     fn one_frame_of_the_plan_never_changes_more_than_the_jerk_limits() {
         let mut s = Shaper::default();
-        assert_eq!(s.step(-4., 0., true, false, 0.05), -0.25);
+        assert_eq!(s.step(-4., 0., true, Motion::Normal, 0.05), -0.25);
         // A brake of the plan's own behind a lead, the same without a lead, and one taken over.
-        s.step(-4., 0., true, false, 0.05);
-        assert_eq!(s.step(1., 0., true, false, 0.05), -0.5 + SOFTER * 0.05);
+        s.step(-4., 0., true, Motion::Normal, 0.05);
+        assert_eq!(
+            s.step(1., 0., true, Motion::Normal, 0.05),
+            -0.5 + SOFTER * 0.05
+        );
         s.restart(-4.);
-        s.step(-4., 0., true, false, 0.05);
-        assert_eq!(s.step(1., 0., false, false, 0.05), -4. + FREE * 0.05);
+        s.step(-4., 0., true, Motion::Normal, 0.05);
+        assert_eq!(
+            s.step(1., 0., false, Motion::Normal, 0.05),
+            -4. + FREE * 0.05
+        );
         s.restart(-4.);
-        assert_eq!(s.step(1., 0., true, false, 0.05), -4. + FREE * 0.05);
+        assert_eq!(
+            s.step(1., 0., true, Motion::Normal, 0.05),
+            -4. + FREE * 0.05
+        );
         s.restart(0.);
         assert_eq!(
-            s.step(-1., -3., true, false, 0.05),
+            s.step(-1., -3., true, Motion::Normal, 0.05),
             -3.,
             "the boundary must not wait"
         );
@@ -260,13 +292,13 @@ mod tests {
             for _ in 0..frames {
                 s.settle(-3.);
                 assert_eq!(
-                    s.step(0., -3., true, false, 0.05),
+                    s.step(0., -3., true, Motion::Normal, 0.05),
                     -3.,
                     "the boundary acts at once"
                 );
             }
             s.settle(0.);
-            s.step(0., 0., true, false, 0.05)
+            s.step(0., 0., true, Motion::Normal, 0.05)
         };
         assert_eq!([after(1), after(2)], [0., 0.]);
         // Real braking is let go of gently as before.
@@ -274,7 +306,7 @@ mod tests {
         // A boundary that only weakens keeps its hold.
         let mut s = Shaper::default();
         s.restart(0.);
-        s.step(0., -3., true, false, 0.05);
+        s.step(0., -3., true, Motion::Normal, 0.05);
         s.settle(-1.);
         assert_eq!(s.request, -3.);
     }
