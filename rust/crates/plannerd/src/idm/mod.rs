@@ -17,8 +17,8 @@ pub use targets::{SpeedAhead, SpeedCap};
 
 use crate::lead::Lead;
 use estimate::{Change, Response, Tracker};
-use openpilot_control_policy::math::smoothstep;
-use output::{Motion, Shaper, Stop, ESTABLISHED_BRAKE, FINAL_BRAKE};
+use openpilot_control_policy::{math::smoothstep, stopping::FINAL_BRAKE};
+use output::{Motion, Shaper, Stop, ESTABLISHED_BRAKE};
 use solve::Path;
 use targets::{Gap, Goal, Goals};
 
@@ -346,7 +346,7 @@ impl Engine {
             let Some(lead) = lead else { continue };
             let first = index == 0;
             goals.push(Goal::lead(
-                if first { Source::Lead0 } else { Source::Lead1 },
+                index,
                 lead,
                 self.trackers[index].trend,
                 Gap {
@@ -424,28 +424,24 @@ impl Engine {
         } else if let Some(goal) = binding {
             // The same lead is still slowing and the gap is closing. Leave
             // speed caps, distant leads and the last metres to the normal plan.
-            let tracker = match goal.source {
-                Source::Lead0 => Some(&self.trackers[0]),
-                Source::Lead1 => Some(&self.trackers[1]),
-                _ => None,
-            };
+            let tracker = goal.tracker.map(|i| &self.trackers[i]);
             if let Some(lead) = tracker.filter(|t| t.trend < -0.7).and_then(|t| t.target) {
                 if goal.room < 0.6
                     && lead.accel < -0.2
                     && lead.speed > Self::ROLLS
                     && lead.speed < speed
                 {
-                    target = self.shaper.following_brake(target, lead.speed, Self::ROLLS);
+                    target = self.shaper.following_brake(target, lead.speed);
                 }
             }
         }
         let follows = [binding, end]
             .into_iter()
             .flatten()
-            .any(|goal| matches!(goal.source, Source::Lead0 | Source::Lead1));
+            .any(|goal| goal.tracker.is_some());
         let at_line = |goal: Source| goal == Source::StopLine;
         if self.last.is_some_and(|plan| at_line(plan.goal))
-            && !binding.is_some_and(|goal| at_line(goal.source))
+            && !binding.is_some_and(|goal| at_line(goal.source()))
         {
             self.shaper.disown();
         }
@@ -488,12 +484,12 @@ impl Engine {
             jerk: self.shaper.jerk,
             speed: (speed + self.response.accel() * dt).max(0.),
             stop: self.stop.active,
-            goal: binding.map_or(Source::Cruise, |goal| goal.source),
+            goal: binding.map_or(Source::Cruise, |goal| goal.source()),
             warning: self.warned > 2 || (fading && !input.driver),
             log: Log {
                 source: match binding {
                     _ if safe < 0. && safe < planned => Source::Safety,
-                    Some(goal) => goal.source,
+                    Some(goal) => goal.source(),
                     None => Source::Cruise,
                 },
                 gap_goal: goals.list.first().map_or(0., |goal| goal.wanted_gap),

@@ -31,7 +31,7 @@ impl Target {
     /// Gap and speed at the end of each of `N` steps of `step` seconds, after `delay`. Braking fades
     /// out within about 1 s and is never taken to get harder. Speeding up is not counted on at all:
     /// a lead that gives it up again would leave the car too fast behind it.
-    fn walk<const N: usize>(&self, delay: f64, step: f64) -> [[f64; 2]; N] {
+    fn walk<const N: usize>(&self, delay: f64, step: f64) -> ([f64; 2], [[f64; 2]; N]) {
         const FINE: f64 = 0.05;
         let accel = self.accel.min(0.);
         let (mut gap, mut speed, mut now) = (self.gap, self.speed.max(0.), 0.);
@@ -46,17 +46,25 @@ impl Target {
             }
             [gap, speed]
         };
-        until(delay);
-        std::array::from_fn(|i| until(delay + (i + 1) as f64 * step))
+        let start = until(delay);
+        (
+            start,
+            std::array::from_fn(|i| until(delay + (i + 1) as f64 * step)),
+        )
     }
 
     /// Gap and speed `time` seconds from now.
     pub fn at(&self, time: f64) -> [f64; 2] {
-        self.walk::<1>(0., time)[0]
+        self.walk::<0>(time, 0.).0
     }
 
     /// `at` for every node of the plan, which starts `delay` seconds from now.
     pub fn path(&self, delay: f64) -> [[f64; 2]; NODES] {
+        self.path_with_start(delay).1
+    }
+
+    /// State at the end of the delay and the subsequent nodes, integrated once.
+    pub(super) fn path_with_start(&self, delay: f64) -> ([f64; 2], [[f64; 2]; NODES]) {
         self.walk(delay, STEP)
     }
 }
@@ -347,7 +355,9 @@ mod tests {
         assert!((t.at(5.)[1] - (20. - 3. * 1.2533)).abs() < 0.01);
         let starts = Target { accel: 1., ..t };
         assert_eq!(starts.at(5.)[1], 20.);
-        for (node, seen) in t.path(DEAD_TIME).into_iter().enumerate() {
+        let (first, path) = t.path_with_start(DEAD_TIME);
+        assert_eq!(first, t.at(DEAD_TIME));
+        for (node, seen) in path.into_iter().enumerate() {
             let want = t.at(DEAD_TIME + (node + 1) as f64 * STEP);
             assert!((seen[0] - want[0]).abs() < 0.02 && (seen[1] - want[1]).abs() < 0.01);
         }

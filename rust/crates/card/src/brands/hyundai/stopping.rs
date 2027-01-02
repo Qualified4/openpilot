@@ -10,9 +10,7 @@ pub const APPROACH_STALL_TIMEOUT: f64 = 1.5;
 pub const APPROACH_MAX_LOW_SPEED_TIME: f64 = 4.0;
 pub const APPROACH_PROGRESS_DELTA: f64 = 0.03;
 pub const MOVING_SPEED: f64 = 0.10;
-/// The brake is held at least this hard until the car stands. plannerd ends its stops with the same
-/// value. The car makes up for a hill by itself: a share for it here made uphill stops nod.
-pub(super) const APPROACH_ACCEL: f64 = -0.30;
+pub(super) use openpilot_control_policy::stopping::FINAL_BRAKE as APPROACH_ACCEL;
 pub const STOP_LOWER_BAND: f64 = 0.20;
 pub const PRECHARGE_CLOSE_LEAD_DIST: f64 = 2.80;
 

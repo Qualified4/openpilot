@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// A leader and the gap wanted behind it, or a line to stop at.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Goal {
-    pub source: Source,
+    pub tracker: Option<usize>,
     law: Law,
     /// Additional acceleration allowed to follow this lead, m/s2.
     allowance: f64,
@@ -38,7 +38,7 @@ impl Gap {
 impl Goal {
     /// `credit`: room granted for a lane change, per node.
     pub fn lead(
-        source: Source,
+        tracker: usize,
         lead: &Target,
         trend: f64,
         gap: Gap,
@@ -46,7 +46,7 @@ impl Goal {
         start: State,
         tuning: Tuning,
     ) -> Self {
-        let mut nodes = lead.path(DEAD_TIME);
+        let ([seen, speed], mut nodes) = lead.path_with_start(DEAD_TIME);
         let wanted_gap = gap.behind(lead.speed);
         let room = lead.gap - wanted_gap;
         let relative_room = room / wanted_gap.max(1.);
@@ -74,9 +74,8 @@ impl Goal {
             node[1] += gain;
             node[0] += gain * (t - 0.5 * duration) + more - gap.behind(node[1]);
         }
-        let [seen, speed] = lead.at(DEAD_TIME);
         Self {
-            source,
+            tracker: Some(tracker),
             allowance,
             law: Law::new(
                 tuning,
@@ -92,13 +91,18 @@ impl Goal {
 
     pub fn line(distance: f64, start: State, tuning: Tuning) -> Self {
         Self {
-            source: Source::StopLine,
+            tracker: None,
             allowance: 0.,
             law: Law::new(tuning, distance - start[0], start[1], 0.),
             nodes: [[distance, 0.]; NODES],
             room: distance,
             wanted_gap: 0.,
         }
+    }
+
+    pub fn source(&self) -> Source {
+        self.tracker
+            .map_or(Source::StopLine, |i| [Source::Lead0, Source::Lead1][i])
     }
 
     pub fn end_speed(&self) -> f64 {

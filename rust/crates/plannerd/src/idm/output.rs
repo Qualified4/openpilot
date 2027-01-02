@@ -2,8 +2,6 @@
 use super::estimate::Target;
 use openpilot_control_policy::math::smoothstep;
 
-/// The hydraulic brake is held at least this hard at the very end of a stop, m/s2. card uses the same.
-pub const FINAL_BRAKE: f64 = -0.30;
 /// Keep an established brake just below the observed lamp release threshold.
 /// Do not step up a gentler stop merely to reach this value.
 pub(super) const ESTABLISHED_BRAKE: f64 = -0.52;
@@ -46,10 +44,11 @@ pub(super) struct Shaper {
 impl Shaper {
     /// Only constrain release, never add pressure or weaken a stronger request.
     /// Fade the extra margin out as the lead slows to a crawl.
-    pub fn following_brake(&self, target: f64, lead_speed: f64, rolls: f64) -> f64 {
+    pub fn following_brake(&self, target: f64, lead_speed: f64) -> f64 {
         if self.request > ESTABLISHED_BRAKE {
             return target;
         }
+        let rolls = super::Engine::ROLLS;
         let brake = ESTABLISHED_BRAKE - 0.16 * smoothstep((lead_speed - rolls) / rolls);
         target.min(self.request.max(brake))
     }
@@ -84,6 +83,26 @@ impl Shaper {
         self.inherited = self.request < 0.;
     }
 
+    /// One frame of the comfort envelope. Free release ends at zero,
+    /// and launch pickup starts only after the brake has been handed back.
+    fn request_bounds(&self, motion: Motion, follows: bool, dt: f64) -> (f64, f64) {
+        let a = self.request;
+        let hard = a - HARDER * dt;
+        let (least, rise) = match motion {
+            Motion::Launch if a >= 0. => (hard, LAUNCH),
+            Motion::Calm if a.abs() < BAND => (a - NEAR_ZERO * dt, NEAR_ZERO),
+            Motion::Calm if a >= BAND => (hard.max(BAND - NEAR_ZERO * dt), SOFTER),
+            _ => (hard, SOFTER),
+        };
+        let most = a + rise * dt;
+        let release = if self.inherited || !follows {
+            (a + FREE * dt).min(0.)
+        } else {
+            a
+        };
+        (least, most.max(release))
+    }
+
     /// The lower of the comfort plan and the safety boundary. The plan moves within the jerk limits.
     /// The boundary passes as it is: card limits the value that it sends to 5 m/s3 in any case, and
     /// the same limit here once more would cost the metre that a hard stop is short of.
@@ -97,24 +116,7 @@ impl Shaper {
         dt: f64,
     ) -> f64 {
         self.inherited &= self.request < 0. && target > self.request + SOFTER * dt;
-        // At a confirmed launch the brake has already been handed back and the
-        // request starts at zero. Leave rolling sign changes and brake release alone.
-        let rise = if motion == Motion::Launch && self.request >= 0. {
-            LAUNCH
-        } else {
-            SOFTER
-        };
-        let mut most = self.request + rise * dt;
-        if motion == Motion::Calm && self.request.abs() < BAND {
-            most = self.request + NEAR_ZERO * dt;
-        }
-        if self.request < 0. && (self.inherited || !follows) {
-            most = most.max((self.request + FREE * dt).min(0.));
-        }
-        let mut least = self.request - HARDER * dt;
-        if motion == Motion::Calm && self.request > -BAND {
-            least = least.max(self.request.min(BAND) - NEAR_ZERO * dt);
-        }
+        let (least, most) = self.request_bounds(motion, follows, dt);
         let mut next = target.clamp(least, most);
         if boundary < 0. && boundary < next {
             if self.bound == 0 {
@@ -177,12 +179,12 @@ mod tests {
     fn a_brief_lull_does_not_release_or_deepen_an_established_brake() {
         let mut s = Shaper::default();
         s.restart(-1.);
-        assert!((s.following_brake(-0.2, 6., 2.) + 0.68).abs() < 1e-9);
-        assert_eq!(s.following_brake(-2., 6., 2.), -2.);
+        assert!((s.following_brake(-0.2, 6.) + 0.68).abs() < 1e-9);
+        assert_eq!(s.following_brake(-2., 6.), -2.);
         s.restart(-0.55);
-        assert_eq!(s.following_brake(-0.2, 6., 2.), -0.55);
+        assert_eq!(s.following_brake(-0.2, 6.), -0.55);
         s.restart(-0.3);
-        assert_eq!(s.following_brake(-0.2, 6., 2.), -0.2);
+        assert_eq!(s.following_brake(-0.2, 6.), -0.2);
     }
 
     #[test]

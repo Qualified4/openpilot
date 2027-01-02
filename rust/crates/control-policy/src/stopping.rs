@@ -1,4 +1,10 @@
-//! Source stopping_params.py lower bound; callers own blocking/nonblocking repair.
+//! Shared stop handover and stopping speed settings.
+
+/// Minimum braking held through the final stop handover, m/s².
+/// The car compensates for grade itself.
+pub const FINAL_BRAKE: f64 = -0.30;
+
+/// Source stopping_params.py lower bound; callers own blocking/nonblocking repair.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StoppingSpeed {
     pub meters_per_second: f64,

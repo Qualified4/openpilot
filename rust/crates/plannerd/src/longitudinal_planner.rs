@@ -363,7 +363,7 @@ mod autospeed_tests {
                 let v = kph / 3.6;
                 let mut d = Drive::new(v)?;
                 d.personality = Personality::try_from(level)?;
-                let gap = 3.5 + v * idm::spacing::time(level as usize, v);
+                let gap = idm::spacing::gap(level as usize, v);
                 d.radar.lead_one = Lead {
                     status: true,
                     radar: true,
