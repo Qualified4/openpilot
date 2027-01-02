@@ -46,6 +46,73 @@ impl Configuration {
     }
 }
 
+/// Params that tell the screen, the web and selfdrived which model runs,
+/// written in order by a thread of their own. Slow, full or broken storage
+/// delays them, never the model that drives.
+#[derive(Clone)]
+pub struct Status {
+    sender: mpsc::Sender<(&'static str, String)>,
+    startup_failed: Arc<AtomicBool>,
+}
+impl Status {
+    #[must_use]
+    pub fn new(params: Params) -> Self {
+        let (sender, receive) = mpsc::channel::<(&'static str, String)>();
+        let writer = move || {
+            if let Err(error) = background() {
+                eprintln!("model status scheduling: {error}");
+            }
+            for (key, value) in receive {
+                while let Err(error) = params.put(key, value.as_bytes()) {
+                    eprintln!("{key} not written: {error}");
+                    thread::sleep(Duration::from_secs(1));
+                }
+            }
+        };
+        let thread = thread::Builder::new().name("model-status".into());
+        if let Err(error) = thread.spawn(writer) {
+            eprintln!("model status unavailable: {error}");
+        }
+        Self {
+            sender,
+            startup_failed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+    pub fn put(&self, key: &'static str, value: String) {
+        // Without the thread nobody is told; the model still drives.
+        let _ = self.sender.send((key, value));
+    }
+    pub fn flag(&self, key: &'static str, value: bool) {
+        if key == "UsbGpuStartupFailed" {
+            self.startup_failed.store(value, Ordering::Release);
+        }
+        self.put(key, u8::from(value).to_string());
+    }
+    pub fn startup_failed(&self) -> bool {
+        self.startup_failed.load(Ordering::Acquire)
+    }
+    fn clear_activity(&self) {
+        self.flag("UsbGpuActive", false);
+        self.flag("UsbGpuLoading", false);
+    }
+    pub fn fail(&self) {
+        self.clear_activity();
+        self.flag("UsbGpuStartupFailed", true);
+    }
+    pub fn published(&self) {
+        self.flag("UsbGpuActive", true);
+        self.flag("UsbGpuLoading", false);
+    }
+}
+
+/// Only the comma has the cores and the realtime frame thread to keep free.
+fn background() -> std::io::Result<()> {
+    if std::path::Path::new("/TICI").is_file() {
+        crate::recovery_task::background_scheduling()?;
+    }
+    Ok(())
+}
+
 fn refresh_status(params: &Params, key: &str, value: bool) -> Result<(), Error> {
     let bytes = if value { b"1" } else { b"0" };
     // Read persisted bytes each time so external edits, deletion and failed writes
@@ -61,17 +128,16 @@ fn refresh_status(params: &Params, key: &str, value: bool) -> Result<(), Error> 
 pub fn monitor(
     config: Configuration,
     params: Params,
+    status: Status,
     camera: [u32; 2],
 ) -> Result<Receiver<Recovery>, Error> {
-    clear_activity(&params)?;
+    status.clear_activity();
     let (send, receive) = mpsc::channel();
     thread::Builder::new()
         .name("egpu-discovery".into())
         .spawn(move || {
             let run = || -> Result<(), Error> {
-                if std::path::Path::new("/TICI").is_file() {
-                    crate::recovery_task::background_scheduling()?;
-                }
+                background()?;
                 let mut selected = false;
                 while !config.cancelled.load(Ordering::Acquire) {
                     let present = config.present()?;
@@ -81,7 +147,11 @@ pub fn monitor(
                     }
                     let compiled = model::compiled_selection(&config.paths);
                     refresh_status(&params, "UsbGpuCompiled", compiled.is_some())?;
-                    if present && !selected && !params.get_bool("UsbGpuStartupFailed")? {
+                    if present
+                        && !selected
+                        && !status.startup_failed()
+                        && !params.get_bool("UsbGpuStartupFailed")?
+                    {
                         if let Some((path, manifest)) = compiled {
                             let preparation = Preparation::capture(
                                 &path,
@@ -96,11 +166,11 @@ pub fn monitor(
                             if let Err(error) =
                                 recovery.tick(crate::clock::monotonic(), present, false)
                             {
-                                fail(&params)?;
+                                status.fail();
                                 return Err(error);
                             }
                             if recovery.policy.state == crate::recovery_policy::State::Recovering {
-                                params.put_bool("UsbGpuLoading", true)?;
+                                status.flag("UsbGpuLoading", true);
                             }
                             if send.send(recovery).is_err() {
                                 return Ok(());
@@ -113,26 +183,31 @@ pub fn monitor(
                 Ok(())
             };
             if let Err(error) = run() {
+                // The badge must not stay at "ready" when nothing will load.
                 eprintln!("eGPU discovery failed: {error}");
+                status.fail();
             }
         })?;
     Ok(receive)
 }
 
-fn clear_activity(params: &Params) -> Result<(), Error> {
-    params.put_bool("UsbGpuActive", false)?;
-    params.put_bool("UsbGpuLoading", false)?;
-    Ok(())
-}
-
-pub fn fail(params: &Params) -> Result<(), Error> {
-    clear_activity(params)?;
-    params.put_bool("UsbGpuStartupFailed", true)?;
-    Ok(())
-}
-
-pub fn published(params: &Params) -> Result<(), Error> {
-    params.put_bool("UsbGpuActive", true)?;
-    params.put_bool("UsbGpuLoading", false)?;
-    Ok(())
+#[test]
+fn a_storage_that_cannot_be_written_only_delays_the_status() {
+    let root = tempfile::tempdir().unwrap();
+    let (stored, away) = (root.path().join("params"), root.path().join("away"));
+    let params = Params::open(&stored, "d").unwrap();
+    std::fs::rename(&stored, &away).unwrap();
+    let status = Status::new(params);
+    status.flag("UsbGpuStartupFailed", true);
+    assert!(status.startup_failed());
+    thread::sleep(Duration::from_millis(300));
+    std::fs::rename(&away, &stored).unwrap();
+    let read = |key: &str| std::fs::read_to_string(stored.join("d").join(key)).ok();
+    for _ in 0..500 {
+        if read("UsbGpuStartupFailed").is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(read("UsbGpuStartupFailed").as_deref(), Some("1"));
 }

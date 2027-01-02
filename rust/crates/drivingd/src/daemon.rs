@@ -66,7 +66,8 @@ pub fn run(
         u32::try_from(layout.width).map_err(|_| Error::Contract("camera width"))?,
         u32::try_from(layout.height).map_err(|_| Error::Contract("camera height"))?,
     ];
-    let usb_discovery = usb_selection::monitor(usb_config, params.clone(), camera)
+    let status = usb_selection::Status::new(params.clone());
+    let usb_discovery = usb_selection::monitor(usb_config, params.clone(), status.clone(), camera)
         .map_err(|error| eprintln!("eGPU discovery unavailable: {error}"))
         .ok();
     // InternalDrivingModel selects a model from internal_model::MODELS; each
@@ -110,16 +111,15 @@ pub fn run(
             ),
         )?;
     }
-    params.put(
+    status.put(
         "InternalDrivingModelStatus",
         serde_json::json!({
             "selected": wanted.id,
             "running": runtime.model_id(),
             "error": selection_error,
         })
-        .to_string()
-        .as_bytes(),
-    )?;
+        .to_string(),
+    );
     let mut recovery = None;
     let mut usb_first_publication = false;
     let mut subscribers = SubMaster::for_runtime(bus::TOPICS, SubscriberOptions::default())?;
@@ -353,9 +353,7 @@ pub fn run(
                 if let (Some(path), Error::UsbGpu(error)) = (artifact, error) {
                     timing_log.usb_failure(path, error);
                 }
-                if let Err(error) = usb_selection::fail(&params) {
-                    eprintln!("could not update eGPU failure status: {error}");
-                }
+                status.fail();
                 runtime.reset_internal_after_usb()?;
                 drops.reset_warmup();
                 // A failed USB wait can outlive this camera pair. The consumed
@@ -457,7 +455,7 @@ pub fn run(
                 timing_log,
             );
             if usb_first_publication && runtime.uses_usb() {
-                usb_selection::published(&params)?;
+                status.published();
                 usb_first_publication = false;
             }
         }
@@ -500,23 +498,21 @@ pub fn run(
                         runtime.enable_usb(model);
                         process::live_worker(logger, runtime.usb_worker_id())?;
                         usb_first_publication = true;
-                        params.put_bool("UsbGpuStartupFailed", false)?;
-                        params.put_bool("UsbGpuLoading", true)?;
+                        status.flag("UsbGpuStartupFailed", false);
+                        status.flag("UsbGpuLoading", true);
                         drops.reset_warmup();
                     }
                     Ok(None) if previous != active_recovery.policy.state => {
                         use openpilot_driving_modeld::recovery_policy::State;
                         match active_recovery.policy.state {
-                            State::Recovering | State::Ready => {
-                                params.put_bool("UsbGpuLoading", true)?
-                            }
-                            State::Stopped => usb_selection::fail(&params)?,
-                            _ => params.put_bool("UsbGpuLoading", false)?,
+                            State::Recovering | State::Ready => status.flag("UsbGpuLoading", true),
+                            State::Stopped => status.fail(),
+                            _ => status.flag("UsbGpuLoading", false),
                         }
                     }
                     Ok(None) => {}
                     Err(error) => {
-                        usb_selection::fail(&params)?;
+                        status.fail();
                         eprintln!("eGPU recovery disabled; retaining internal model: {error}");
                         recovery = None;
                     }

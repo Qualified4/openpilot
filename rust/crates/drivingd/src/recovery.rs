@@ -164,7 +164,8 @@ impl Recovery {
                 "USB present and healthy internal output for 3s",
             );
         }
-        self.publish(now, true)
+        self.publish(now, true);
+        Ok(())
     }
     pub fn observe(
         &mut self,
@@ -261,7 +262,7 @@ impl Recovery {
                     self.progress.advance(HANDED_OVER);
                     self.policy.state = State::Idle;
                     self.event_with("retry_selected", "prepared worker handed to modeld", fields);
-                    self.publish(now, true)?;
+                    self.publish(now, true);
                     return Ok(Some(model));
                 }
                 if now >= self.trace.next_ready_log {
@@ -314,7 +315,7 @@ impl Recovery {
                 self.next_wait_log = now + 5.;
             }
         }
-        self.publish(now, false)?;
+        self.publish(now, false);
         Ok(None)
     }
     /// Percent of the running attempt, then 100 at its handover; otherwise none.
@@ -325,17 +326,19 @@ impl Recovery {
             None => (percent == HANDED_OVER && self.policy.state == State::Idle).then_some(percent),
         }
     }
-    fn publish(&mut self, now: f64, force: bool) -> Result<(), Error> {
+    /// For the screen only: a failed write ends neither the eGPU nor the drive.
+    fn publish(&mut self, now: f64, force: bool) {
         if force || now >= self.next_status {
-            write(
+            if let Err(error) = write(
                 &self.status,
                 &serde_json::json!({"state":self.policy.state,"reason":self.policy.reason,"attempts":self.policy.budget.attempts,
                 "limit":3,"updated":now,"retry_in_seconds":(self.policy.next_attempt-now).max(0.).round(),
                 "progress":self.shown_progress()}),
-            )?;
+            ) {
+                eprintln!("eGPU status not written: {error}");
+            }
             self.next_status = now + 1.;
         }
-        Ok(())
     }
     fn event(&self, event: &str, detail: &str) {
         self.event_with(event, detail, serde_json::Value::Null);
