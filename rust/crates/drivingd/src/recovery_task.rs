@@ -480,14 +480,14 @@ mod tests {
     fn a_worker_whose_egpu_was_just_replugged_is_not_handed_over() {
         for plugged in [true, false] {
             let (health, alive) = (Arc::new(Health::default()), Arc::new(AtomicBool::new(true)));
-            health.observe(true, true);
+            health.observe(true);
             let task = task(Arc::clone(&health), Arc::clone(&alive), true);
             while !task.ready() {
                 thread::sleep(Duration::from_millis(1));
             }
             // Between two looks of the preparer, 20 ms apart.
             alive.store(plugged, Ordering::Release);
-            health.observe(true, true);
+            health.observe(true);
             assert_eq!(task.claim().is_some(), plugged);
         }
     }
@@ -636,7 +636,7 @@ mod tests {
         });
         let slow = |_| {
             thread::sleep(Duration::from_millis(400));
-            Ok(Worker)
+            Ok(Worker(Arc::new(AtomicBool::new(true))))
         };
         let held = Task::start_with_schedule(Arc::clone(&health), slow, || Ok(()), true);
         let retry = Task::start_with_schedule(Arc::clone(&health), slow, || Ok(()), false);

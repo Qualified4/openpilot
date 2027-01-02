@@ -165,7 +165,6 @@ mod tests {
             carrot_web_external: false,
             darwin: false,
             bodyteleop_available: false,
-            comma_connect: false,
         });
         let missing = |name: &str| Entry {
             descriptor: *entries.iter().find(|entry| entry.name == name).unwrap(),

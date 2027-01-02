@@ -116,27 +116,28 @@ pub fn reset(params: &mut Backend, catalog: &Catalog, history: &History) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::param_changes::Paths;
     use openpilot_params::Params;
 
     #[test]
     fn reset_reports_failure_when_param_cannot_be_replaced() {
         let root = tempfile::tempdir().unwrap();
-        let store = Params::open(root.path(), "d").unwrap();
-        let mut params = Backend::from_params(store, root.path().join("state"));
-        let catalog = Catalog::from_json(
-            r#"{"groups":[],"settings":[{"name":"AlwaysLateral","default":1,"type":"bool"}]}"#,
+        let store = Params::for_runtime_at(&root.path().join("params")).unwrap();
+        let mut params = Backend::native(store.clone(), root.path().join("state"));
+        let catalog = Catalog::from_data(
+            Value::parse(r#"{"params":[{"name":"AlwaysLateral","default":1}]}"#).unwrap(),
         )
         .unwrap();
-        let history = History::open(root.path().join("history.json"));
+        let history = History::new(Paths {
+            log: root.path().join("history"),
+            baseline: root.path().join("baseline"),
+        });
 
         let result = reset(&mut params, &catalog, &history).unwrap();
         assert!(result.get("ok").truth());
-        assert_eq!(
-            params.native_params().unwrap().get("AlwaysLateral").unwrap().unwrap(),
-            b"1"
-        );
+        assert_eq!(store.get("AlwaysLateral").unwrap().unwrap(), b"1");
 
-        let path = params.native_params().unwrap().directory().join("AlwaysLateral");
+        let path = store.directory().join("AlwaysLateral");
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));

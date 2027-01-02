@@ -3,9 +3,8 @@ use super::{
     classify, gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable, gpu_usb_link_failure,
     Cause, Evidence, Kind,
 };
-use crate::Error;
+use crate::{model_delivery::download::sha256_bytes, Error};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
@@ -250,7 +249,7 @@ fn binding(root: &Path) -> Option<(Value, Value)> {
     let binding = json!({
         "pickle_sha256": sha,
         "runtime_sha256": runtime_sha,
-        "failure_sha256": format!("{:x}", Sha256::digest(&raw)),
+        "failure_sha256": sha256_bytes(&raw),
     });
     Some((binding, failure))
 }

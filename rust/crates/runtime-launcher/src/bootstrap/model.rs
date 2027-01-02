@@ -322,7 +322,10 @@ mod tests {
             .unwrap();
         lock.try_lock().unwrap();
         let stopped = AtomicBool::new(false);
-        let mut spinner = openpilot_runtime_installer::progress::Spinner::disabled();
+        let mut spinner = openpilot_runtime_installer::progress::Spinner::new(
+            dir.path().join("missing-spinner"),
+            dir.path().to_path_buf(),
+        );
         let t0 = Instant::now();
         let failed = prepare_within(&paths, &stopped, &mut spinner, Duration::from_millis(250))
             .unwrap();
